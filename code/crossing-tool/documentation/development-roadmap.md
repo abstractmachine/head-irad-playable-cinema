@@ -1,12 +1,13 @@
 # Crossing — Development roadmap
 
-Status baseline: 2026-12-05. Operator observations and reported execution results, not a new production audit.
+Status baseline: 2026-12-06. Operator observations and reported execution results, not a new production audit.
 
 ## Completed work
 
 - Stage 2B.3d media-first migration (`media-first-stage-2b3d`): status reported maintenance `open`, phase/status `released`, approval `completed`, workflow `Completed and reopened`. All 669,634 moves, 668,681 transforms and 15 index outputs completed; 668,004 silhouette identities published, 46 excluded. Historical BEST failure text persisted in status; it was previously authenticated as retained historical text, not current graph rejection.
 - December 2 functional smoke test: 15 representative service checks passed, including canonical admission, movie/gameplay discovery, annotations, BEST retrieval, silhouettes, engraving, vocabulary, cached statistics, embeddings and scoped search. Not exhaustive certification or an MCP transport/Qt test.
 - H1: operator renamed and manually deleted both obsolete `data/silhouettes/catalog/` and `data/engravings/catalog/` trees. Residual markers and pairs were intentionally expendable. No further reconciliation needed. Preventing recreation remains separate work.
+- CLI1: canonical CLI invocation validation is committed, as reported by the operator. Missing/invalid subcommands, required arguments and conditional invocation errors use complete contextual help and exit status 2; operational failures remain distinct.
 
 ## Active development sequence
 
@@ -17,7 +18,9 @@ IDs below follow the latest agreed roadmap; earlier conversations grouped naviga
 | D1 | Persistent engineering documentation | Prepared; operator installation/review pending |
 | V1 | Restore F3 Shotlist navigation | Implemented; awaiting operator GUI confirmation |
 | V2 | Complete Catalog terminology and lifecycle | Implemented; awaiting operator GUI confirmation |
+| V2.1 | Restore Catalog zoom keyboard shortcuts | Operator-verified |
 | V3 | Restore fast Mosaic cold startup | High |
+| V3.1 | Simplify vocabulary retrieval execution paths | Prioritized; implementation pending |
 | V4 | Restore fast Project summary loading | High |
 | V5 | Palette and Flipbook lazy loading | High |
 | H2 | Prevent recreation of obsolete catalog roots | Pending, source-only first |
@@ -44,9 +47,43 @@ Cancelled thumbnail population resumes on reopen, preserving completed images;
 fully loaded grids do not restart. CLI parity and lifecycle regressions are tested.
 Awaiting operator GUI confirmation. No V3–V5 performance work is included.
 
+### V2.1 — Catalog keyboard zoom
+
+Operator-verified. Catalog reuses `ZoomManager.handle_key_event()` and Palette's
+existing window-level integration, supporting Ctrl+Plus, Ctrl+Equals and
+Ctrl+Minus with window, browser or thumbnail focus. Buttons, Ctrl+wheel, limits
+and persisted zoom remain intact. Duplicated page key handling was removed;
+no new mechanism was introduced. Implementation: 7 lines added, 11 deleted
+(net -4), separately from tests and documentation. Seventeen focused Qt tests
+passed. This confirmation does not change the broader V1/V2 confirmation state.
+
 ### V3 — Mosaic
 
 Operator: F4 cold startup very slow, fans accelerate during default `<All Titles>` / `<All Shot Types>` / `<All Fields>` / `<A-Z>` vocabulary loading; warm F4 works. Actual GPU/model activity unverified. Measure admission/resource reads, vocabulary merge/facets, GUI row creation/layout and any frame/model work separately. Existing docs describe worker-loaded indexed vocabulary, batched rows and no raw annotation fallback. Restore those properties before designing new infrastructure. Illustration is the fast reference. Keep structured/derived vocabulary and shot-type semantics intact.
+
+### V3.1 — Simplification priorities
+
+The objective is not merely faster vocabulary retrieval: it is a simpler
+execution path. Prioritize:
+
+1. Eliminating repeated calls.
+2. Eliminating repeated authentication within a logical operation.
+3. Reusing already-loaded and validated data within its valid scope.
+4. Removing redundant parsing and sorting.
+5. Removing duplicated implementations where they are genuinely equivalent.
+
+Follow [reuse-before-invention and simplification conventions](engineering-guide.md#reuse-before-invention).
+Do not add caching infrastructure to compensate for redundant execution, or
+optimize historical migration dependencies through additional abstraction.
+Preserve permanent resource correctness and integrity contracts; identify
+transitional dependencies for removal when obsolete migration machinery is
+retired in the next development phase.
+
+Report before/after operation counts per logical operation, mechanisms
+consolidated or removed, and implementation lines added and deleted separately
+from tests and documentation. Distinguish source-established counts from
+runtime measurements. Implementation remains pending; these priorities do not
+authorize production profiling or migration operations.
 
 ### V4 — Project
 

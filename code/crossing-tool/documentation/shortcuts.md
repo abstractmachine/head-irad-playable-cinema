@@ -30,6 +30,12 @@ keys are not intercepted.
 | `PgUp` / `PgDn` | — | — | Previous / Next field | Previous / Next field | — |
 | `Ctrl+Q` / `Ctrl+W` | Close | Close | Close | Close | Close |
 
+## Catalog thumbnail zoom
+
+`Ctrl+Plus` / `Ctrl+Equals` zoom in, `Ctrl+Minus` zooms out, and `Ctrl+0`
+resets the active tab's zoom. `Ctrl+wheel` and the Inspector Zoom buttons use
+the same zoom state.
+
 ## Shotlist Visualizer
 
 | Key | Action |

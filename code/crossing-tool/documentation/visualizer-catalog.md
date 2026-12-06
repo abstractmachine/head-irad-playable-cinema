@@ -31,6 +31,11 @@ The inspector contains one collapsible section, `Info`, using the shared inspect
 
 Use the `Movies` and `Gameplay` tabs to switch between datasets. Arrow keys move selection within the active grid, and the window keeps the canonical `TAB` / `SHIFT+TAB` shortcuts used by the other visualizers.
 
+`Ctrl+Plus` or `Ctrl+Equals` enlarges thumbnails; `Ctrl+Minus` reduces them,
+and `Ctrl+0` resets zoom. These shortcuts work with window, browser or thumbnail
+focus and affect only the active tab. Inspector Zoom buttons and `Ctrl+wheel`
+use the same zoom state, limits and saved preferences.
+
 Press `F2` from any visualizer to open or raise Catalog. The Project dashboard's
 Movies and Gameplay headers open Catalog on the corresponding tab.
 

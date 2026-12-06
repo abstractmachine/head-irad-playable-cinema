@@ -403,6 +403,24 @@ class TestKeyboardModel:
         assert zoomed > start
         assert manager.zoom() < zoomed
 
+    @pytest.mark.parametrize("key, direction", [
+        (Qt.Key_Plus, 1), (Qt.Key_Equal, 1), (Qt.Key_Minus, -1),
+    ])
+    def test_zoom_keys_propagate_from_browser(self, window, app, key, direction):
+        from PyQt5.QtTest import QSignalSpy, QTest
+
+        window.show()
+        window.activateWindow()
+        window._browser.setFocus()
+        app.processEvents()
+        assert app.focusWidget() is window._browser
+        manager = window._browser.zoom_manager()
+        original = manager.zoom()
+        changed = QSignalSpy(manager.zoomChanged)
+        QTest.keyClick(app.focusWidget(), key, Qt.ControlModifier)
+        assert manager.zoom() == pytest.approx(original + direction * manager._step)
+        assert len(changed) == 1
+
 
 class TestProposalReview:
     def test_a_valid_choice_accepts_without_leaving_the_frame(self, window):

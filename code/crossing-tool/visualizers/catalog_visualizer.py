@@ -387,17 +387,8 @@ class _CatalogBrowserPage(QWidget):
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         key = event.key()
-        mod = event.modifiers()
-        if mod & Qt.ControlModifier:
-            if key in (Qt.Key_Plus, Qt.Key_Equal):
-                self._change_zoom(_ZOOM_STEP)
-                return
-            if key in (Qt.Key_Minus, Qt.Key_Underscore):
-                self._change_zoom(-_ZOOM_STEP)
-                return
-            if key == Qt.Key_0:
-                self.set_zoom(_ZOOM_DEFAULT)
-                return
+        if self._zoom_manager.handle_key_event(event, _ZOOM_DEFAULT):
+            return
         if key == Qt.Key_Home:
             self._set_selected_index(0)
             return
@@ -602,6 +593,11 @@ class CatalogVisualizer(WindowVisualizer):
         # Populate browser/inspector content and load records
         self._load_records()
         self.select_media_type(self._initial_media_type)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if self._page_for(self._active_media_type())._zoom_manager.handle_key_event(event, _ZOOM_DEFAULT):
+            return
+        super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:
         self._movie_page._stop_loader()

@@ -26,6 +26,16 @@ One canonical implementation, many interfaces. `cli.py` orchestrates; `data/` ow
 
 MCP may own transport, serialization, cursors and presentation, not alternative search, ranking, lifecycle or resource resolution. Keep its established access restrictions; ordinary generation outputs belong under `outputs/`, not source data.
 
+## Reuse before invention
+
+Before implementing a new interaction mechanism, locate an existing visualizer where the equivalent interaction already works. Reuse or repair that mechanism rather than introducing a parallel implementation.
+
+Apply the same principle to shared services, resource retrieval, indexing, caching, rendering, CLI dispatch and worker management. When equivalent functionality behaves differently, investigate inconsistent integration with existing components first.
+
+Prefer reuse, removal of duplicated logic, corrected integration, consolidation of genuinely equivalent mechanisms and retirement of obsolete implementations within the requested scope. Do not introduce managers, controllers, adapters, caches, dispatchers or abstractions when the existing architecture already provides the functionality.
+
+For execution-path simplification, eliminate redundant calls and authentication within a logical operation, reuse already-loaded and validated data, and remove redundant parsing and sorting. Do not add caching infrastructure to compensate for redundant execution. Preserve permanent resource correctness and integrity contracts; identify transitional migration dependencies for later retirement rather than optimizing them through new abstraction. See [engineering conventions](documentation/engineering-guide.md#reuse-before-invention).
+
 ## Resources and production
 
 Dead Crossing's media-first migration is completed and released. Use canonical registered resource resolution and existing project admission; do not infer layout from directory existence or fall back to legacy paths. Canonical media types are `movie` and `gameplay`; retain supported aliases at interfaces. Use stable media, shot and registered instance identities, not display titles or legacy ordinals.
@@ -55,3 +65,5 @@ Run syntax checks and targeted tests covering the changed behavior; broaden cove
 ## Completion
 
 Report changed files, behavior, focused test results and limitations. Update relevant user documentation with the implementation; do not rewrite unrelated docs. Stop at the requested scope. For current priorities use the roadmap, not old agent memories or migration transcripts.
+
+For simplification work, report before/after operation counts, mechanisms consolidated or removed, and implementation lines added and deleted separately from tests and documentation. Distinguish source-established counts from runtime measurements; do not invent either.

@@ -65,6 +65,65 @@ MCP server    ──┘         (algorithms,              (canonical
   cleanups) was done as a series of small, verified, one-group-at-a-time passes with
   focused verification appropriate to each step — never a single big-bang rewrite.
 
+### Reuse before invention
+
+Before implementing a new interaction mechanism, locate an existing visualizer
+where the equivalent interaction already works. Reuse or repair that mechanism
+rather than introducing a parallel implementation.
+
+Apply the same principle to shared services, resource retrieval, indexing,
+caching, rendering, CLI dispatch and worker management. Follow the working
+implementation through its actual callers, registration, focus/event delivery,
+resource scope and lifecycle. When equivalent functionality behaves differently
+across visualizers or interfaces, first investigate inconsistent integration
+with existing components rather than assuming a new component is needed.
+
+Prefer existing implementations, removal of duplicated logic, corrected
+integration, consolidation of genuinely equivalent mechanisms and retirement
+of obsolete implementations within the agreed scope. Do not introduce new
+managers, controllers, adapters, caches, dispatchers or abstractions when the
+existing architecture provides the required functionality. Deliberately
+different contracts or backends are not accidental duplication.
+
+Catalog keyboard zoom is a successful example: it reused
+[`ZoomManager.handle_key_event()`](../visualizers/components/zoom_manager.py)
+and [Palette's window-level integration](../visualizers/palette_visualizer.py).
+Catalog's window now delegates to the active page's existing zoom manager;
+duplicated page-level key handling was removed. No new interaction mechanism
+was introduced. Implementation changes were 7 lines added and 11 deleted
+(net -4), excluding tests and documentation; the operator verified the result.
+
+### Execution-path simplification
+
+The objective is a simpler execution path, not merely faster retrieval.
+Prioritize, in order:
+
+1. Eliminate repeated calls within a logical operation.
+2. Eliminate redundant authentication within that operation.
+3. Reuse already-loaded and validated data within its valid identity, revision
+   and operation scope.
+4. Remove redundant parsing and sorting.
+5. Consolidate duplicated implementations only where their semantics are
+   genuinely equivalent.
+
+Do not introduce caching infrastructure to compensate for redundant execution
+paths. Preserve required admission, freshness, locking, publication and integrity
+checks; an independently required check is not redundant merely because it has
+a similar name. Reuse must not extend validation beyond its valid scope.
+
+Do not optimize historical migration dependencies through additional
+abstraction. The operator intends to retire obsolete migration machinery in
+the next development phase. Identify transitional dependencies separately from
+permanent resource correctness contracts so that later removal is explicit;
+do not retire them implicitly during performance work.
+
+Report before/after operation counts per logical operation, mechanisms
+consolidated or removed, and implementation lines added and deleted separately
+from tests and documentation. State whether counts follow directly from source
+or were measured, and distinguish cold startup from later activation where
+relevant. A successful correction should make the application more coherent
+and, wherever possible, simpler.
+
 ---
 
 ## 2. Repository map

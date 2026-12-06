@@ -150,6 +150,115 @@ def _wait_until(condition, timeout=1500):
     assert condition()
 
 
+@pytest.fixture
+def catalog_window(app, tmp_path, monkeypatch):
+    from visualizers.catalog_visualizer import CatalogVisualizer
+
+    image = QImage(16, 24, QImage.Format_RGB32)
+    image.fill(Qt.red)
+    path = tmp_path / "poster.png"
+    assert image.save(str(path))
+    monkeypatch.setattr("data.metadata.get_metadata", lambda *args, **kwargs: [
+        {"filename": "fixture.mp4", "title": "Fixture"},
+    ])
+    monkeypatch.setattr("visualizers.catalog_visualizer._resolve_thumbnail",
+                        lambda *args: path)
+    window = CatalogVisualizer(str(tmp_path))
+    window.show()
+    window.activateWindow()
+    _wait_until(lambda: all(
+        page._thumbnail_complete and len(page._item_by_index) == 1
+        for page in (window._movie_page, window._gameplay_page)
+    ))
+    yield window
+    window.close()
+
+
+@pytest.mark.parametrize("media_type", ["movie", "gameplay"])
+@pytest.mark.parametrize("focus", ["window", "browser", "thumbnail"])
+def test_catalog_keyboard_zoom_reaches_active_page(
+    app, catalog_window, media_type, focus,
+):
+    from PyQt5.QtTest import QSignalSpy
+    from visualizers.catalog_visualizer import _THUMB_SIZE, _ZOOM_STEP, _zoom_key
+    from tool import prefs
+
+    window = catalog_window
+    window.select_media_type(media_type)
+    page = window._page_for(media_type)
+    other = window._page_for("gameplay" if media_type == "movie" else "movie")
+    item = page._item_by_index[0]
+    target = {"window": window, "browser": page, "thumbnail": item._thumb}[focus]
+    target.setFocus()
+    app.processEvents()
+    assert app.focusWidget() is target
+    original = page.zoom()
+    other_zoom = other.zoom()
+    changed = QSignalSpy(page._zoom_manager.zoomChanged)
+    zoom = original
+    for key, modifiers, delta in (
+        (Qt.Key_Plus, Qt.ControlModifier, _ZOOM_STEP),
+        (Qt.Key_Equal, Qt.ControlModifier, _ZOOM_STEP),
+        (Qt.Key_Minus, Qt.ControlModifier, -_ZOOM_STEP),
+        (Qt.Key_Plus, Qt.ControlModifier | Qt.ShiftModifier, _ZOOM_STEP),
+    ):
+        before = len(changed)
+        QTest.keyClick(app.focusWidget(), key, modifiers)
+        app.processEvents()
+        zoom += delta
+        assert page.zoom() == pytest.approx(zoom)
+        assert item._thumb.height() == round(_THUMB_SIZE * zoom)
+        assert len(changed) == before + 1
+        assert prefs.get(_zoom_key(media_type)) == pytest.approx(zoom)
+        assert other.zoom() == other_zoom
+    QTest.keyClick(app.focusWidget(), Qt.Key_0, Qt.ControlModifier)
+    assert page.zoom() == original
+    assert len(changed) == 5
+
+
+@pytest.mark.parametrize("media_type", ["movie", "gameplay"])
+def test_catalog_zoom_buttons_wheel_and_limits(app, catalog_window, media_type):
+    from PyQt5.QtCore import QPoint, QPointF
+    from PyQt5.QtGui import QWheelEvent
+    from PyQt5.QtTest import QSignalSpy
+    from visualizers.catalog_visualizer import _THUMB_SIZE, _ZOOM_STEP
+
+    window = catalog_window
+    window.select_media_type(media_type)
+    page = window._page_for(media_type)
+    manager = page._zoom_manager
+    original = page.zoom()
+    changed = QSignalSpy(manager.zoomChanged)
+    QTest.mouseClick(window._zoom_in_btns[media_type], Qt.LeftButton)
+    assert page.zoom() == pytest.approx(original + _ZOOM_STEP)
+    QTest.mouseClick(window._zoom_out_btns[media_type], Qt.LeftButton)
+    assert page.zoom() == pytest.approx(original)
+    viewport = page._scroll.viewport()
+    wheel = QWheelEvent(QPointF(viewport.rect().center()),
+                        QPointF(viewport.mapToGlobal(viewport.rect().center())),
+                        QPoint(), QPoint(0, 120), Qt.NoButton,
+                        Qt.ControlModifier, Qt.NoScrollPhase, False)
+    QApplication.sendEvent(viewport, wheel)
+    assert wheel.isAccepted()
+    assert page.zoom() == pytest.approx(original + _ZOOM_STEP)
+    assert page._item_by_index[0]._thumb.height() == round(_THUMB_SIZE * page.zoom())
+    assert len(changed) == 3
+    window.setFocus()
+    QTest.keyClick(app.focusWidget(), Qt.Key_Minus, Qt.ControlModifier)
+    assert page.zoom() == pytest.approx(original)
+    assert len(changed) == 4
+    for limit, key, button in (
+        (manager._min, Qt.Key_Minus, window._zoom_out_btns[media_type]),
+        (manager._max, Qt.Key_Plus, window._zoom_in_btns[media_type]),
+    ):
+        page.set_zoom(limit)
+        before = len(changed)
+        QTest.keyClick(app.focusWidget(), key, Qt.ControlModifier)
+        assert page.zoom() == limit
+        assert len(changed) == before
+        assert not button.isEnabled()
+
+
 @pytest.mark.parametrize("media_type", ["movie", "gameplay"])
 def test_catalog_interrupted_population_resumes_across_close_reopen(
     app, tmp_path, monkeypatch, media_type,
