@@ -104,6 +104,163 @@ def test_ipc_server_uses_shared_base(app, fake_prefs, fake_movie, tmp_path):
         win.close()
 
 
+def test_raise_only_navigation_restores_shotlist_without_changing_selection(
+    app, fake_prefs, fake_movie, tmp_path, monkeypatch,
+):
+    from visualizers.shot_visualizer import open_at_shot
+
+    win = _make_window(app, tmp_path)
+    win.showMinimized()
+    app.processEvents()
+    monkeypatch.setattr(
+        "visualizers.shot_visualizer.ipc_send_raise",
+        lambda *args, **kwargs: pytest.fail("Should reuse the in-process Shotlist"),
+    )
+    try:
+        open_at_shot(str(tmp_path), "")
+        app.processEvents()
+        assert not win.isMinimized()
+        assert win.filename == "movie.mp4"
+        assert win.media_type == "movie"
+    finally:
+        win.close()
+
+
+def test_stale_shotlist_socket_does_not_suppress_launch(app, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from visualizers.shot_visualizer import open_at_shot
+
+    stale_socket = tmp_path / "stale.sock"
+    stale_socket.touch()
+    monkeypatch.setattr(QApplication, "topLevelWidgets", staticmethod(lambda: []))
+    monkeypatch.setattr("visualizers.shot_visualizer._ipc_socket_path", lambda *args, **kwargs: stale_socket)
+    spawn = Mock()
+    monkeypatch.setattr("subprocess.Popen", spawn)
+    open_at_shot(str(tmp_path), "")
+    spawn.assert_called_once()
+    assert "--all" in spawn.call_args.args[0]
+
+
+@pytest.mark.parametrize("navigation", ["f3", "ipc", "startup"])
+@pytest.mark.parametrize("minimized", [False, True])
+def test_raise_only_preserves_nondefault_shotlist_state(
+    app, fake_prefs, fake_movie, tmp_path, monkeypatch, navigation, minimized,
+):
+    import time
+    import visualizers.shot_visualizer as shot_module
+
+    registry = tmp_path / "registry.sqlite3"
+    monkeypatch.setattr("tool.project_access.canonical_registry", lambda project: registry)
+    fake_prefs["path"] = str(tmp_path)
+    win = _make_window(app, tmp_path)
+    win.filenames = ["first.mp4", "second.mp4"]
+    win.filename = "second.mp4"
+    win.current_movie_index = 1
+    win.media_type = "gameplay"
+    win.shots = [
+        {"Scene": "1", "shot_id": "first", "start_frame": 0, "end_frame": 20},
+        {"Scene": "7", "shot_id": "second", "start_frame": 21, "end_frame": 80},
+    ]
+    win.current_shot_index = 1
+    win.current_frame_number = 47
+    win.rebuild_scene_list()
+    win.scene_list.selectRow(1)
+    win.show()
+    if minimized:
+        win.showMinimized()
+    app.processEvents()
+    before = (win.media_type, win.filename, win.current_movie_index,
+              win.current_shot_index, win.current_frame_number, win.scene_list.currentRow())
+    for name in ("_load_data", "_open_video", "switch_to_movie", "jump_to_shot"):
+        monkeypatch.setattr(win, name, lambda *args: pytest.fail("Raise must not reload or seek"))
+    monkeypatch.setattr(shot_module, "get_metadata", lambda *args, **kwargs: pytest.fail("Raise must not resolve a playlist"))
+    raised = []
+    win._ipc_server.raise_requested.connect(lambda: raised.append(True))
+    try:
+        if navigation == "f3":
+            QTest.keyClick(win, Qt.Key_F3)
+        else:
+            deadline = time.monotonic() + 1
+            while not win._ipc_server._socket_path.exists() and time.monotonic() < deadline:
+                QTest.qWait(5)
+            if navigation == "ipc":
+                assert shot_module.ipc_send_raise(str(tmp_path))
+            else:
+                monkeypatch.setattr("sys.argv", ["shot_visualizer.py", "--project", str(tmp_path), "--all"])
+                shot_module.main()
+            deadline = time.monotonic() + 1
+            while not raised and time.monotonic() < deadline:
+                QTest.qWait(5)
+            assert raised
+        app.processEvents()
+        assert not win.isMinimized()
+        assert before == (win.media_type, win.filename, win.current_movie_index,
+                          win.current_shot_index, win.current_frame_number, win.scene_list.currentRow())
+    finally:
+        win.close()
+
+
+@pytest.mark.parametrize("navigation", ["in_process", "ipc"])
+def test_explicit_shot_navigation_still_loads_and_seeks(
+    app, fake_prefs, fake_movie, tmp_path, monkeypatch, navigation,
+):
+    import time
+    import visualizers.shot_visualizer as shot_module
+
+    win = _make_window(app, tmp_path)
+    win.filenames = ["movie.mp4", "other.mp4"]
+    loaded, jumped = [], []
+
+    def load(index):
+        loaded.append(index)
+        win.filename = win.filenames[index]
+        win.current_movie_index = index
+        win.shots = [{"shot_id": "target", "start_frame": 42}]
+
+    def jump(index):
+        jumped.append(index)
+        win.current_shot_index = index
+        win.current_frame_number = win.shots[index]["start_frame"]
+
+    monkeypatch.setattr(win, "switch_to_movie", load)
+    monkeypatch.setattr(win, "jump_to_shot", jump)
+    try:
+        if navigation == "in_process":
+            shot_module.open_at_shot(str(tmp_path), "other.mp4", shot_id="target")
+        else:
+            deadline = time.monotonic() + 1
+            while not win._ipc_server._socket_path.exists() and time.monotonic() < deadline:
+                QTest.qWait(5)
+            assert shot_module.ipc_send_load(str(tmp_path), "other.mp4", "movie", shot_id="target")
+        deadline = time.monotonic() + 1
+        while not jumped and time.monotonic() < deadline:
+            QTest.qWait(5)
+        assert loaded == [1]
+        assert jumped == [0]
+        assert win.filename == "other.mp4"
+        assert win.current_frame_number == 42
+    finally:
+        win.close()
+
+
+def test_full_shotlist_startup_race_remains_raise_only(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    import visualizers.shot_visualizer as shot_module
+
+    shotlist = tmp_path / "shotlist.csv"
+    shotlist.touch()
+    monkeypatch.setattr("sys.argv", ["shot_visualizer.py", "--project", str(tmp_path), "--all"])
+    monkeypatch.setattr(shot_module, "get_metadata", lambda *args, **kwargs: [{"filename": "first.mp4"}])
+    monkeypatch.setattr(shot_module, "get_shotlist_path", lambda *args: shotlist)
+    raise_request = Mock(side_effect=[False, True])
+    load_request = Mock()
+    monkeypatch.setattr(shot_module, "ipc_send_raise", raise_request)
+    monkeypatch.setattr(shot_module, "ipc_send_load", load_request)
+    shot_module.main()
+    assert raise_request.call_count == 2
+    load_request.assert_not_called()
+
+
 def test_subtitles_are_doubled_and_inset_inside_scaled_frame(
     app, fake_prefs, fake_movie, tmp_path
 ):

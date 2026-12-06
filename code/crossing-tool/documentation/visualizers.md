@@ -24,7 +24,7 @@ QT_QPA_PLATFORM=wayland crossing visualizer
 ## Core
 
 - [Project](visualizer-project.md)
-- [Metadata](visualizer-metadata.md)
+- [Catalog](visualizer-catalog.md) (`crossing visualizer catalog`)
 - [Shotlist](visualizer-shotlist.md)
 - [Mosaic](visualizer-mosaic.md)
 

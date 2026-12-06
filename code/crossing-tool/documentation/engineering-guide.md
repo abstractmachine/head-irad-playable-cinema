@@ -1,34 +1,26 @@
-# Crossing Tool — Internal Engineering Guide for AI Coding Agents
+# Crossing — Engineering guide
 
-This is **not** user documentation (see `readme.md`/`documentation/` for that). It is an
-internal handbook for future AI coding agents (Claude, ChatGPT, Gemini, Codex, Hermes,
-etc.) working in this repository. Its purpose is to prevent architectural drift and
-duplicated work by explaining what already exists, what's already decided, and what
-should never be reinvented.
+Reorganized 2026-12-05 from the original August–September 2026 `agents.md` (857 lines), the supplied documentation and reported post-migration results. [AGENTS.md](../AGENTS.md) is the normative working policy; [roadmap](development-roadmap.md) records current tasks. This handbook retains detailed prior art; it is not a fresh source audit. Module names, counts, test coverage, schemas and older CLI examples require targeted confirmation when relevant. Do not run a corpus audit to confirm this guide.
 
-This guide is derived from the actual codebase (verified by direct inspection, not
-assumption) as of 2026-08. Treat `documentation/source.md` with suspicion — it is stale
-(references a flat `services/`/`data/` layout and root-level `crossing_mcp.py`/`prefs.py`
-files that no longer exist). This guide + direct repo inspection supersede it.
+## Post-migration architecture and precedence
 
-- **Engraving has two independent backends.** The provider path
-  (`services/engraving_*.py`, OpenAI) and the fully local path
-  (`services/engraving_local_*.py`, Qwen-Image-Edit-2511) are deliberately separate
-  and must stay that way until a benchmark decides adoption. Both publish through
-  **one** canonical Illustration contract: an `engraving.json` with
-  `status: "generated"` plus the named PNG, in
-  `data/engravings/catalog/<media>/<stem>/<label>/<object_id>/<mode>/`. Illustration
-  identity is `(media_type, filename_stem, label, object_id, mode)`; the backend is
-  provenance (`generation.service`, mirrored to the scalar `generation_service`),
-  **never** identity, and `mode` must never be a backend name. Generation artifacts
-  (evidence, repair, raw, `run.json`) live in a sibling `local/` directory with no
-  `engraving.json`, so they are structurally incapable of becoming Illustrations.
-  Automatic gates may **reject** or return `needs_review` but never `accept`: both
-  negative benchmark cases were polished outputs that passed casual inspection, so
-  part count, attachment, depth ordering and axis consistency stay human-judged.
-  `review_state` carries that decision without an index schema change. See §11.
+Dead Crossing is released and operational under `media-first-v1`. Canonical media types are `movie` and `gameplay`. Resource resolution uses committed registry/context and ordinary project admission; use existing helpers rather than reconstructing paths. The legacy silhouette and engraving `catalog/` roots have been removed. Exact current leaf paths and signatures are not certified here.
+
+Registered identities, location/publication revisions, controlled collection publication, lifecycle state and immutable provider runs supersede old ordinal/path-based assumptions. The supplied `commands.md` describes controlled edits, exact instance IDs, explicit run selection and deferred physical retirement; its fixture-only and production-disabled statements are historical deployment descriptions, not current operational status. Confirm supported operations in source before changing them. Preserve registered safeguards, including effective assignment from registered resolution rather than raw historical JSON alone. Historical questionable imports may be inactive without rewriting frozen provenance. Normal discovery excludes inactive/superseded objects; explicit history access is separate.
+
+Engraving backends (OpenAI and local Qwen) remain independent implementations sharing one publication contract. Mode (`isolated`/`frame`) is distinct from provider provenance. A completed generation run is not automatically a selected publication. Human review remains distinct from generation status; automated quality gates do not substitute for human acceptance. Historical local-run layouts and benchmark details in §11 explain earlier design decisions, not current registered path construction.
+
+`.scanned` markers are disposable processing optimizations, not lifecycle or allocation state. Registered vocabulary expansion and marker publication were documented as disabled; verify current source if modifying generation. Do not restore old markers or catalog roots. Preserve identity reservations and recovery records, which are different kinds of state.
+
+## Reading map
+
+- Visualizer framework, navigation and shared components: §§3–6; `inspector-grid.md`, `visualizers.md`, `shortcuts.md`.
+- Project and Mosaic performance: `visualizer-project.md`, `visualizer-mosaic.md`; Illustration reference: `visualizer-illustration.md` (indexed facets, visible pages, lazy tabs, worker cancellation). Cached statistics and vocabulary are read-only on browsing; no hidden rebuilds. Preserve canonical/derived vocabulary distinction and shot-type-conditioned Illustration facets.
+- Data and CLI/MCP: §§7–9, `commands.md`, `project.md`, `mcp.md`. These documents mix historical and current descriptions; `source.md` is known stale.
+- Tests and prior engineering decisions: §§10–15. Old mandatory full-suite rules are superseded by AGENTS.md. Historical audit and backup procedures are not ordinary development prerequisites.
 
 ---
+
 
 ## 1. Philosophy
 
@@ -71,7 +63,7 @@ MCP server    ──┘         (algorithms,              (canonical
 - **Staged, incremental change is the house style.** Every major migration in this
   repo's history (visualizer framework adoption, atomic-write rollout, duplication
   cleanups) was done as a series of small, verified, one-group-at-a-time passes with
-  tests + full-suite verification after each step — never a single big-bang rewrite.
+  focused verification appropriate to each step — never a single big-bang rewrite.
 
 ---
 
@@ -83,7 +75,7 @@ MCP server    ──┘         (algorithms,              (canonical
 | `data/` | Canonical project-state I/O: metadata, shotlists, annotations, motifs, film titles, palettes, books, media IDs, subtitle parsing (see §7). |
 | `services/` | Processing pipelines/algorithms operating on `data/` state: search, CLIP/SAM3 pipelines (frame matching, silhouette extraction/curation/scoring), engraving generation (FLUX + OpenAI backends, plus the fully local `engraving_local_*` Qwen-Image-Edit converter), transcode/audio, vocabulary indexing, scene detection, notifications, model management. |
 | `generators/` | Pure renderers producing PDFs/images from already-computed data: `cloud.py` (word clouds), `mosaic.py` (contact sheets), `flipbook.py` (per-shot motif/palette book), `composition.py` (single-frame tableau), `palette.py` (color swatch sheet), `_common.py` (shared font-loading helper). |
-| `visualizers/` | PyQt5 desktop apps — one `<name>_visualizer.py` per subcommand (book, cloud, flipbook, illustration, metadata, mosaic, palette, project, segmentation, shot, sync). All subclass `WindowVisualizer` (see §3). `launcher.py`/`_window_helpers.py` own cross-window launch/raise/singleton logic. |
+| `visualizers/` | PyQt5 desktop apps — one `<name>_visualizer.py` per subcommand (book, cloud, flipbook, illustration, catalog, mosaic, palette, project, segmentation, shot, sync). All subclass `WindowVisualizer` (see §3). `launcher.py`/`_window_helpers.py` own cross-window launch/raise/singleton logic. |
 | `visualizers/components/` | The shared framework toolkit (Inspector, TabbedPanel, MetadataBlock, ZoomManager, etc. — full inventory in §6). |
 | `styles/` | `theme.py` (colors/fonts/spacing tokens + `apply_theme()`, `GripSplitter`, `JumpScrollBar` — see §5), `fonts/` (bundled Hanken Grotesk / Libre Clarendon / Geist / Roboto families), `icons/`. |
 | `mcp_server/` | `mcp_server.py` — FastMCP tool definitions exposing a curated subset of `data`/`services`/`generators` to LLM clients (see §9). |
@@ -98,7 +90,26 @@ MCP server    ──┘         (algorithms,              (canonical
 
 ## 3. Canonical architecture (visualizer framework)
 
-Every visualizer in the app (all of book/cloud/flipbook/illustration/metadata/mosaic/
+Current media-browser naming is **Catalog**: `visualizers/catalog_visualizer.py`
+contains `CatalogVisualizer` and `_CatalogBrowserPage`. CLI commands are
+`crossing catalog` and `crossing visualizer catalog`; the obsolete metadata CLI
+commands are rejected. `data.metadata` still owns resource metadata and retrieval.
+Persisted `window_metadata`/`metadata_*` preferences and the historical singleton
+socket identity remain unchanged.
+
+Catalog close/hide stops its thumbnail managers before shared worker shutdown.
+Each page retains delivered-image indices and natural completion state; show
+resumes only undelivered records through `ThumbnailManager`. Completed pages do
+not restart. Manager delivery and completion both reject superseded senders.
+Missing images in a naturally completed pass do not trigger repeated reloads.
+
+Shotlist F3/header navigation uses `open_shotlist`: in-process reuse or a
+selector-free IPC `raise`, followed by normal startup only when unowned.
+Standalone `--all` startup tries canonical-registry-aware raising before resolving
+filenames. Explicit `open_at_shot`/IPC `load` remains separate. Do not convert a
+raise into a load with the first/default resource or restore selection after a reload.
+
+Every visualizer in the app (all of book/cloud/flipbook/illustration/catalog/mosaic/
 palette/project/segmentation/shot/sync) is a `WindowVisualizer` subclass — this
 migration is **complete**, not in progress. The shell hierarchy is:
 
@@ -321,7 +332,9 @@ paint/behavior level without forcing a structurally incompatible base class.
 
 ---
 
-## 7. Data architecture
+## 7. Data architecture — historical details and current principles
+
+The detailed paths and mutation workflows below describe the pre-media-first implementation. They are retained to explain design intent, not to authorize legacy operations. For registered projects use current canonical resource resolution and publication APIs; see the post-migration notes above. In particular, old ordinal identities, direct catalog writes, index schema versions and recheck behavior must not be assumed current.
 
 - **Canonical data** (source of truth, written directly by CLI commands / user
   actions, via `data/`):
@@ -405,7 +418,7 @@ paint/behavior level without forcing a structurally incompatible base class.
   refresh it through the normal Illustration index rebuild after annotation types
   change. Do not reintroduce a raw-annotation type scan in Mosaic runtime code.
 - **`.scanned` is not lifecycle state.**
-  `data/silhouettes/catalog/<media>/.scanned/<field>/<label>` is only a completed
+  The former `data/silhouettes/catalog/<media>/.scanned/<field>/<label>` was only a completed
   corpus `(field, label)` processing optimization. It is neither per-shot nor
   per-object, and must never be used for curator rejection or recheck eligibility.
   Pending rechecks belong in the original object's `assignment.recheck` metadata and
@@ -417,9 +430,7 @@ paint/behavior level without forcing a structurally incompatible base class.
   any new canonical JSON/text write. It already covers: `tool/prefs.py`, all
   annotation writers, the silhouette object catalog + manifest, shotlist CSV, book +
   its 3 sidecars, metadata JSON, motif/film-title writers, `data/index.py`'s
-  fields.yaml, vocabulary index, and the frame-embeddings manifest. **Binary writes
-  (`.npy`, PNG) are correctly left as direct writes** — `atomic_write_text()` only
-  applies to text; do not invent a binary-atomic wrapper without an explicit request.
+  fields.yaml, vocabulary index, and the frame-embeddings manifest. The old implementation used direct binary writes. Registered publication now governs committed binary and text artifacts; do not bypass its staging or transaction contracts. `atomic_write_text()` is a text helper, not a replacement for publication.
   Regenerable exports (CSV/Markdown reports) and debug logs are also correctly left
   non-atomic.
 - **Relationship**: `services/` and `generators/` read canonical `data/` state (via
@@ -443,7 +454,7 @@ in `cli.py` itself. Imports of those modules are almost always **local to the ha
 function**, not top-level — follow this convention for new commands.
 
 Representative top-level command groups (not exhaustive — grep `add_parser(` if you
-need the full current list): `import`, `media`, `metadata`, `remove`, `shotlist`,
+need the full current list): `import`, `media`, `catalog`, `remove`, `shotlist`,
 `shot`, `annotate`, `search`, `index`, `generate`, `engraving`, `subtitle`, `api_key`,
 `backup`, `book`, `sync`, `notify`, `visualizer`, `tool`.
 
@@ -454,6 +465,52 @@ CLI-vs-MCP resolution helper looks similar but has a different failure conventio
 file matching that file's own idiom** — do not force a single cross-file shared
 signature (this was tried and explicitly rejected; see `cli.py`'s
 `_resolve_single_normalize_match_or_exit` vs. `mcp_server.py`'s `_resolve_single_film`).
+
+### Invocation-validation contract
+
+Use `_HelpfulParser.add_subparsers(required=True)` for every group that requires
+a subcommand, at any depth. The shared parser reports
+`✗ crossing <complete command path>: specify a subcommand.`, followed by that
+parser's complete argparse help, on stderr with exit status 2. An invalid
+subcommand reports `✗ crossing <complete command path>: unknown subcommand '<value>'.`
+with the same parent parser help and exit status. `_HelpfulParser._check_value`
+distinguishes registered subparser choices from ordinary argument choices; do not
+infer the error type by matching argparse destination names or error-message text.
+Do not add local subcommand checks or duplicate command paths/help in handlers.
+All invocation errors use `_HelpfulParser.error(message)`: a concise
+`✗ crossing <complete command path>: <problem>.` message, followed by the
+selected parser's complete argparse help on stderr, with exit status 2.
+Required arguments, invalid values, incompatible arguments and unknown options
+remain semantically distinct from missing/unknown subcommands.
+
+Express unconditional requirements, choices, types and mutually exclusive
+arguments in argparse. Register conditional argument-only checks with
+`parser.add_validation(validator)` (return a message or `None`), or use
+`parser.require_any(..., message=...)` for alternative selectors. Checks run
+against the complete namespace after search scope-word repair and before
+project admission. The actual selected parser is available as `args._parser`;
+application-level invocation validation can call `args._parser.error(message)`
+without duplicating paths or help. Register constraints on the parser that owns
+the invocation; optional parent default actions and their children may have
+different requirements.
+
+Operational failures (missing resources, corrupt stored data, permissions,
+dependencies, processing errors) retain their existing messages and exit status
+without automatic help. Never catch arbitrary execution exceptions and turn
+them into invocation errors. Resource-dependent checks remain in their existing
+canonical resolution/admission workflows.
+
+Declare `required=False` only for intentional default actions. Groups supporting
+a flag-only visualizer shortcut use `required=True, optional_with="visualizer"`.
+Root `crossing` prints help; `crossing visualizer` opens Project. Explicit `-h`
+and `--help` exit successfully.
+
+CLI entry-point syntax validation uses `build_parser(read_preferences=False)`
+before project admission. Invocation errors and help never access project
+resources or dispatch commands. Conditional validators must therefore be pure
+argument checks, not resource lookups. Valid invocations are parsed again with current
+preference defaults under the existing admission lease before dispatch; explicit
+arguments and operational validation retain their existing semantics.
 
 ### Permanent canonical-operation rule
 
@@ -532,6 +589,8 @@ there too instead of letting the gap grow further).
 
 ## 10. Testing philosophy
 
+Use the current AGENTS.md verification policy. The full-suite command below is a reference for explicitly warranted broad testing, not the default. Fixture structure and test inventory may have changed.
+
 - **Run command**: `QT_QPA_PLATFORM=offscreen uv run pytest tests/ -q` (or `python3
   -m py_compile <file>` for a fast syntax check first). `QT_QPA_PLATFORM=offscreen` is
   **not** auto-configured anywhere (no `conftest.py`, no `pytest.ini`/
@@ -564,15 +623,12 @@ there too instead of letting the gap grow further).
 - **A pre-existing, known-flaky segfault** can occur roughly 1-in-4 full-suite runs at
   interpreter shutdown inside a background `IpcServer`/`QThread` accept-loop teardown
   race. It is unrelated to most feature work — if a run fails with a bare segfault and
-  no test-level traceback, rerun once or twice before treating it as a real regression.
-- After any change: run `get_errors` on touched files, `python3 -m py_compile` on
-  touched files, then the full suite, and confirm the pass count increased by *exactly*
-  the number of tests you added (not more, not fewer) — this repo's established
-  verification discipline.
+  no test-level traceback, record the failure; use a bounded retry only if relevant and justified. Do not assume a native abort is harmless.
+- After changes, run available diagnostics, syntax checks and focused tests appropriate to the affected behavior. Broaden coverage for shared contracts or explicit qualification; full-suite pass-count reconciliation is not a routine requirement.
 
 ---
 
-## 11. Recent architectural decisions
+## 11. Architectural decisions recorded in August–September 2026
 
 - **Visualizer framework migration — complete.** Every visualizer (book, cloud,
   flipbook, illustration, metadata, mosaic, palette, project, segmentation, shot,
@@ -675,9 +731,9 @@ there too instead of letting the gap grow further).
 
 ---
 
-## 12. Current technical debt
+## 12. Historical technical debt inventory (verify before acting)
 
-**Debt (real, confirmed, unaddressed):**
+**Debt reported in the original guide (current status not independently verified):**
 - `cli.py` (~10k lines) and `mcp_server/mcp_server.py` (~2.5k lines) have **zero test
   coverage of their own orchestration layer** — the `data.*`/`services.*` functions
   they call are tested, but the `cmd_*`/tool-decorated functions themselves mostly
@@ -768,7 +824,7 @@ there too instead of letting the gap grow further).
   only skip it for binary or genuinely regenerable/cache artifacts, and say why.
 - Keep changes incremental and staged — this repo's established working style is a
   series of small, verified passes (one file-group at a time), not a single rewrite.
-- Before changing any constant/behavior, grep the *whole* repo (not just the file
+- Before changing any constant/behavior, search relevant tracked source and tests (not just the file
   you're editing) for other assumed-fixed usages — several past regressions came from
   changing a "local-looking" constant that 2-3 other files already depended on staying
   fixed.
@@ -776,8 +832,8 @@ there too instead of letting the gap grow further).
   intent, drifted apart by copy-paste — extract/reuse a canonical source) vs.
   **intentional** (documented, deliberately different — leave alone, and say why in
   your own summary/comment). Never silently merge intentionally-different values.
-- Prefer many small, verified edits over one large edit — verify after each one
-  (`get_errors`, `py_compile`, full suite) rather than batching several risky changes
+- Prefer many small, verified edits over one large edit — verify coherent increments
+  (available diagnostics, syntax checks, focused tests) rather than batching several risky changes
   before checking anything.
 - For every proposed MCP tool, state whether it is a canonical Crossing operation or an
   MCP-specific presentation/access operation. For canonical work, identify the owning
@@ -830,8 +886,7 @@ there too instead of letting the gap grow further).
 
 Before considering a change complete:
 
-- [ ] Checked `/memories/repo/` (this session's own repo memory, if using an agent with
-      persistent memory) and this `AGENTS.md` for prior art before starting.
+- [ ] Read applicable `AGENTS.md` and relevant guide sections; consult prior memory only if useful and consistent with current instructions.
 - [ ] Grepped for an existing shared implementation (`visualizers/components/`,
       `styles/theme.py`, `data/`, `services/`) before writing a new helper.
 - [ ] Preserved existing behavior exactly, except where a change was explicitly
@@ -845,8 +900,7 @@ Before considering a change complete:
       (`unittest.TestCase` or plain pytest functions, whichever the file/area uses).
 - [ ] Ran `get_errors` on every touched file.
 - [ ] Ran `python3 -m py_compile` on every touched file.
-- [ ] Ran `QT_QPA_PLATFORM=offscreen uv run pytest tests/ -q` and confirmed the pass
-      count increased by exactly the number of new tests added, with zero regressions.
+- [ ] Ran relevant focused tests and reported results and limitations; broader suites only when warranted.
 - [ ] If a test constructs a real visualizer window, monkeypatched **both**
       `tool.prefs.get` and `tool.prefs.set`.
 - [ ] Kept the change incremental/scoped rather than a big-bang rewrite.

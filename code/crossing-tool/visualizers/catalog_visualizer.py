@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Metadata Visualizer — canonical two-pane browser for Movies and Gameplay.
+"""Catalog Visualizer — canonical two-pane browser for Movies and Gameplay.
 
 Launched via:
-    crossing visualizer metadata
+    crossing visualizer catalog
 
 Layout:
   LEFT  — tabbed thumbnail browser (Movies / Gameplay)
@@ -118,7 +118,7 @@ def _format_value(value) -> str:
 
 
 
-class _MetadataBrowserPage(QWidget):
+class _CatalogBrowserPage(QWidget):
     selectionChanged = pyqtSignal(object)
     openRequested = pyqtSignal(object)
 
@@ -143,6 +143,8 @@ class _MetadataBrowserPage(QWidget):
             persist_cb=lambda v: _prefs.set(_zoom_key(self._media_type), v),
         )
         self._item_by_index: list[_BrowserItem] = []
+        self._loaded_thumbnail_indices: set[int] = set()
+        self._thumbnail_complete = False
         # SelectionManager owns selection index and side-effects.
         self._selection_manager = SelectionManager(self)
 
@@ -185,6 +187,8 @@ class _MetadataBrowserPage(QWidget):
 
     def set_records(self, records: list[dict]) -> None:
         self._stop_loader()
+        self._loaded_thumbnail_indices.clear()
+        self._thumbnail_complete = False
         self._records = list(records)
         self._selected_index = 0 if self._records else -1
         self._rebuild_grid(select_first=True)
@@ -267,29 +271,34 @@ class _MetadataBrowserPage(QWidget):
         return self._zoom_manager.apply_zoom_to_items()
 
     def _start_loader(self) -> None:
-        if not self._records:
+        if self._thumbnail_complete or self._thumb_manager._loader is not None:
+            return
+        indices = [index for index in range(len(self._records))
+                   if index not in self._loaded_thumbnail_indices]
+        if not indices:
+            self._thumbnail_complete = True
             return
 
         def _apply_cb(index: int, qimg: QImage) -> None:
-            try:
-                if 0 <= index < len(self._item_by_index):
-                    self._item_by_index[index].set_image(qimg)
-                    self.request_reflow()
-            except Exception:
-                pass
+            original_index = indices[index]
+            self._item_by_index[original_index].set_image(qimg)
+            self._loaded_thumbnail_indices.add(original_index)
+            self.request_reflow()
 
         self._thumb_manager.start(
-            self._records,
+            [self._records[index] for index in indices],
             _THUMB_LOAD_SIZE,
             path_for=self._thumbnail_path_for,
             apply_callback=_apply_cb,
+            finished_callback=self._on_thumbnails_finished,
         )
 
+    def _on_thumbnails_finished(self) -> None:
+        self._thumbnail_complete = True
+
     def _stop_loader(self) -> None:
-        try:
-            self._thumb_manager.stop()
-        except Exception:
-            pass
+        self._thumb_manager.stop()
+        self._resize_timer.stop()
 
     # Note: thumbnail delivery is now handled by ThumbnailManager; images
     # are forwarded to the grid via the apply_callback provided in
@@ -554,7 +563,7 @@ class _BrowserItem(QWidget):
         super().mouseDoubleClickEvent(event)
 
 
-class MetadataVisualizer(WindowVisualizer):
+class CatalogVisualizer(WindowVisualizer):
     @project_operation
     def __init__(self, project_path: str, media_type: str = "movie") -> None:
         # Initialize attributes required by create_browser()/create_inspector()
@@ -576,7 +585,7 @@ class MetadataVisualizer(WindowVisualizer):
         # Counter for click-driven metadata dumps
         self._metadata_click_count = 0
 
-        self.setWindowTitle("Metadata")
+        self.setWindowTitle("Catalog")
 
         # Browser and inspector are created via WindowVisualizer hooks.
         # `create_browser` and `create_inspector` will be called from
@@ -595,8 +604,14 @@ class MetadataVisualizer(WindowVisualizer):
         self.select_media_type(self._initial_media_type)
 
     def closeEvent(self, event) -> None:
-        # Geometry persistence handled by WindowVisualizer; just propagate.
+        self._movie_page._stop_loader()
+        self._gameplay_page._stop_loader()
         super().closeEvent(event)
+
+    def hideEvent(self, event) -> None:
+        self._movie_page._stop_loader()
+        self._gameplay_page._stop_loader()
+        super().hideEvent(event)
 
     def _load_records(self) -> None:
         from data.metadata import get_metadata
@@ -729,8 +744,8 @@ class MetadataVisualizer(WindowVisualizer):
         self._browser_stack = QStackedWidget()
         self._browser_stack.setContentsMargins(0, 0, 0, 0)
 
-        self._movie_page = _MetadataBrowserPage(self._project_path, "movie", "Movies")
-        self._gameplay_page = _MetadataBrowserPage(self._project_path, "gameplay", "Gameplay")
+        self._movie_page = _CatalogBrowserPage(self._project_path, "movie", "Movies")
+        self._gameplay_page = _CatalogBrowserPage(self._project_path, "gameplay", "Gameplay")
         self._movie_page.selectionChanged.connect(lambda rec: self._on_page_selection_changed("movie", rec))
         self._gameplay_page.selectionChanged.connect(lambda rec: self._on_page_selection_changed("gameplay", rec))
         self._movie_page.openRequested.connect(lambda rec: self._open_record_in_shotlist("movie", rec))
@@ -776,7 +791,7 @@ class MetadataVisualizer(WindowVisualizer):
 
     def _request_browser_reflow(self) -> None:
         page = self._browser_stack.currentWidget()
-        if isinstance(page, _MetadataBrowserPage):
+        if isinstance(page, _CatalogBrowserPage):
             page.request_reflow()
 
     def _active_media_type(self) -> str:
@@ -788,7 +803,7 @@ class MetadataVisualizer(WindowVisualizer):
     def _media_type_for_index(self, index: int) -> str:
         return "movie" if index == 0 else "gameplay"
 
-    def _page_for(self, media_type: str) -> _MetadataBrowserPage:
+    def _page_for(self, media_type: str) -> _CatalogBrowserPage:
         return self._movie_page if media_type == "movie" else self._gameplay_page
 
     def _change_zoom(self, media_type: str, delta: float) -> None:
@@ -927,6 +942,8 @@ class MetadataVisualizer(WindowVisualizer):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        self._movie_page._start_loader()
+        self._gameplay_page._start_loader()
         QTimer.singleShot(0, self._request_browser_reflow)
         QTimer.singleShot(0, self._update_active_thumbnail_preview)
 
@@ -972,6 +989,6 @@ class MetadataVisualizer(WindowVisualizer):
 
 
 def run_visualizer(project_path: str) -> None:
-    """Create the QApplication (if needed) and launch the metadata visualizer."""
+    """Create the QApplication (if needed) and launch the Catalog visualizer."""
     from visualizers.launcher import run_visualizer_window
-    run_visualizer_window("metadata", lambda: MetadataVisualizer(project_path))
+    run_visualizer_window("catalog", lambda: CatalogVisualizer(project_path))

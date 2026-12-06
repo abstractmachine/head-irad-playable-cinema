@@ -10,7 +10,7 @@ _VISUALIZER_TITLE = {
     "project":      "Crossing — Project",
     "shotlist":     "Shotlist",
     "mosaic":       "Mosaic",
-    "metadata":     "Metadata",
+    "catalog":      "Catalog",
     "cloud":        "Cloud",
     "illustration": "Illustration",
     "palette":      "Palette",
@@ -22,6 +22,8 @@ _VISUALIZER_TITLE = {
 
 
 def _candidate_titles(subcommand: str) -> set[str]:
+    if subcommand == "catalog":
+        return {"Catalog", "Metadata"}
     title = _VISUALIZER_TITLE.get(subcommand, subcommand.capitalize())
     caps = subcommand.capitalize()
     return {title, caps}

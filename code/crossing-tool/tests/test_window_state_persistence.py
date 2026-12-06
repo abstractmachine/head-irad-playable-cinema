@@ -102,6 +102,23 @@ def test_raise_existing_window_preserves_fullscreen(app, fake_prefs, monkeypatch
         assert sip.isdeleted(win)
 
 
+@pytest.mark.parametrize("title", ["Catalog", "Metadata"])
+def test_catalog_raises_current_or_retained_window_identity(app, fake_prefs, monkeypatch, title):
+    from visualizers._window_helpers import raise_existing_window
+
+    win = QMainWindow()
+    win.setWindowTitle(title)
+    win.showMinimized()
+    monkeypatch.setattr(QApplication, "topLevelWidgets", staticmethod(lambda: [win]))
+    try:
+        assert raise_existing_window("catalog")
+        assert not win.isMinimized()
+    finally:
+        win.close()
+        win.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
 def test_raise_existing_window_still_unminimizes_when_not_fullscreen(app, fake_prefs, monkeypatch):
     """Non-fullscreen windows should still be restored from minimized state."""
     import json

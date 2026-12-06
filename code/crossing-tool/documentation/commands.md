@@ -1,5 +1,21 @@
 # Commands
 
+Commands that require a subcommand report
+`✗ crossing <complete command path>: specify a subcommand.`, followed by the
+same complete help as `crossing <complete command path> -h`, and exit with status
+2. Invalid subcommands report
+`✗ crossing <complete command path>: unknown subcommand '<value>'.`
+with the same contextual help and exit status. This applies to nested command
+groups too. Missing required arguments, invalid argument values, unknown options
+and conditional/incompatible arguments use the same complete command path,
+contextual help and exit status 2, with a message describing the actual problem.
+For example, `crossing shotlist get` reports
+`✗ crossing shotlist get: Must provide either --tmdb or filename.`
+before displaying `crossing shotlist get -h` help. Operational failures retain
+their specific errors without automatic help. Explicit help exits successfully;
+bare `crossing` displays help, while `crossing visualizer` opens Project.
+Intentional default actions and supported `--visualizer` shortcuts are unchanged.
+
 ## Frozen Media-First Migration
 
 Frozen historical silhouettes with independently authenticated canonical-search
@@ -67,7 +83,7 @@ recheck. This does not authorize physical retirement or an index rebuild.
 Registered Shotlist and Scene commits require `--approved-resource-edit`; this
 approval covers the controlled shotlist/dirty-state operation. Registered Shot
 inspector annotation edits and best-frame assignments use controlled collection
-publication as well. `metadata --resource-registry PATH set JSON
+publication as well. `catalog --resource-registry PATH set JSON
 --approved-resource-edit` permits descriptive edits while preserving media identity
 and filename; registered `update/prune` and association changes remain unsupported.
 
@@ -373,11 +389,16 @@ crossing media subtitle list             # show subtitle status for all entries
   --media {movies,gameplay}
 ```
 
-## Metadata Management
+## Catalog Management
+
+Use `crossing catalog` with the existing `get`, `set`, `update`, `count`,
+`list`, `prune`, `audit` and `stats` subcommands and options. The former
+`crossing metadata` command is no longer accepted. Resource metadata and storage
+formats are unchanged.
 
 ```bash
 # List all metadata entries
-crossing metadata list
+crossing catalog list
   --year 1966                       # filter by year
   --director "Sergio Leone"         # filter by director (substring)
   --fields title,year,director      # show specific fields only
@@ -386,32 +407,32 @@ crossing metadata list
   --media {movies,gameplay}         # media type (default: movies)
 
 # Get metadata (all, by index, or by filename substring)
-crossing metadata get [query]
+crossing catalog get [query]
   --media {movies,gameplay}
   --markdown                        # save output as Markdown to <project>/data/markdown/
   --open                            # open the saved Markdown file (implies --markdown)
 
 # Set a metadata field manually
-crossing metadata set '<json>'
-# Example: crossing metadata set '{"filename": "Django (1966).mp4", "director": "Sergio Corbucci"}'
+crossing catalog set '<json>'
+# Example: crossing catalog set '{"filename": "Django (1966).mp4", "director": "Sergio Corbucci"}'
 
 # Update metadata (fetch from TMDb/OpenSubtitles)
-crossing metadata update
+crossing catalog update
   --file <filename>                 # update single file
   --force                           # re-fetch all entries (including duration)
   --media {movies}
 
 # Count entries
-crossing metadata count
+crossing catalog count
   --media {movies,gameplay}
 
 # Remove orphaned entries (no matching video file)
-crossing metadata prune
+crossing catalog prune
   --confirm                         # actually remove (default: dry run)
   --media {movies,gameplay}
 
 # Audit metadata — show entries missing shotlists, subtitles, or annotations
-crossing metadata audit
+crossing catalog audit
   --media {movies,gameplay}
 ```
 
@@ -506,7 +527,7 @@ crossing visualizer
 crossing visualizer project
 
 # Open individual visualizers directly
-crossing visualizer metadata              # browse all movies and gameplay as card tiles
+crossing visualizer catalog               # browse all movies and gameplay
 crossing visualizer shotlist              # inspect / edit shot boundaries and review LLM annotations
   --media {movies,gameplay}              # media type (default: movies)
   --filename <filename>                  # jump to (or load) a specific film; sends to a running
@@ -518,9 +539,14 @@ The **project** visualizer lets you:
 - Set (via folder picker) and display the current project path
 - Adjust annotation defaults (frames-per-shot, min-frame-interval, max-frames-per-shot)
 - Select models for each role (annotate, segmentation, embed) from installed local models
-- Launch any of the other visualizers from a grid (Metadata, Shotlist, Mosaic, and more)
+- Launch any of the other visualizers from a grid (Catalog, Shotlist, Mosaic, and more)
 
-The **metadata** visualizer shows all movies and gameplay as scrollable card tiles in two columns. Each card displays a thumbnail, title, year/director (movies) or game (gameplay), and a short overview. Cards highlight yellow on hover; clicking a card opens that film in the Shotlist Visualizer. If the Shotlist Visualizer is already open it receives the film via an IPC socket (no second window is opened); if not, a new window is launched.
+The **Catalog** visualizer has Movies and Gameplay tabs with a thumbnail browser
+and an Info inspector. Selecting a thumbnail updates its metadata.
+`F2` opens or raises Catalog; `F3` opens or raises Shotlist using its existing
+raise-only IPC helper, preserving the current movie, scene, shot and frame.
+Explicit resource navigation remains separate. `crossing visualizer metadata`
+is no longer accepted.
 
 The **shotlist** visualizer always populates its film selector with the full list of all films in the project for the active media type, regardless of how many were specified on the command line.
 

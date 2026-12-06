@@ -403,7 +403,7 @@ The following are intentionally excluded and must remain CLI-only:
 - **Motif generation** (`crossing motif`) — requires LLM inference, long-running, writes to `data/motifs/`.
 - **Palette building** (`crossing palette build`) — heavy CV pipeline, writes to `data/palettes/`.
 - **Shotlist editing** (`crossing shot`) — writes to `data/shotlists/`.
-- **Metadata editing** (`crossing metadata set`) — writes to `data/metadata/`.
+- **Metadata editing** (`crossing catalog set`) — writes to `data/metadata/`.
 - **Subtitle download** (`crossing subtitle fetch`) — network + file write.
 - **Model management** (`crossing tool model`) — writes to preferences.
 - **Vocabulary index rebuild** (`crossing vocabulary build`) — writes to `data/index/`.

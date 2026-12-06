@@ -4,6 +4,26 @@ All navigation keys are defined centrally in `tool/shortcuts.py`.
 
 ## Visualizers (shared)
 
+Function keys open or raise a visualizer from any Crossing window:
+
+| Key | Visualizer |
+|-----|------------|
+| `F1` | Project |
+| `F2` | [Catalog](visualizer-catalog.md) (formerly Metadata) |
+| `F3` | [Shotlist](visualizer-shotlist.md) |
+| `F4` | Mosaic |
+| `F5` | Cloud |
+| `F6` | Segmentation |
+| `F7` | Illustration |
+| `F8` | Flipbook |
+| `F9` | Palette |
+| `F10` | Book |
+| `F12` | Sync |
+
+`F11` is unassigned. `F3` retains the current film/shot when raising an existing
+Shotlist; if none is listening, it opens Shotlist. Ctrl/Alt/Meta-modified function
+keys are not intercepted.
+
 | Key | Flipbook | Palette | Mosaic | Cloud | All others |
 |-----|----------|---------|--------|-------|------------|
 | `Home` / `End` | Previous / Next title | Previous / Next title | Previous / Next title | Previous / Next title | — |

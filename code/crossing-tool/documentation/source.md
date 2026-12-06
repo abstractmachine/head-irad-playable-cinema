@@ -42,7 +42,7 @@ crossing-tool/
 └── visualizers/
     ├── annotation_visualizer.py    # Backward-compat shim → shot_visualizer
     ├── cloud_visualizer.py         # Qt word-cloud explorer with Save PDF
-    ├── metadata_visualizer.py      # Qt metadata card browser
+    ├── catalog_visualizer.py      # Qt metadata card browser
     ├── mosaic_visualizer.py        # Qt mosaic search explorer
     ├── project_visualizer.py       # Qt launcher and configuration hub
     └── shot_visualizer.py          # Qt shotlist editor with frame-precise video player

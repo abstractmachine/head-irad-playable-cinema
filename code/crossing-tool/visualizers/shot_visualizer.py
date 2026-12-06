@@ -99,12 +99,15 @@ class _IpcServer(IpcServer):
     """Listens on a Unix-domain socket and emits load_requested(filename, media_type, shot_id, playback)."""
 
     load_requested = _pyqtSignal(str, str, str, str)   # filename, media_type, shot_id, playback
+    raise_requested = _pyqtSignal()
 
     def __init__(self, project_path: str, parent=None, *, registry=None) -> None:
         super().__init__(_ipc_socket_path(project_path, registry=registry), parent)
 
     def _handle_message(self, msg: dict) -> None:
-        if msg.get("action") == "load":
+        if msg.get("action") == "raise":
+            self.raise_requested.emit()
+        elif msg.get("action") == "load":
             self.load_requested.emit(
                 msg.get("filename", ""),
                 msg.get("media_type", "movie"),
@@ -113,6 +116,7 @@ class _IpcServer(IpcServer):
             )
 
 
+@project_operation
 def ipc_send_load(
     project_path: str,
     filename: str,
@@ -131,6 +135,19 @@ def ipc_send_load(
 
     Returns True if the message was delivered, False if no server is listening.
     """
+    return _ipc_send_message(project_path, {
+        "action": "load", "filename": filename, "media_type": media_type,
+        "shot_id": shot_id, "playback": playback,
+    }, registry=registry)
+
+
+@project_operation
+def ipc_send_raise(project_path: str, *, registry=None) -> bool:
+    """Raise the running Shotlist without supplying resource selectors."""
+    return _ipc_send_message(project_path, {"action": "raise"}, registry=registry)
+
+
+def _ipc_send_message(project_path: str, message: dict, *, registry=None) -> bool:
     import socket as _socket
     sock_path = _ipc_socket_path(project_path, registry=registry)
     if not sock_path.exists():
@@ -139,20 +156,35 @@ def ipc_send_load(
         conn = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
         conn.settimeout(2.0)
         conn.connect(str(sock_path))
-        msg = json.dumps({
-            "action":     "load",
-            "filename":   filename,
-            "media_type": media_type,
-            "shot_id":    shot_id,
-            "playback":   playback,
-        })
-        conn.sendall(msg.encode())
+        conn.sendall(json.dumps(message).encode())
         conn.close()
         return True
     except (ConnectionRefusedError, FileNotFoundError, OSError):
         return False
 
 
+@project_operation
+def open_shotlist(project_path: str, media_type: str = "movie", *, registry=None) -> None:
+    """Raise an existing Shotlist, or launch its normal full-film view."""
+    app = QApplication.instance()
+    if app is not None:
+        for window in app.topLevelWidgets():
+            if (isinstance(window, ShotlistVisualizer)
+                    and window.project_path == project_path
+                    and _ipc_socket_path(project_path, registry=window._resource_registry)
+                    == _ipc_socket_path(project_path, registry=registry)):
+                window._on_ipc_raise()
+                return
+    if ipc_send_raise(project_path, registry=registry):
+        return
+    command = [sys.executable, str(Path(__file__)), "--project", project_path,
+               "--media", media_type, "--all"]
+    if registry is not None:
+        command += ["--resource-registry", str(registry)]
+    subprocess.Popen(command)
+
+
+@project_operation
 def open_at_shot(
     project_path: str,
     filename: str,
@@ -168,8 +200,12 @@ def open_at_shot(
     Delivers via IPC to a running instance first; if none is listening,
     spawns a new Shotlist Visualizer process directly.  This is the single
     shared entry-point used by all visualizers and CLI commands that want to
-    open a film at a specific shot.
+    open a film at a specific shot. An empty filename raises the current
+    window without changing its selection, or opens the full Shotlist.
     """
+    if not filename:
+        open_shotlist(project_path, media_type=media_type, registry=registry)
+        return
     # If a ShotlistVisualizer is already running in this process for the
     # same project, reuse it directly instead of sending IPC or spawning
     # a new process. This handles the common case where the user has
@@ -200,8 +236,11 @@ def open_at_shot(
         sys.executable, str(Path(__file__)),
         "--project",   project_path,
         "--media",     media_type,
-        "--filenames", filename,
     ]
+    if filename:
+        cmd += ["--filenames", filename]
+    else:
+        cmd += ["--all"]
     if shot_id:
         cmd += ["--shot-id", shot_id]
     if play:
@@ -847,16 +886,23 @@ class ShotlistVisualizer(WindowVisualizer):
 
         self.load_first_shot()
 
-        # Start the IPC server so the Metadata Visualizer (and CLI) can
+        # Start the IPC server so the Catalog Visualizer (and CLI) can
         # tell this window to load a different film without opening a second instance.
         self._ipc_server = _IpcServer(project_path, self, registry=self._resource_registry)
         self._ipc_server.load_requested.connect(self._on_ipc_load)
+        self._ipc_server.raise_requested.connect(self._on_ipc_raise)
         self._ipc_server.start()
 
-    def _on_ipc_load(self, filename: str, media_type: str, shot_id: str, playback: str) -> None:
-        """Handle a load request arriving from the IPC socket."""
+    def _on_ipc_raise(self) -> None:
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
+            self.show()
         self.raise_()
         self.activateWindow()
+
+    def _on_ipc_load(self, filename: str, media_type: str, shot_id: str, playback: str) -> None:
+        """Handle explicit resource navigation (legacy empty loads only raise)."""
+        self._on_ipc_raise()
         if not filename:
             # Empty filename = raise-only ping; nothing else to do.
             return
@@ -3226,6 +3272,14 @@ def main():
             print("✗ Error: Could not find project path. Use --project or run from project directory.", file=sys.stderr)
             sys.exit(1)
 
+    # The full-film launcher is raise-only when another instance already owns it.
+    # Resolve the canonical registry before choosing the IPC socket, not only
+    # later when constructing the window.
+    raise_only = args.all and not args.filenames and not args.query and args.tmdb is None
+    if raise_only:
+        if ipc_send_raise(project_path, registry=args.resource_registry):
+            return
+
     # Resolve the list of filenames
     if args.filenames:
         filenames = args.filenames
@@ -3271,7 +3325,10 @@ def main():
 
     # If a Shotlist window is already running for this project, hand off to it
     # instead of starting a second IPC server that would collide on the socket.
-    if filenames and ipc_send_load(
+    if raise_only:
+        if ipc_send_raise(project_path, registry=args.resource_registry):
+            return
+    elif filenames and ipc_send_load(
         project_path,
         filenames[0],
         args.media,

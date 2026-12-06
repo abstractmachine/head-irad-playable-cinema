@@ -14,6 +14,8 @@ from visualizers.components.deferred import defer_callback
 from visualizers.components.ipc_server import IpcServer
 from visualizers.components.thumbnail_manager import ThumbnailManager
 from visualizers.window_visualizer import WindowVisualizer
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QImage
 
 
 @pytest.fixture(scope="session")
@@ -120,14 +122,14 @@ def test_deferred_callback_releases_timer_after_delivery(app):
 
 
 def test_metadata_deferred_controls_stop_at_destruction(app, tmp_path, monkeypatch):
-    from visualizers.metadata_visualizer import MetadataVisualizer
+    from visualizers.catalog_visualizer import CatalogVisualizer
 
     monkeypatch.setattr("data.metadata.get_metadata", lambda *_args, **_kwargs: [])
     calls = []
-    monkeypatch.setattr(MetadataVisualizer, "_active_media_type", lambda _window: "movie")
-    monkeypatch.setattr(MetadataVisualizer, "_update_thumbnail_preview", lambda *_args: calls.append("thumbnail"))
-    monkeypatch.setattr(MetadataVisualizer, "_update_zoom_buttons", lambda *_args: calls.append("zoom"))
-    window = MetadataVisualizer(str(tmp_path))
+    monkeypatch.setattr(CatalogVisualizer, "_active_media_type", lambda _window: "movie")
+    monkeypatch.setattr(CatalogVisualizer, "_update_thumbnail_preview", lambda *_args: calls.append("thumbnail"))
+    monkeypatch.setattr(CatalogVisualizer, "_update_zoom_buttons", lambda *_args: calls.append("zoom"))
+    window = CatalogVisualizer(str(tmp_path))
     window.show()
     window.resize(1000, 650)
     window._toggle_inspector()
@@ -139,6 +141,150 @@ def test_metadata_deferred_controls_stop_at_destruction(app, tmp_path, monkeypat
     app.processEvents()
     assert sip.isdeleted(window)
     assert calls == []
+
+
+def _wait_until(condition, timeout=1500):
+    deadline = time.monotonic() + timeout / 1000
+    while not condition() and time.monotonic() < deadline:
+        QTest.qWait(5)
+    assert condition()
+
+
+@pytest.mark.parametrize("media_type", ["movie", "gameplay"])
+def test_catalog_interrupted_population_resumes_across_close_reopen(
+    app, tmp_path, monkeypatch, media_type,
+):
+    from collections import Counter
+    from unittest.mock import Mock
+    from visualizers.catalog_visualizer import CatalogVisualizer, _CatalogBrowserPage
+    from visualizers._window_helpers import switch_to_visualizer
+
+    image = QImage(16, 24, QImage.Format_RGB32)
+    image.fill(Qt.red)
+    path = tmp_path / "poster.png"
+    assert image.save(str(path))
+    records = [{"filename": f"{index}.mp4", "title": str(index)} for index in range(4)]
+    monkeypatch.setattr("data.metadata.get_metadata", lambda *args, **kwargs: records)
+    release = threading.Event()
+    calls = Counter()
+
+    def resolve(page, record):
+        index = int(record["filename"].split(".")[0])
+        if threading.current_thread() is not threading.main_thread():
+            calls[page._media_type, index] += 1
+        if index == 1:
+            assert release.wait(2)
+        return path
+
+    monkeypatch.setattr(_CatalogBrowserPage, "_thumbnail_path_for", resolve)
+    window = CatalogVisualizer(str(tmp_path), media_type=media_type)
+    window.show()
+    window.activateWindow()
+    pages = [window._movie_page, window._gameplay_page]
+    _wait_until(lambda: all(page._loaded_thumbnail_indices == {0} for page in pages))
+    first_items = [page._item_by_index[0] for page in pages]
+    first_calls = [calls[page._media_type, 0] for page in pages]
+    unblock = threading.Timer(0.05, release.set)
+    unblock.start()
+    try:
+        QTest.keyClick(window, Qt.Key_Escape)
+        assert not window.isVisible()
+        unblock.join()
+        for _ in range(3):
+            switch_to_visualizer("catalog")
+            assert window.isVisible()
+            assert window._active_media_type() == media_type
+            window.close()
+        switch_to_visualizer("catalog")
+        _wait_until(lambda: all(page._thumbnail_complete for page in pages))
+        for page, item, count in zip(pages, first_items, first_calls):
+            assert page._item_by_index[0] is item
+            assert calls[page._media_type, 0] == count
+            assert all(cell._qimg is not None for cell in page._item_by_index)
+        window.close()
+        starts = Mock()
+        monkeypatch.setattr(ThumbnailManager, "start", starts)
+        for _ in range(3):
+            switch_to_visualizer("catalog")
+            app.processEvents()
+            window.close()
+        starts.assert_not_called()
+    finally:
+        release.set()
+        unblock.join()
+        window.close()
+
+
+def test_catalog_superseded_worker_cannot_populate_new_records(app, tmp_path, monkeypatch):
+    from visualizers.catalog_visualizer import _CatalogBrowserPage
+
+    old_image = QImage(8, 8, QImage.Format_RGB32)
+    old_image.fill(Qt.red)
+    new_image = QImage(8, 8, QImage.Format_RGB32)
+    new_image.fill(Qt.blue)
+    old_path, new_path = tmp_path / "old.png", tmp_path / "new.png"
+    assert old_image.save(str(old_path))
+    assert new_image.save(str(new_path))
+    entered, release = threading.Event(), threading.Event()
+
+    def resolve(page, record):
+        if record["filename"] == "old":
+            entered.set()
+            assert release.wait(2)
+            return old_path
+        return new_path
+
+    monkeypatch.setattr(_CatalogBrowserPage, "_thumbnail_path_for", resolve)
+    page = _CatalogBrowserPage(str(tmp_path), "movie", "Movies")
+    page.set_records([{"filename": "old"}])
+    assert entered.wait(1)
+    unblock = threading.Timer(0.05, release.set)
+    unblock.start()
+    try:
+        page.set_records([{"filename": "new"}])
+        _wait_until(lambda: page._thumbnail_complete)
+        assert page._item_by_index[0]._qimg.pixelColor(0, 0) == Qt.blue
+    finally:
+        release.set()
+        unblock.join()
+        page._stop_loader()
+        page.deleteLater()
+
+
+def test_catalog_cancelled_thumbnail_delivery_stops_at_destruction(app, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from visualizers.catalog_visualizer import CatalogVisualizer, _CatalogBrowserPage, _BrowserItem
+
+    image = QImage(8, 8, QImage.Format_RGB32)
+    image.fill(Qt.red)
+    path = tmp_path / "poster.png"
+    assert image.save(str(path))
+    entered, release = threading.Event(), threading.Event()
+
+    def resolve(page, record):
+        entered.set()
+        assert release.wait(2)
+        return path
+
+    monkeypatch.setattr("data.metadata.get_metadata", lambda *args, **kwargs: [{"filename": "film.mp4"}])
+    monkeypatch.setattr(_CatalogBrowserPage, "_thumbnail_path_for", resolve)
+    applied = Mock()
+    monkeypatch.setattr(_BrowserItem, "set_image", applied)
+    monkeypatch.setattr(CatalogVisualizer, "_update_thumbnail_preview", Mock())
+    window = CatalogVisualizer(str(tmp_path))
+    assert entered.wait(1)
+    unblock = threading.Timer(0.05, release.set)
+    unblock.start()
+    try:
+        window.close()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        app.processEvents()
+        assert sip.isdeleted(window)
+        applied.assert_not_called()
+    finally:
+        release.set()
+        unblock.join()
 
 
 def test_browser_deferred_navigation_stops_at_destruction(app, tmp_path, monkeypatch):

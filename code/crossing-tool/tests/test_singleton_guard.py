@@ -59,6 +59,21 @@ def _stop_guard(guard) -> None:
         guard.wait(2000)
 
 
+def test_catalog_and_metadata_share_existing_guard_and_shortcut(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+    from tool.shortcuts import shortcut_label_for
+
+    assert _guard_socket_path("catalog", str(tmp_path)) == _guard_socket_path("metadata", str(tmp_path))
+    claim = Mock(return_value=Mock())
+    monkeypatch.setattr("visualizers.components.singleton_guard.claim_or_ping", claim)
+    app = Mock(_singleton_guards={})
+    assert claim_or_ping_and_bind("catalog", str(tmp_path), app)
+    assert claim_or_ping_and_bind("metadata", str(tmp_path), app)
+    claim.assert_called_once_with("metadata", str(tmp_path))
+    assert shortcut_label_for("catalog") == "F2"
+    assert shortcut_label_for("metadata") is None
+
+
 def test_claim_or_ping_claims_when_unowned(app, tmp_path):
     """No other process owns this subcommand/project yet: claim it."""
     guard = claim_or_ping("metadata", str(tmp_path))
@@ -106,12 +121,12 @@ def test_switch_to_visualizer_does_not_duplicate_across_processes(app, fake_pref
     srv.listen(1)
     try:
         from visualizers._window_helpers import switch_to_visualizer
-        from visualizers.metadata_visualizer import MetadataVisualizer
+        from visualizers.catalog_visualizer import CatalogVisualizer
 
-        switch_to_visualizer("metadata")
+        switch_to_visualizer("catalog")
         _pump(app)
 
-        metas = [w for w in app.topLevelWidgets() if isinstance(w, MetadataVisualizer)]
+        metas = [w for w in app.topLevelWidgets() if isinstance(w, CatalogVisualizer)]
         assert len(metas) == 0, "must not create a duplicate Metadata window in this process"
 
         # The "other process" (our fake socket) must have received the ping.
@@ -133,11 +148,11 @@ def test_owning_process_raises_existing_window_on_external_ping(app, fake_prefs,
     fake_prefs["path"] = str(tmp_path)
 
     from visualizers._window_helpers import switch_to_visualizer
-    from visualizers.metadata_visualizer import MetadataVisualizer
+    from visualizers.catalog_visualizer import CatalogVisualizer
 
-    switch_to_visualizer("metadata")
+    switch_to_visualizer("catalog")
     _pump(app)
-    metas = [w for w in app.topLevelWidgets() if isinstance(w, MetadataVisualizer)]
+    metas = [w for w in app.topLevelWidgets() if isinstance(w, CatalogVisualizer)]
     assert len(metas) == 1
     win = metas[0]
     win.hide()
@@ -158,7 +173,7 @@ def test_owning_process_raises_existing_window_on_external_ping(app, fake_prefs,
             break
 
     assert win.isVisible()
-    metas_after = [w for w in app.topLevelWidgets() if isinstance(w, MetadataVisualizer)]
+    metas_after = [w for w in app.topLevelWidgets() if isinstance(w, CatalogVisualizer)]
     assert len(metas_after) == 1, "external ping must raise the existing window, not create another"
 
     win.close()

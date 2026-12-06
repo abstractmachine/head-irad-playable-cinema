@@ -153,3 +153,28 @@ def test_real_qt_startup_preserves_override_without_gnome_warning(desktop):
 
     assert result.returncode == 0, result.stderr
     assert "Ignoring XDG_SESSION_TYPE=wayland" not in result.stderr
+
+
+def test_shared_keyboard_manager_dispatches_visualizers_and_preserves_modified_keys(monkeypatch):
+    from PyQt5.QtCore import QEvent, Qt
+    from PyQt5.QtGui import QKeyEvent
+    from tool.shortcuts import KeyboardManager
+
+    switch = Mock()
+    monkeypatch.setattr("visualizers._window_helpers.switch_to_visualizer", switch)
+    manager = KeyboardManager()
+    expected = [
+        (Qt.Key_F1, "project"), (Qt.Key_F2, "catalog"),
+        (Qt.Key_F3, "shotlist"), (Qt.Key_F4, "mosaic"),
+        (Qt.Key_F5, "cloud"), (Qt.Key_F6, "segmentation"),
+        (Qt.Key_F7, "illustration"), (Qt.Key_F8, "flipbook"),
+        (Qt.Key_F9, "palette"), (Qt.Key_F10, "book"), (Qt.Key_F12, "sync"),
+    ]
+    for key, subcommand in expected:
+        assert manager.eventFilter(None, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier))
+        switch.assert_called_with(subcommand)
+    switch.reset_mock()
+    for modifier in (Qt.ControlModifier, Qt.AltModifier, Qt.MetaModifier):
+        assert not manager.eventFilter(None, QKeyEvent(QEvent.KeyPress, Qt.Key_F3, modifier))
+    assert not manager.eventFilter(None, QKeyEvent(QEvent.KeyPress, Qt.Key_F11, Qt.NoModifier))
+    switch.assert_not_called()

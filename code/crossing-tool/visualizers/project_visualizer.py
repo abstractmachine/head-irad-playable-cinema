@@ -2265,7 +2265,7 @@ class ProjectVisualizer(WindowVisualizer):
 
         for (label, sub, enabled), (row, col) in zip(
             [
-                ("Metadata",     "metadata",     True),
+                ("Catalog",      "catalog",      True),
                 ("Shotlist",     "shotlist",     True),
                 ("Mosaic",       "mosaic",       True),
                 ("Cloud",        "cloud",        True),
@@ -2391,9 +2391,9 @@ class ProjectVisualizer(WindowVisualizer):
     def _open_column_visualizer(self, column_id: str) -> None:
         """Open the visualizer represented by a Project dashboard header."""
         if column_id == "movies":
-            self._launch("metadata", media_type="movie")
+            self._launch("catalog", media_type="movie")
         elif column_id == "gameplay":
-            self._launch("metadata", media_type="gameplay")
+            self._launch("catalog", media_type="gameplay")
         elif column_id == "shots":
             self._launch("shotlist")
         elif column_id == "vocabulary":
@@ -2546,7 +2546,7 @@ class ProjectVisualizer(WindowVisualizer):
         # Raise an already-open in-process window (works because all visualizers
         # opened via this launcher share the same QApplication event loop).
         existing_window = self._windows.get(subcommand)
-        if subcommand == "metadata" and existing_window is not None:
+        if subcommand == "catalog" and existing_window is not None:
             try:
                 existing_window.select_media_type(media_type)
             except RuntimeError:
@@ -2582,6 +2582,10 @@ class ProjectVisualizer(WindowVisualizer):
 
         # Open the visualizer in-process so future raises are always reliable.
         try:
+            if subcommand == "shotlist":
+                from visualizers.shot_visualizer import open_shotlist
+                open_shotlist(project_path, media_type=media_type, registry=self._resource_registry)
+                return
             win = self._create_in_process_window(
                 subcommand,
                 project_path,
@@ -2609,18 +2613,6 @@ class ProjectVisualizer(WindowVisualizer):
         if subcommand == "illustration":
             return
 
-        # Fallback for subcommands not handled in-process (e.g. shotlist).
-        # For shotlist specifically, ping its IPC socket to raise the window.
-        if subcommand == "shotlist":
-            project_path = _prefs.get("path") or ""
-            try:
-                from visualizers.shot_visualizer import ipc_send_load, _ipc_socket_path
-                if _ipc_socket_path(project_path, registry=self._resource_registry).exists():
-                    ipc_send_load(project_path, "", "movie", **({"registry": self._resource_registry} if self._resource_registry is not None else {}))
-                    return
-            except Exception:
-                pass
-
         proc = self._procs.get(subcommand)
         if proc is not None and proc.poll() is None:
             return  # already running, nothing more we can do without OS tools
@@ -2647,9 +2639,9 @@ class ProjectVisualizer(WindowVisualizer):
         """
         registry = getattr(self, "_resource_registry", None)
         context = {"registry": registry} if registry is not None else {}
-        if subcommand == "metadata":
-            from visualizers.metadata_visualizer import MetadataVisualizer
-            return MetadataVisualizer(project_path, media_type=media_type)
+        if subcommand == "catalog":
+            from visualizers.catalog_visualizer import CatalogVisualizer
+            return CatalogVisualizer(project_path, media_type=media_type)
         elif subcommand == "cloud":
             from visualizers.cloud_visualizer import CloudVisualizer
             return CloudVisualizer(project_path, **context)

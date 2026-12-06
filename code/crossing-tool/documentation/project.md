@@ -115,7 +115,7 @@ Gameplay metadata includes:
 - Metadata is automatically fetched from TMDb during movie import; gameplay imports are metadata-free (no TMDb lookup)
 - Thumbnails and subtitles are automatically downloaded when available during movie import
 - Shotlist commands accept either a full filename substring or `--tmdb <id>` for convenience
-- `crossing media audit` and `crossing metadata audit` are equivalent; both report on metadata, thumbnails, shotlists, and subtitles
+- `crossing media audit` and `crossing catalog audit` are equivalent; both report on metadata, thumbnails, shotlists, and subtitles
 - The `--pick` flag on import opens a native GUI file picker — uses PyQt5 (installed with `[visualizer]`), or falls back to `zenity`/`kdialog` (Linux), `osascript` (macOS), or PowerShell (Windows)
 - Use `--field` with `shotlist show` commands to extract specific fields from caption JSON (table or JSON output)
 - Use `--json` flag for raw JSON output (full shot data or filtered fields with `--field`)

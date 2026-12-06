@@ -177,7 +177,7 @@ Buttons to open each of the other visualizers:
 
 | Button | Opens |
 |---|---|
-| Metadata | [Metadata Visualizer](visualizer-metadata.md) |
+| Catalog | [Catalog Visualizer](visualizer-catalog.md) |
 | Shotlist | [Shotlist Visualizer](visualizer-shotlist.md) |
 | Mosaic | [Mosaic Visualizer](visualizer-mosaic.md) |
 | Cloud | [Cloud Visualizer](visualizer-cloud.md) |
@@ -185,3 +185,7 @@ Buttons to open each of the other visualizers:
 | Illustration | [Illustration Visualizer](visualizer-illustration.md) |
 | Palette | [Palette Visualizer](visualizer-palette.md) |
 | Flipbook | [Flipbook Visualizer](visualizer-flipbook.md) |
+
+Movies and Gameplay headers open Catalog on the corresponding tab. The Shots
+header and `F3` use the same Shotlist navigation helper: raise an existing
+Shotlist without changing its selected film, or launch it if none is listening.

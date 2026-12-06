@@ -2,7 +2,7 @@
 
 This helper holds the current zoom, applies zoom to items, and handles
 persistence via a provided callback. It mirrors the previous inline
-behavior in `_MetadataBrowserPage` without changing semantics.
+behavior in `_CatalogBrowserPage` without changing semantics.
 """
 
 from __future__ import annotations

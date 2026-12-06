@@ -36,7 +36,7 @@ from PyQt5.QtWidgets import QApplication, QMainWindow
 # change the mapping — nothing else needs to change.
 FUNCTION_KEY_BINDINGS: list[tuple[int, str]] = [
     (Qt.Key_F1,  "project"),
-    (Qt.Key_F2,  "metadata"),
+    (Qt.Key_F2,  "catalog"),
     (Qt.Key_F3,  "shotlist"),
     (Qt.Key_F4,  "mosaic"),
     (Qt.Key_F5,  "cloud"),

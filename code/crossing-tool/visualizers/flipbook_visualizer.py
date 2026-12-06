@@ -74,7 +74,7 @@ _ASPECT = 16 / 9      # page width : height ratio  (cinema widescreen)
 _GAP    = 6           # px — gap between page thumbnails
 _MARGIN = 12          # px — grid outer margin
 
-# Zoom range/step mirror Metadata's browser page (see metadata_visualizer.py)
+# Zoom range/step mirror Metadata's browser page (see catalog_visualizer.py)
 # so Ctrl+wheel / Ctrl+Plus/Minus/0 feel identical across visualizers.
 _ZOOM_MIN     = 0.60
 _ZOOM_MAX     = 3.00

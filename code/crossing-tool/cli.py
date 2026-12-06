@@ -356,10 +356,10 @@ def cmd_media(args):
         cmd_subtitle(args)
     elif sub == "audit":
         _require_path()
-        _meta_audit(args)
+        _catalog_audit(args)
     elif sub == "update":
         _require_path()
-        _meta_update(args)
+        _catalog_update(args)
     elif sub == "normalize":
         _require_path()
         cmd_media_normalize(args)
@@ -428,10 +428,6 @@ def cmd_media_channels(args):
     if count_only and not do_all and not selected_media_type and not query:
         do_all = True
         selected_media_type = "movie"
-
-    if not do_all and (not selected_media_type or not query):
-        print("✗ Provide either --all, or: crossing media channels {movie|gameplay} <query>", file=sys.stderr)
-        sys.exit(1)
 
     media_types = [selected_media_type] if selected_media_type else ["movie", "gameplay"]
 
@@ -594,10 +590,6 @@ def cmd_media_normalize(args):
     query_words = getattr(args, "query", None) or []
     query = " ".join(query_words).strip()
 
-    if not normalize_all and (not selected_media_type or not query):
-        print("✗ Provide either --all, or: crossing media normalize {movie|gameplay} <query>", file=sys.stderr)
-        sys.exit(1)
-
     media_types = [selected_media_type] if selected_media_type else ["movie", "gameplay"]
 
     total = 0
@@ -683,18 +675,12 @@ def cmd_media_normalize(args):
 def cmd_import(args):
     _require_path()
 
-    if not args.media:
-        args._parser.error("--media is required: choose 'movie' or 'gameplay'")
-
     media_type = _MEDIA_FOLDER[args.media]
 
     if media_type == "gameplay":
         # Gameplay path: assign media_id, copy with readable name, write to gameplay.json
         import re as _re
         from data.metadata import ingest_gameplay
-
-        if not args.game:
-            args._parser.error("--game is required for gameplay imports (e.g. --game rdr2)")
 
         # Get sources from picker or arguments
         if args.pick:
@@ -703,8 +689,6 @@ def cmd_import(args):
                 print("No files or folder selected.")
                 return
         else:
-            if not args.sources:
-                args._parser.error("the following arguments are required: source (or use --pick)")
             sources = args.sources
 
         project_path = prefs.get("path")
@@ -736,8 +720,6 @@ def cmd_import(args):
             print("No files or folder selected.")
             return
     else:
-        if not args.sources:
-            args._parser.error("the following arguments are required: source (or use --pick)")
         sources = args.sources
 
     # Import files
@@ -927,13 +909,6 @@ def cmd_search(args):
                 print(format_vocabulary_map(output, fmt=output_format, top=top))
             return
 
-        if not remaining:
-            print("error: 'vocabulary' requires a field name, 'fields', or --all-fields", file=sys.stderr)
-            print("  crossing search vocabulary fields          # list configured vocabulary fields", file=sys.stderr)
-            print("  crossing search vocabulary objects         # list values for a field", file=sys.stderr)
-            print("  crossing search vocabulary --all-fields    # all fields as JSON", file=sys.stderr)
-            sys.exit(1)
-
         # `crossing search vocabulary fields` — list the configured vocabulary field names.
         if remaining[0] == "fields":
             from services.vocabulary_index import get_vocabulary_fields
@@ -983,9 +958,6 @@ def cmd_search(args):
     if args.query == "text":
         from services.search import search_shots
         remaining = args.scope or []
-        if not remaining:
-            print("error: 'search text' requires a query, e.g. crossing search text \"WANTED\"", file=sys.stderr)
-            sys.exit(1)
         text_query = remaining[0]
         scopes = (remaining[1:] or []) + (getattr(args, "movie", None) or [])
         scopes = scopes or None
@@ -1012,13 +984,6 @@ def cmd_search(args):
         from services.search import search_shots
         from services.frame_match import _load_clip_model, find_query_best_frame_for_shot
         remaining = args.scope or []
-        if not remaining:
-            print(
-                "error: 'search frame' requires a query, "
-                "e.g. crossing search frame \"horse\"",
-                file=sys.stderr,
-            )
-            sys.exit(1)
         clip_query = remaining[0]
         scopes = (remaining[1:] or []) + (getattr(args, "movie", None) or [])
         scopes = scopes or None
@@ -1121,34 +1086,34 @@ def cmd_search(args):
 
 
 # ---------------------------------------------------------------------------
-# metadata subcommand
+# catalog subcommand
 # ---------------------------------------------------------------------------
 
-def cmd_metadata(args):
+def cmd_catalog(args):
     _require_path()
-    sub = args.metadata_subcommand
+    sub = args.catalog_subcommand
     if getattr(args, "resource_registry", None) and sub in ("update", "prune"):
         print("Registered metadata mutation requires controlled association/location commits; CLI editing is deferred.", file=sys.stderr)
         sys.exit(1)
     if sub == "get":
-        _meta_get(args)
+        _catalog_get(args)
     elif sub == "set":
-        _meta_set(args)
+        _catalog_set(args)
     elif sub == "update":
-        _meta_update(args)
+        _catalog_update(args)
     elif sub == "count":
-        _meta_count(args)
+        _catalog_count(args)
     elif sub == "list":
-        _meta_list(args)
+        _catalog_list(args)
     elif sub == "prune":
-        _meta_prune(args)
+        _catalog_prune(args)
     elif sub == "audit":
-        _meta_audit(args)
+        _catalog_audit(args)
     elif sub == "stats":
-        _meta_stats(args)
+        _catalog_stats(args)
 
 
-def _meta_get(args):
+def _catalog_get(args):
     from data.metadata import get_metadata
     tmdb = getattr(args, "tmdb", None)
     query = getattr(args, "query", None)
@@ -1183,26 +1148,16 @@ def _meta_get(args):
         print(json.dumps(result, indent=2))
 
 
-def _meta_set(args):
-    from data.metadata import set_metadata, validate_metadata
-    try:
-        data = json.loads(args.json_data)
-    except json.JSONDecodeError as exc:
-        print(f"✗ Error: invalid JSON — {exc}", file=sys.stderr)
-        sys.exit(1)
-    ok, errors = validate_metadata(data)
-    if not ok:
-        print("✗ Error: Validation failed:", file=sys.stderr)
-        for e in errors:
-            print(f"  {e}", file=sys.stderr)
-        sys.exit(1)
+def _catalog_set(args):
+    from data.metadata import set_metadata
+    data = json.loads(args.json_data)
     registry = getattr(args, "resource_registry", None)
     dest = set_metadata(prefs.get("path"), data,
                         **({"registry": registry, "approved": getattr(args, "approved_resource_edit", False)} if registry is not None else {}))
     print(f"Saved: {dest}")
 
 
-def _meta_update(args):
+def _catalog_update(args):
     from data.metadata import fetch_metadata, fetch_thumbnail, fetch_subtitle, set_metadata, get_metadata, load_json_metadata
     project_path = prefs.get("path")
     media_type = normalize_media_type(getattr(args, "media", "movie"))
@@ -1324,7 +1279,7 @@ def _meta_update(args):
     print(f"Done. {ok_count}/{len(missing)} updated.")
 
 
-def _meta_count(args):
+def _catalog_count(args):
     from data.metadata import get_metadata
     project_path = prefs.get("path")
     media_type = normalize_media_type(getattr(args, "media", "movie"))
@@ -1332,7 +1287,7 @@ def _meta_count(args):
     print(f"{len(rows)} {media_type}")
 
 
-def _meta_list(args):
+def _catalog_list(args):
     from data.metadata import get_metadata
     project_path = prefs.get("path")
     media_type = normalize_media_type(getattr(args, "media", "movie"))
@@ -1365,7 +1320,7 @@ def _meta_list(args):
     print(f"\n{len(rows)} result(s)")
 
 
-def _meta_prune(args):
+def _catalog_prune(args):
     from data.metadata import get_metadata, prune_metadata
     project_path = prefs.get("path")
     media_type = normalize_media_type(getattr(args, "media", "movie"))
@@ -1390,7 +1345,7 @@ def _meta_prune(args):
     print(f"\nRemoved {len(pruned)} entr{'y' if len(pruned) == 1 else 'ies'}.")
 
 
-def _meta_audit(args):
+def _catalog_audit(args):
     """Report missing metadata, shotlists, subtitles, and thumbnails."""
     from data.metadata import get_metadata
     from data.subtitles import subtitle_exists as _subtitle_exists
@@ -1479,17 +1434,9 @@ def cmd_remove(args):
 
     project_path = prefs.get("path")
 
-    if not args.media:
-        print("\u2717 --media is required: choose 'movie' or 'gameplay'", file=sys.stderr)
-        sys.exit(1)
-
     media_type = args.media
     tmdb = getattr(args, "tmdb", None)
     query = " ".join(args.query).strip() if args.query else ""
-
-    if not tmdb and not query:
-        print("✗ Provide a title query or --tmdb <id>.", file=sys.stderr)
-        sys.exit(1)
 
     all_rows = get_metadata(project_path, media_type=media_type)
 
@@ -1596,10 +1543,6 @@ def _shotlist_create(args):
     nudge_sec = getattr(args, "nudge_sec", 0.5)
     use_transnet = getattr(args, "transnet", False)
 
-    if not media_id:
-        print("✗ --media-id is required for shotlist create.", file=sys.stderr)
-        sys.exit(1)
-
     print(f"Creating draft shotlist for {media_id} [{media_type}] …")
 
     try:
@@ -1671,9 +1614,6 @@ def cmd_shotlist(args):
         _shot_visualizer(args)
         return
     sub = args.shotlist_subcommand
-    if sub is None:
-        print("✗ shotlist: specify a subcommand or use --visualizer.", file=sys.stderr)
-        sys.exit(1)
     if sub == "create":
         _shotlist_create(args)
     elif sub == "list":
@@ -2072,11 +2012,7 @@ def _registered_annotate(args):
     registry = args.resource_registry
     approved = getattr(args, "approved_resource_edit", False)
     ResourceStore(project_path, registry, approved=approved)
-    if getattr(args, "with_frame", False) or getattr(args, "log", False) or getattr(args, "export_csv", None) or getattr(args, "export_md", None):
-        raise ValueError("Registered --with-frame, append --log and exports are unsupported; no mutation was started")
     if getattr(args, "all", False):
-        if getattr(args, "manual", None) is not None or getattr(args, "caption", None) is not None:
-            raise ValueError("Registered batch manual annotation requires explicit shot selection")
         from data.annotate import annotate_all_files
         summaries = annotate_all_files(project_path, media_type=args.media, model_name=args.model,
                                        prompt_file=args.prompt_file, prompt_text=args.prompt_text,
@@ -2094,8 +2030,6 @@ def _registered_annotate(args):
     manual_text = getattr(args, "manual", None) or getattr(args, "caption", None)
     if manual_text is not None:
         if args.annotate_type == "shot":
-            if args.index is None:
-                raise ValueError("Provide shot index when annotating manually")
             result = annotate_shot(project_path, filename, args.index, manual_text, args.media, **context)
         else:
             result = annotate_scene(project_path, filename, args.scene_number, manual_text, args.media, **context)
@@ -2114,9 +2048,6 @@ def _registered_annotate(args):
 
 
 def _shotlist_annotate(args):
-    if getattr(args, "annotate_type", None) is None:
-        print("✗ annotate: specify a subcommand.", file=sys.stderr)
-        sys.exit(1)
     if args.annotate_type == "audit":
         _annotate_audit(args)
         return
@@ -2136,8 +2067,6 @@ def _shotlist_annotate(args):
         if args.annotate_type == "shot":
             # Manual mode: update a specific shot with provided caption text
             if manual_text is not None:
-                if args.index is None:
-                    raise ValueError("Provide shot index when annotating manually")
                 filename = resolve_filename(project_path, args.tmdb, args.filename, args.media)
                 annotate_shot(project_path, filename, args.index, manual_text, args.media)
                 print(f"✓ Annotated shot {args.index}")
@@ -2909,17 +2838,9 @@ def cmd_tool_default(args):
             pref_key, fallback = _TOOL_DEFAULT_KEYS[key]
             value = args.value
             if isinstance(fallback, float):
-                try:
-                    value = float(args.value)
-                except ValueError:
-                    print(f"✗ Invalid value for '{key}': expected a number.", file=sys.stderr)
-                    sys.exit(1)
+                value = float(args.value)
             elif isinstance(fallback, int):
-                try:
-                    value = int(args.value)
-                except ValueError:
-                    print(f"✗ Invalid value for '{key}': expected an integer.", file=sys.stderr)
-                    sys.exit(1)
+                value = int(args.value)
             prefs.set(pref_key, value)
             print(f"✓ Default '{key}' set to '{value}'")
     elif sub == "get" or sub is None:
@@ -3061,9 +2982,6 @@ def _subtitle_fetch(args):
         if not targets:
             print(f"✗ No entries match '{query}'", file=sys.stderr)
             sys.exit(1)
-    else:
-        print("✗ Provide a search query, --tmdb, or --all", file=sys.stderr)
-        sys.exit(1)
 
     from data.subtitles import subtitle_exists as _subtitle_exists
     ok = skip_exists = skip_no_imdb = failed = 0
@@ -3300,9 +3218,6 @@ def _annotate_remove(args):
         entries = get_metadata(project_path, media_type=media_type)
         filenames = [e["filename"] for e in entries if e.get("filename")]
     else:
-        if not args.filename and not getattr(args, "tmdb", None):
-            print("✗ Provide a filename or --tmdb (or use --all)", file=sys.stderr)
-            sys.exit(1)
         filenames = [resolve_filename(project_path, getattr(args, "tmdb", None), args.filename, media_type)]
 
     removed = 0
@@ -3337,8 +3252,6 @@ def _annotate_best(args):
             f"across {summary['files_updated']} file(s)"
         )
         return
-    print("✗ annotate best: specify a subcommand (e.g. migrate)", file=sys.stderr)
-    sys.exit(1)
 
 
 def _annotate_migrate(args):
@@ -3360,9 +3273,6 @@ def _annotate_migrate(args):
         entries   = get_metadata(project_path, media_type=media_type)
         filenames = [e["filename"] for e in entries if e.get("filename")]
     else:
-        if not args.filename and not getattr(args, "tmdb", None):
-            print("✗ Provide a filename, --tmdb, or --all", file=sys.stderr)
-            sys.exit(1)
         try:
             filenames = [resolve_filename(project_path, getattr(args, "tmdb", None), args.filename, media_type)]
         except ValueError as exc:
@@ -3420,9 +3330,6 @@ def _annotate_validate(args):
     else:
         query = getattr(args, "filename", None)
         tmdb  = getattr(args, "tmdb", None)
-        if not query and not tmdb:
-            print("✗ Provide a keyword, --tmdb, or --all", file=sys.stderr)
-            sys.exit(1)
         try:
             filenames = [resolve_filename(project_path, tmdb, query, media_type)]
         except ValueError as exc:
@@ -3589,10 +3496,6 @@ def cmd_composition(args):
     output_path  = getattr(args, "output", None)
     open_result  = not getattr(args, "no_open", False)
 
-    if not query:
-        print("✗ composition: a search query is required.", file=sys.stderr)
-        sys.exit(1)
-
     from services.search import search_shots
     from generators.composition import choose_background, build_tableau, save_tableau
 
@@ -3667,9 +3570,6 @@ def cmd_mosaic(args):
         _mosaic_visualizer(args)
         return
     sub = args.mosaic_subcommand
-    if sub is None:
-        print("✗ mosaic: specify a subcommand or use --visualizer.", file=sys.stderr)
-        sys.exit(1)
     if sub == "thumbnails":
         _mosaic_thumbnails(args)
     elif sub == "search":
@@ -3802,9 +3702,6 @@ def _mosaic_shots(args):
             print(f"✗ No match for {movie_query!r}.", file=sys.stderr)
             sys.exit(1)
         filenames = [rows[0]["filename"]]
-    else:
-        print("✗ mosaic shots: specify --title TITLE or --all.", file=sys.stderr)
-        sys.exit(1)
 
     mode_label = " (best)" if best_mode else ""
     print(f"Building shots PDF{mode_label} for {len(filenames)} movie(s)…")
@@ -3881,9 +3778,6 @@ def _mosaic_scenes(args):
             print(f"✗ No match for {movie_query!r}.", file=sys.stderr)
             sys.exit(1)
         filenames = [rows[0]["filename"]]
-    else:
-        print("✗ mosaic scenes: specify --title TITLE or --all.", file=sys.stderr)
-        sys.exit(1)
 
     mode_label = " (best)" if best_mode else ""
     print(f"Building scenes PDF{mode_label} for {len(filenames)} movie(s)…")
@@ -3951,9 +3845,6 @@ def _mosaic_search(args):
     # `crossing search text "WANTED"`: restrict to the annotation text field.
     query = args.query
     if query == "text":
-        if not scopes:
-            print("✗ mosaic search text: provide a query phrase, e.g. crossing generate mosaic search text \"WANTED\"", file=sys.stderr)
-            sys.exit(1)
         query = scopes[0]
         scopes = scopes[1:] or None
         field = "text"
@@ -4233,9 +4124,6 @@ def cmd_film_title(args):
     # Manual override: --set VALUE --title <title>
     set_value = getattr(args, "set", None)
     if set_value is not None:
-        if not movie:
-            print("✗ film-title --set: specify --title", file=sys.stderr)
-            sys.exit(1)
         try:
             filename = resolve_filename(project_path, None, movie, media_type)
         except Exception as exc:
@@ -4280,10 +4168,6 @@ def cmd_film_title(args):
                 project_path,
             )
         return
-
-    if not movie:
-        print("✗ film-title: specify --title or --all.", file=sys.stderr)
-        sys.exit(1)
 
     try:
         filename = resolve_filename(project_path, None, movie, media_type)
@@ -4386,10 +4270,6 @@ def cmd_flipbook(args):
         return
 
     # Single movie
-    if not movie and not tmdb_id:
-        print("✗ flipbook: specify --title, --tmdb, or --all.", file=sys.stderr)
-        sys.exit(1)
-
     try:
         filename = resolve_filename(project_path, tmdb_id, movie, media_type)
     except Exception as exc:
@@ -4507,10 +4387,6 @@ def cmd_palette(args):
         return
 
     # Single movie
-    if not movie and not tmdb_id:
-        print("✗ palette: specify --title, --tmdb, or --all.", file=sys.stderr)
-        sys.exit(1)
-
     try:
         filename = resolve_filename(project_path, tmdb_id, movie, media_type)
     except Exception as exc:
@@ -4581,9 +4457,6 @@ def cmd_index(args):
         _index_palette(args)
     elif sub == "motif":
         _index_motif(args)
-    else:
-        print("✗ index: specify a subcommand.", file=sys.stderr)
-        sys.exit(1)
 
 
 def _index_serialize(args):
@@ -4701,10 +4574,6 @@ def _index_embed(args):
     model_name = getattr(args, "model", None) or prefs.get(_MODEL_KEYS["embed"], _MODEL_DEFAULTS["embed"])
     force = getattr(args, "force", False)
     verbose = getattr(args, "verbose", False)
-
-    if tmdb is None and not query_str:
-        print("✗ Provide a title query or --tmdb <id>.", file=sys.stderr)
-        sys.exit(1)
 
     try:
         filename = resolve_filename(project_path, tmdb, query_str, media_type)
@@ -5162,9 +5031,6 @@ def _index_update(args):
             from services.notify import discord_notify
             discord_notify(f"index process complete ({media_type})\n{summary}", project_path)
     else:
-        if tmdb is None and not query_str:
-            print("✗ Provide a title query, --title <value>, --tmdb <id>, or --all.", file=sys.stderr)
-            sys.exit(1)
         try:
             filename = resolve_filename(project_path, tmdb, query_str, media_type)
         except ValueError as exc:
@@ -5219,9 +5085,6 @@ def _index_audit(args):
             parts.append(f"{v} {k}")
         print(f"\n{', '.join(parts)}  —  {total} total")
     else:
-        if tmdb is None and not query_str:
-            print("✗ Provide a title query, --tmdb <id>, or --all.", file=sys.stderr)
-            sys.exit(1)
         try:
             filename = resolve_filename(project_path, tmdb, query_str, media_type)
         except ValueError as exc:
@@ -5280,9 +5143,6 @@ def _index_annotations(args):
     action = getattr(args, "annotations_action", None)
     if action == "migrate-names":
         _index_annotations_migrate_names(args)
-    else:
-        print("✗ index annotations: specify a subcommand (migrate-names)", file=sys.stderr)
-        sys.exit(1)
 
 
 def _index_annotations_migrate_names(args):
@@ -5380,9 +5240,6 @@ def _index_annotations_migrate_names(args):
         if all_conflicts:
             sys.exit(1)
     else:
-        if tmdb is None and not query_str:
-            print("✗ Provide --title <value>, --tmdb <id>, or --all.", file=sys.stderr)
-            sys.exit(1)
         from data.shotlist import resolve_filename
         try:
             filename = resolve_filename(project_path, tmdb, query_str, media_type)
@@ -5504,9 +5361,6 @@ def _index_frame_embeddings(args):
             parts.append(f"{counts['error']} failed")
         print(f"\n{', '.join(parts)}  —  {total} total")
     else:
-        if tmdb is None and not query_str:
-            print("✗ Provide --title <value>, --tmdb <id>, or --all.", file=sys.stderr)
-            sys.exit(1)
         try:
             filename = resolve_filename(project_path, tmdb, query_str, media_type)
         except ValueError as exc:
@@ -5601,9 +5455,6 @@ def _index_frame_embeddings_audit(args):
         if tally.get("missing") or tally.get("invalid"):
             have_invalid = True
     else:
-        if tmdb is None and not query_str:
-            print("✗ Provide --title <value>, --tmdb <id>, or --all.", file=sys.stderr)
-            sys.exit(1)
         try:
             filename = resolve_filename(project_path, tmdb, query_str, media_type)
         except ValueError as exc:
@@ -5804,9 +5655,6 @@ def _index_silhouette(args):
         _silhouette_number_ambiguity_audit(args)
     elif silhouette_action in {"list", "summary", "rank", "cluster"}:
         _silhouette_active_discovery(args)
-    else:
-        print("✗ index silhouette: specify a subcommand (extract, audit, clear, deassign, recheck, score, enrich, provenance, canonical-search-audit, canonical-search-provenance, morphology-audit, number-direction-audit, number-ambiguity-audit, backfill-scanned, list, summary, rank, cluster)", file=sys.stderr)
-        sys.exit(1)
 
 
 def _silhouette_active_discovery(args):
@@ -5996,19 +5844,13 @@ def _silhouette_catalog_extract_unlocked(args):
     # --all-fields: resolve vocabulary fields and treat as --fields
     if getattr(args, "resource_registry", None):
         from services.silhouette_catalog import extract_registered_plan
-        if not label or not field or fields_multi or all_fields:
-            raise ValueError("Registered extraction requires explicit LABEL/FIELD and an identity plan; vocabulary expansion is disabled")
         plan_path = getattr(args, "extraction_plan", None)
         shot = getattr(args, "shot", None)
         if plan_path:
-            if shot or getattr(args, "instance_ids", None) or getattr(args, "registration_keys", None):
-                raise ValueError("Use either an extraction plan or single-shot identities")
             plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
         elif shot:
             identities = {"instance_ids": args.instance_ids} if getattr(args, "instance_ids", None) else {"registration_keys": getattr(args, "registration_keys", None)}
             plan = {shot: identities}
-        else:
-            raise ValueError("Registered extraction requires --shot identities or --extraction-plan")
         if getattr(args, "movie", None) or getattr(args, "tmdb", None) is not None:
             from services.silhouette import _resolve_shot_details
             filename = resolve_filename(project_path, getattr(args, "tmdb", None), getattr(args, "movie", None), media_type)
@@ -6023,18 +5865,6 @@ def _silhouette_catalog_extract_unlocked(args):
         return
 
     if all_fields:
-        if label:
-            print(
-                "✗ Cannot combine a positional LABEL with --all-fields.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
-        if fields_multi:
-            print(
-                "✗ Cannot combine --fields with --all-fields; use one or the other.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
         from services.vocabulary_index import get_vocabulary_fields
         try:
             fields_multi = get_vocabulary_fields(project_path, media_type)
@@ -6046,32 +5876,11 @@ def _silhouette_catalog_extract_unlocked(args):
             sys.exit(1)
         print(f"  (--all-fields: {len(fields_multi)} field(s): {', '.join(fields_multi)})")
 
-    # Validate: exactly one of label or --fields must be given
-    if not label and not fields_multi:
-        print(
-            "✗ Specify a positional LABEL, --fields FIELD [FIELD …], or --all-fields",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-    if label and fields_multi:
-        print(
-            "✗ Cannot combine a positional LABEL with --fields; use one or the other.",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-
     # Resolve scope
     shot_id  = getattr(args, "shot",  None)
     movie    = getattr(args, "movie", None)
     tmdb     = getattr(args, "tmdb",  None)
     do_all   = getattr(args, "all",   False)
-
-    if not shot_id and not movie and tmdb is None and not do_all:
-        print(
-            "✗ Specify a scope: --shot <shot_id>, --title <title>, --tmdb <id>, or --all",
-            file=sys.stderr,
-        )
-        sys.exit(1)
 
     # ── multi-field expansion mode ─────────────────────────────────────────
     if fields_multi:
@@ -6960,11 +6769,6 @@ def _index_palette(args):
         _index_palette_get(args)
     elif palette_action in _PALETTE_REVIEW_ACTIONS:
         _PALETTE_REVIEW_ACTIONS[palette_action](args)
-    else:
-        print("✗ index palette: specify create, get, propose, propose-all, "
-              "state, accept, reject, reset, manual or clear-all",
-              file=sys.stderr)
-        sys.exit(1)
 
 
 # ---------------------------------------------------------------------------
@@ -7000,9 +6804,6 @@ def _palette_review_shot(args, project_path, filename, media_type) -> str:
     if shot_id:
         return str(shot_id)
     index = getattr(args, "shot", None)
-    if index is None:
-        print("✗ specify --shot-id or --shot", file=sys.stderr)
-        sys.exit(1)
     frames = palette_review.list_frames(project_path, filename, media_type)
     if not 0 <= int(index) < len(frames):
         print(f"✗ shot index {index} out of range (0..{len(frames) - 1})",
@@ -7130,14 +6931,7 @@ def _index_palette_manual(args):
 
     project_path, filename, media_type = _palette_review_target(args)
     shot_id = _palette_review_shot(args, project_path, filename, media_type)
-    try:
-        rgb = [int(part) for part in str(args.rgb).replace(",", " ").split()]
-    except ValueError:
-        rgb = []
-    if len(rgb) != 3 or not all(0 <= value <= 255 for value in rgb):
-        print("✗ --rgb must be three values 0-255, e.g. --rgb 200,12,10",
-              file=sys.stderr)
-        sys.exit(1)
+    rgb = [int(part) for part in str(args.rgb).replace(",", " ").split()]
     role = store.ROLE_FIGURE if args.role in ("figure", "foreground", "front") \
         else store.ROLE_BACKGROUND
     colour = {
@@ -7241,9 +7035,6 @@ def _index_palette_create(args):
     tmdb = getattr(args, "tmdb", None)
     thumbnail = getattr(args, "thumbnail", False)
     visualize = getattr(args, "visualize", False)
-    if visualize and not thumbnail:
-        print("✗ --visualize requires --thumbnail", file=sys.stderr)
-        sys.exit(1)
     create_one = create_thumbnail_palette if thumbnail else create_palette_for_movie
     create_all = (
         create_thumbnail_palettes_for_all
@@ -7367,13 +7158,6 @@ def _index_palette_get(args):
     shot_index = getattr(args, "shot", None)
     thumbnail = getattr(args, "thumbnail", False)
 
-    if thumbnail and shot_index is not None:
-        print(
-            "✗ --shot applies only to best-frame palettes, not --thumbnail",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-
     if do_all:
         from data.metadata import get_metadata
         from data.media_id import compute_media_id
@@ -7494,9 +7278,6 @@ def _index_motif(args):
         _index_motif_attach(args)
     elif motif_action == "audit":
         _index_motif_audit(args)
-    else:
-        print("✗ index motif: specify a subcommand (generate, audit)", file=sys.stderr)
-        sys.exit(1)
 
 
 def _index_motif_generate(args):
@@ -7677,10 +7458,6 @@ def _index_motif_audit(args):
                         print(f"      {sid}")
         return
 
-    if tmdb is None and not movie_query:
-        print("✗ Specify a target: --all, --title <value>, or --tmdb <id>.", file=sys.stderr)
-        sys.exit(1)
-
     try:
         filename = resolve_filename(project_path, tmdb, movie_query, media_type)
     except ValueError as exc:
@@ -7724,8 +7501,6 @@ def cmd_engraving(args):
         _engraving_generate(args)
     elif sub == "publish-run":
         _require_path()
-        if not getattr(args, "resource_registry", None):
-            raise ValueError("Completed run selection requires an explicit resource registry")
         from services.resource_publication import publish_registered_engraving_run
         result = publish_registered_engraving_run(prefs.get("path"), args.resource_registry, args.instance_id, args.provider, args.run_number,
                                                  approved=getattr(args, "approved_resource_edit", False), expected_revision=args.expected_publication_revision)
@@ -7766,12 +7541,6 @@ def cmd_engraving(args):
             _engraving_benchmark_viability(args)
         elif benchmark_sub == "analyze-viability":
             _engraving_benchmark_analyze(args)
-        else:
-            print("✗ engraving benchmark: specify a subcommand.", file=sys.stderr)
-            sys.exit(1)
-    else:
-        print("✗ engraving: specify a subcommand.", file=sys.stderr)
-        sys.exit(1)
 
 
 def _engraving_generate(args):
@@ -8820,11 +8589,7 @@ def _engraving_smoke_test(args):
     import json as _json
     context = None
     if getattr(args, "context_json", None):
-        try:
-            context = _json.loads(args.context_json)
-        except (ValueError, TypeError) as _ctx_exc:
-            print(f"✗ Invalid --context JSON: {_ctx_exc}", file=sys.stderr)
-            sys.exit(1)
+        context = _json.loads(args.context_json)
 
     try:
         from PIL import Image as _PilImage
@@ -8880,9 +8645,6 @@ def cmd_sync(args):
         _cmd_sync_frame_match(args)
     elif sub == "frame-vector":
         _cmd_sync_frame_vector(args)
-    else:
-        print("✗ sync: specify a subcommand (audit, frame-match, frame-vector).", file=sys.stderr)
-        sys.exit(1)
 
 
 def _cmd_sync_audit(args):
@@ -8917,10 +8679,6 @@ def _cmd_sync_frame_match(args):
     top          = getattr(args, "top", 5)
     frame_path   = getattr(args, "frame", None)
     vector_json  = getattr(args, "vector_json", None)
-
-    if not frame_path and not vector_json:
-        print("✗ Provide --frame <path> or --vector-json <path>", file=sys.stderr)
-        sys.exit(1)
 
     if vector_json:
         vector = _load_vector_json(vector_json)
@@ -8989,9 +8747,6 @@ def cmd_book(args):
         _book_current(args)
     elif sub == "import":
         _book_import(args)
-    else:
-        print("✗ book: specify a subcommand.", file=sys.stderr)
-        sys.exit(1)
 
 
 def _book_new(args):
@@ -9147,9 +8902,9 @@ def cmd_visualizer(args):
     elif sub == "cloud":
         _require_path()
         _cloud_visualizer(args)
-    elif sub == "metadata":
+    elif sub == "catalog":
         _require_path()
-        _metadata_visualizer(args)
+        _catalog_visualizer(args)
     elif sub == "illustration":
         _require_path()
         _illustration_visualizer(args)
@@ -9176,10 +8931,10 @@ def _project_visualizer(args):
     run_visualizer(**({"registry": args.resource_registry} if getattr(args, "resource_registry", None) else {}))
 
 
-def _metadata_visualizer(args):
-    """Launch the metadata browser GUI."""
+def _catalog_visualizer(args):
+    """Launch the Catalog browser GUI."""
     _require_visualizer_deps()
-    from visualizers.metadata_visualizer import run_visualizer
+    from visualizers.catalog_visualizer import run_visualizer
     run_visualizer(prefs.get("path"))
 
 
@@ -9377,12 +9132,154 @@ def cmd_backup_status(args):
 
 
 class _HelpfulParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._validators = []
+        self.set_defaults(_parser=self)
+
+    def add_validation(self, validator):
+        """Register an argument-only check returning an error message or None."""
+        self._validators.append(validator)
+
+    def require_any(self, *names, message):
+        def validate(args):
+            for name in names:
+                value = getattr(args, name, None)
+                if value is not None and value is not False and value != "" and value != []:
+                    return None
+            return message
+        self.add_validation(validate)
+
+    def validate_args(self, args):
+        for validator in self._validators:
+            message = validator(args)
+            if message:
+                self.error(message)
+
+    def parse_args(self, args=None, namespace=None):
+        args, unknown = self.parse_known_args(args, namespace)
+        parser = args._parser
+        if unknown:
+            parser.error(f"unrecognized arguments: {' '.join(unknown)}")
+        parser.validate_args(args)
+        return args
+
+    def add_subparsers(self, *, required=False, optional_with=None, **kwargs):
+        # Validate after parsing so supported flag-only defaults can participate.
+        action = super().add_subparsers(required=False, **kwargs)
+        self._subcommand_action = action
+        self._subcommand_required = required
+        self._subcommand_optional_with = optional_with
+        return action
+
+    def parse_known_args(self, args=None, namespace=None):
+        namespace, unknown = super().parse_known_args(args, namespace)
+        if getattr(self, "_subcommand_required", False):
+            shortcut = self._subcommand_optional_with
+            if (getattr(namespace, self._subcommand_action.dest, None) is None
+                    and not (shortcut and getattr(namespace, shortcut, False))):
+                self.error("specify a subcommand.")
+        return namespace, unknown
+
+    def _check_value(self, action, value):
+        if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
+            self.error(f"unknown subcommand {value!r}.")
+        super()._check_value(action, value)
+
     def error(self, message):
-        sys.stderr.write(f"missing: {message}\n")
-        self.print_usage(sys.stderr)
-        if "the following arguments are required:" in message:
-            sys.stderr.write(f"help: {self.prog} -h\n")
+        sys.stderr.write(f"✗ {self.prog}: {message.rstrip('.')}.\n\n")
+        self.print_help(sys.stderr)
         self.exit(2)
+
+
+def _validate_import_args(args):
+    if args.media == "gameplay" and not args.game:
+        return "--game is required for gameplay imports (e.g. --game rdr2)"
+    if not args.pick and not args.sources:
+        return "the following arguments are required: source (or use --pick)"
+
+
+def _validate_catalog_set_args(args):
+    from data.metadata import validate_metadata
+
+    try:
+        data = json.loads(args.json_data)
+    except json.JSONDecodeError as exc:
+        return f"invalid JSON: {exc}"
+    if not isinstance(data, dict):
+        return "metadata must be a JSON object"
+    try:
+        ok, errors = validate_metadata(data)
+    except ValueError as exc:
+        return str(exc)
+    if not ok:
+        return "Validation failed: " + "; ".join(sorted(errors))
+
+
+def _validate_default_value(args):
+    key = args.key
+    if key in _TOOL_DEFAULT_KEYS:
+        fallback = _TOOL_DEFAULT_KEYS[key][1]
+        converter = float if isinstance(fallback, float) else int if isinstance(fallback, int) else None
+        if converter:
+            try:
+                converter(args.value)
+            except ValueError:
+                kind = "a number" if converter is float else "an integer"
+                return f"Invalid value for '{key}': expected {kind}"
+
+
+def _validate_search_args(args):
+    remaining = args.scope or []
+    mode = args.query
+    if mode == "vocabulary" and not remaining and not args.all_fields:
+        return "'vocabulary' requires a field name, 'fields', or --all-fields"
+    if mode in ("text", "frame", "frames", "motif-frames") and not remaining:
+        return f"'search {mode}' requires a query"
+    if mode == "cooccurrence" and not args.terms:
+        return "'search cooccurrence' requires --terms TERM [TERM ...]"
+
+
+def _validate_annotation_args(args):
+    manual_text = getattr(args, "manual", None) or getattr(args, "caption", None)
+    if getattr(args, "resource_registry", None):
+        if any(getattr(args, name, None) for name in ("with_frame", "log", "export_csv", "export_md")):
+            return "Registered --with-frame, append --log and exports are unsupported; no mutation was started"
+        if getattr(args, "all", False) and (getattr(args, "manual", None) is not None or getattr(args, "caption", None) is not None):
+            return "Registered batch manual annotation requires explicit shot selection"
+    if args.annotate_type == "shot" and manual_text is not None and args.index is None:
+        return "Provide shot index when annotating manually"
+
+
+def _validate_silhouette_extract_args(args):
+    if getattr(args, "resource_registry", None):
+        if not args.label or not args.field or args.fields or args.all_fields:
+            return "Registered extraction requires explicit LABEL/FIELD and an identity plan; vocabulary expansion is disabled"
+        if args.extraction_plan and (args.shot or args.instance_ids or args.registration_keys):
+            return "Use either an extraction plan or single-shot identities"
+        if not args.extraction_plan and not args.shot:
+            return "Registered extraction requires --shot identities or --extraction-plan"
+    elif not args.shot and not args.movie and args.tmdb is None and not args.all:
+        return "Specify a scope: --shot <shot_id>, --title <title>, --tmdb <id>, or --all"
+    if args.fields and args.start_from_field and args.start_from_field not in args.fields:
+        return f"--start-from-field '{args.start_from_field}' is not in the --fields list ({', '.join(args.fields)})"
+
+
+def _validate_context_json(args):
+    if args.context_json:
+        try:
+            json.loads(args.context_json)
+        except json.JSONDecodeError as exc:
+            return f"Invalid --context JSON: {exc}"
+
+
+def _validate_rgb(args):
+    try:
+        rgb = [int(part) for part in str(args.rgb).replace(",", " ").split()]
+    except ValueError:
+        return "--rgb must be three values 0-255, e.g. --rgb 200,12,10"
+    if len(rgb) != 3 or not all(0 <= value <= 255 for value in rgb):
+        return "--rgb must be three values 0-255, e.g. --rgb 200,12,10"
 
 
 def _add_notify_args(p, *, batch: bool = True) -> None:
@@ -9490,10 +9387,6 @@ def _search_frames_cmd(args):
     media_type = normalize_media_type(getattr(args, "media", "movie"))
     remaining = args.scope or []
     # First token after 'frames' is the query; remaining are film filters.
-    if not remaining:
-        print("error: 'search frames' requires a query string", file=sys.stderr)
-        print("  crossing search frames <query> [--title FILM] [--limit 4] [--width 400] [--save-dir DIR]", file=sys.stderr)
-        sys.exit(1)
     query = remaining[0]
     films = remaining[1:] + (getattr(args, "movie", None) or []) or None
     limit = getattr(args, "limit", None) or 4
@@ -9594,10 +9487,6 @@ def _search_motif_frames_cmd(args):
     project_path = prefs.get("path")
     media_type = normalize_media_type(getattr(args, "media", "movie"))
     remaining = args.scope or []
-    if not remaining:
-        print("error: 'search motif-frames' requires a motif word", file=sys.stderr)
-        print("  crossing search motif-frames <motif> [--title FILM] [--limit 4] [--save-dir DIR]", file=sys.stderr)
-        sys.exit(1)
     motif = remaining[0]
     films = remaining[1:] + (getattr(args, "movie", None) or []) or None
     limit = getattr(args, "limit", None) or 4
@@ -9639,9 +9528,6 @@ def _shotlist_context_frames(args):
     media_type = normalize_media_type(getattr(args, "media", "movie"))
     film = getattr(args, "film", None) or getattr(args, "filename", None)
     shot_id = getattr(args, "shot_id", None)
-    if not film or not shot_id:
-        print("error: shotlist context-frames requires film and shot_id", file=sys.stderr)
-        sys.exit(1)
     window = getattr(args, "window", 3)
     width = getattr(args, "width", 400) or 400
     save_dir = getattr(args, "save_dir", None)
@@ -9686,9 +9572,6 @@ def _search_cooccurrence_cmd(args):
     project_path = prefs.get("path")
     media_type = normalize_media_type(getattr(args, "media", "movie"))
     terms = getattr(args, "terms", None) or []
-    if not terms:
-        print("error: 'search cooccurrence' requires --terms TERM [TERM ...]", file=sys.stderr)
-        sys.exit(1)
     films = (getattr(args, "scope", None) or []) + (getattr(args, "movie", None) or []) or None
     result = search_cooccurrence(
         project_path=project_path,
@@ -9709,9 +9592,6 @@ def _shotlist_context(args):
     media_type = normalize_media_type(getattr(args, "media", "movie"))
     film = getattr(args, "film", None) or getattr(args, "filename", None)
     shot_id = getattr(args, "shot_id", None)
-    if not film or not shot_id:
-        print("error: shotlist context requires film and shot_id", file=sys.stderr)
-        sys.exit(1)
     try:
         result = get_shot_context(
             project_path=project_path,
@@ -9750,7 +9630,7 @@ def _shotlist_context(args):
                     print(f"        \" {cue}\"")
 
 
-def _meta_stats(args):
+def _catalog_stats(args):
     """Handle: crossing metadata stats."""
     from services.analysis import get_archive_stats
     project_path = prefs.get("path")
@@ -9794,9 +9674,6 @@ def _subtitles_align(args):
     project_path = prefs.get("path")
     media_type = normalize_media_type(getattr(args, "media", "movie"))
     film = getattr(args, "film", None) or getattr(args, "filename", None)
-    if not film:
-        print("error: subtitles align requires a film argument", file=sys.stderr)
-        sys.exit(1)
     scene = getattr(args, "scene", None)
     try:
         result = align_subtitles_to_shots(
@@ -9884,8 +9761,6 @@ def cmd_silhouette_reference(args):
     project_path = args.project or prefs.get("path")
     if not project_path:
         raise SystemExit("A project is required: --project PATH")
-    if args.lineage and not args.include_archive:
-        raise SystemExit("Lineage inspection requires explicit --include-archive")
     try:
         if args.lineage:
             result = inspect_historical_lineage(project_path, args.reference, lookup=args.lookup)
@@ -9932,12 +9807,27 @@ def cmd_migration(args):
             print(f"{field.replace('_', ' ').title():<20} | {value}")
 
 
-def build_parser(*, migration_only=False):
+def _sort_subcommands(parser):
+    pending_parsers = [parser]
+    while pending_parsers:
+        for action in pending_parsers.pop()._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                choices = sorted(action.choices.items())
+                action.choices.clear()
+                action.choices.update(choices)
+                action._choices_actions.sort(key=lambda choice: choice.dest)
+                pending_parsers.extend(action.choices.values())
+
+
+def build_parser(*, migration_only=False, read_preferences=True):
+    def preference_default(key, default):
+        return prefs.get(key, default) if read_preferences else default
+
     parser = _HelpfulParser(
         prog="crossing",
         description="Relate moving images across media.",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=False)
 
     p_annotate = sub.add_parser("annotate", help="Annotate shots or scenes (LLM)")
     p_backup = sub.add_parser("backup", help="Synchronize project folder to an external backup drive")
@@ -9952,7 +9842,7 @@ def build_parser(*, migration_only=False):
         "media",
         help="Manage content: videos, subtitles, posters, and thumbnails",
     )
-    p_meta = sub.add_parser("metadata", help="Manage media metadata")
+    p_catalog = sub.add_parser("catalog", help="Manage the media catalog")
     p_migration = sub.add_parser("migration", help="Inspect and operate the frozen media-first migration (production execution disabled)")
     p_search = sub.add_parser(
         "search",
@@ -10011,6 +9901,7 @@ def build_parser(*, migration_only=False):
         command.set_defaults(func=cmd_migration)
 
     if migration_only:
+        _sort_subcommands(parser)
         return parser
 
     silhouette_sub = p_silhouette.add_subparsers(dest="silhouette_subcommand", required=True)
@@ -10034,7 +9925,7 @@ def build_parser(*, migration_only=False):
 
     # annotate command: annotate shots or scenes (LLM)
     p_annotate.set_defaults(func=_shotlist_annotate)
-    annotate_sub = p_annotate.add_subparsers(dest="annotate_type", required=False)
+    annotate_sub = p_annotate.add_subparsers(dest="annotate_type", required=True)
 
     p_annotate_shot = annotate_sub.add_parser("shot", help="Annotate shot(s)")
     p_annotate_shot.add_argument("filename", nargs="?", default=None, help="Video filename (or use --tmdb)")
@@ -10046,7 +9937,7 @@ def build_parser(*, migration_only=False):
     p_annotate_shot.add_argument("--all", action="store_true", help="Annotate all files in metadata (automatic mode by default)")
     p_annotate_shot.add_argument(
         "--model",
-        default=prefs.get(_MODEL_KEYS["annotate"], _MODEL_DEFAULTS["annotate"]),
+        default=preference_default(_MODEL_KEYS["annotate"], _MODEL_DEFAULTS["annotate"]),
         help=(
             "Model name to use for annotation (default from 'crossing tool model annotate'). "
             "By default this refers to a local folder under <project>/models/<name>. "
@@ -10056,17 +9947,17 @@ def build_parser(*, migration_only=False):
     p_annotate_shot.add_argument("--prompt-file", default=None, help="System prompt file (system-*.txt under prompts/<media>/shots/)")
     p_annotate_shot.add_argument("--prompt-text", default=None, help="Inline system prompt text (overrides prompt file)")
     p_annotate_shot.add_argument("--user-prompt-file", default=None, dest="user_prompt_file", help="User prompt file (user-*.txt under prompts/<media>/shots/)")
-    p_annotate_shot.add_argument("--frames-per-shot", type=int, default=prefs.get(_ANNOTATE_DEFAULT_KEYS["frames-per-shot"][0], _ANNOTATE_DEFAULT_KEYS["frames-per-shot"][1]), help="Frames to sample per shot")
+    p_annotate_shot.add_argument("--frames-per-shot", type=int, default=preference_default(_ANNOTATE_DEFAULT_KEYS["frames-per-shot"][0], _ANNOTATE_DEFAULT_KEYS["frames-per-shot"][1]), help="Frames to sample per shot")
     p_annotate_shot.add_argument(
         "--min-frame-interval",
         type=float,
-        default=prefs.get(_ANNOTATE_DEFAULT_KEYS["min-frame-interval"][0], _ANNOTATE_DEFAULT_KEYS["min-frame-interval"][1]),
+        default=preference_default(_ANNOTATE_DEFAULT_KEYS["min-frame-interval"][0], _ANNOTATE_DEFAULT_KEYS["min-frame-interval"][1]),
         help="For long shots, ensure at least one sampled frame every N seconds (default: 4.0)",
     )
     p_annotate_shot.add_argument(
         "--max-frames-per-shot",
         type=int,
-        default=prefs.get(_ANNOTATE_DEFAULT_KEYS["max-frames-per-shot"][0], _ANNOTATE_DEFAULT_KEYS["max-frames-per-shot"][1]),
+        default=preference_default(_ANNOTATE_DEFAULT_KEYS["max-frames-per-shot"][0], _ANNOTATE_DEFAULT_KEYS["max-frames-per-shot"][1]),
         help="Hard cap for adaptive frame sampling on long shots (default: 16)",
     )
     p_annotate_shot.add_argument("--limit", type=int, default=None, help="Limit to first N shots (process shots with index < N)")
@@ -10089,7 +9980,7 @@ def build_parser(*, migration_only=False):
     )
     p_annotate_shot.add_argument(
         "--frame-model",
-        default=prefs.get(_MODEL_KEYS["frame_match"], _MODEL_DEFAULTS["frame_match"]),
+        default=preference_default(_MODEL_KEYS["frame_match"], _MODEL_DEFAULTS["frame_match"]),
         dest="frame_model",
         help="CLIP model to use for best-frame detection (default: %(default)s)",
     )
@@ -10107,7 +9998,7 @@ def build_parser(*, migration_only=False):
     p_annotate_scene.add_argument("--manual", dest="manual", metavar="TEXT", default=None, help="Manual caption text; when provided operate in manual mode")
     p_annotate_scene.add_argument(
         "--model",
-        default=prefs.get(_MODEL_KEYS["annotate"], _MODEL_DEFAULTS["annotate"]),
+        default=preference_default(_MODEL_KEYS["annotate"], _MODEL_DEFAULTS["annotate"]),
         help=(
             "Model name to use for annotation (default from 'crossing model set annotate'). "
             "By default this refers to a local folder under <project>/models/<name>. "
@@ -10117,17 +10008,17 @@ def build_parser(*, migration_only=False):
     p_annotate_scene.add_argument("--prompt-file", default=None, help="System prompt file (system-*.txt under prompts/<media>/shots/)")
     p_annotate_scene.add_argument("--prompt-text", default=None, help="Inline system prompt text (overrides prompt file)")
     p_annotate_scene.add_argument("--user-prompt-file", default=None, dest="user_prompt_file", help="User prompt file (user-*.txt under prompts/<media>/shots/)")
-    p_annotate_scene.add_argument("--frames-per-shot", type=int, default=prefs.get(_ANNOTATE_DEFAULT_KEYS["frames-per-shot"][0], _ANNOTATE_DEFAULT_KEYS["frames-per-shot"][1]), help="Frames to sample per shot")
+    p_annotate_scene.add_argument("--frames-per-shot", type=int, default=preference_default(_ANNOTATE_DEFAULT_KEYS["frames-per-shot"][0], _ANNOTATE_DEFAULT_KEYS["frames-per-shot"][1]), help="Frames to sample per shot")
     p_annotate_scene.add_argument(
         "--min-frame-interval",
         type=float,
-        default=prefs.get(_ANNOTATE_DEFAULT_KEYS["min-frame-interval"][0], _ANNOTATE_DEFAULT_KEYS["min-frame-interval"][1]),
+        default=preference_default(_ANNOTATE_DEFAULT_KEYS["min-frame-interval"][0], _ANNOTATE_DEFAULT_KEYS["min-frame-interval"][1]),
         help="For long shots, ensure at least one sampled frame every N seconds (default: 4.0)",
     )
     p_annotate_scene.add_argument(
         "--max-frames-per-shot",
         type=int,
-        default=prefs.get(_ANNOTATE_DEFAULT_KEYS["max-frames-per-shot"][0], _ANNOTATE_DEFAULT_KEYS["max-frames-per-shot"][1]),
+        default=preference_default(_ANNOTATE_DEFAULT_KEYS["max-frames-per-shot"][0], _ANNOTATE_DEFAULT_KEYS["max-frames-per-shot"][1]),
         help="Hard cap for adaptive frame sampling on long shots (default: 16)",
     )
     p_annotate_scene.add_argument("--limit", type=int, default=None, help="Limit to first N shots (process shots with index < N)")
@@ -10158,7 +10049,7 @@ def build_parser(*, migration_only=False):
     _add_media_arg(p_annotate_frame)
     p_annotate_frame.add_argument(
         "--model",
-        default=prefs.get(_MODEL_KEYS["frame_match"], _MODEL_DEFAULTS["frame_match"]),
+        default=preference_default(_MODEL_KEYS["frame_match"], _MODEL_DEFAULTS["frame_match"]),
         help=(
             "CLIP model for frame matching "
             "(default: %(default)s). "
@@ -10262,7 +10153,7 @@ def build_parser(*, migration_only=False):
     )
     p_mosaic.set_defaults(func=cmd_mosaic)
     p_mosaic.add_argument("--visualizer", action="store_true", help="Open the interactive mosaic explorer GUI")
-    mosaic_sub = p_mosaic.add_subparsers(dest="mosaic_subcommand", required=False)
+    mosaic_sub = p_mosaic.add_subparsers(dest="mosaic_subcommand", required=True, optional_with="visualizer")
 
     p_mosaic_thumbnails = mosaic_sub.add_parser(
         "thumbnails",
@@ -10984,7 +10875,8 @@ def build_parser(*, migration_only=False):
     p_sil_extract.add_argument("--instance-id", dest="instance_ids", action="append", help="Explicit existing identity for registered single-shot replacement (repeatable)")
     p_sil_extract.add_argument("--registration-key", dest="registration_keys", action="append", help="Explicit 64-hex fresh extraction key (repeatable)")
     p_sil_extract.add_argument("--extraction-plan", metavar="JSON", help="Explicit shot_id to instance_ids/registration_keys mapping for registered batch extraction")
-    p_sil_extract.add_argument(
+    extraction_labels = p_sil_extract.add_mutually_exclusive_group(required=True)
+    extraction_labels.add_argument(
         "label",
         nargs="?",
         default=None,
@@ -11000,7 +10892,7 @@ def build_parser(*, migration_only=False):
             "Omit to search across all annotation fields (recommended)."
         ),
     )
-    p_sil_extract.add_argument(
+    extraction_labels.add_argument(
         "--fields", nargs="+", default=None, metavar="FIELD", dest="fields",
         help=(
             "Expand all vocabulary labels for each listed field and extract them in one pass. "
@@ -11009,7 +10901,7 @@ def build_parser(*, migration_only=False):
             "--fields setting objects wearing action humans animals --all"
         ),
     )
-    p_sil_extract.add_argument(
+    extraction_labels.add_argument(
         "--all-fields", action="store_true", default=False, dest="all_fields",
         help=(
             "Expand every configured vocabulary field automatically. "
@@ -11609,6 +11501,8 @@ def build_parser(*, migration_only=False):
                                 metavar="SHOT_ID", help="Canonical shot id")
             parser.add_argument("--shot", type=int, default=None, metavar="INDEX",
                                 help="0-based frame index within the media item")
+            parser.require_any("shot_id", "shot", message="specify --shot-id or --shot")
+        parser.require_any("movie", "tmdb", message="Must provide either --tmdb or --title")
         return parser
 
     _add_palette_review_target(palette_sub.add_parser(
@@ -11904,53 +11798,53 @@ def build_parser(*, migration_only=False):
     p_import.add_argument("--title", default=None, help="Display title (gameplay only; default: derived from filename)")
     p_import.add_argument("--game", default=None, help="Game slug for media_id prefix (gameplay only, required; e.g. rdr2)")
     _add_verbose_arg(p_import, help="Print a message as each file import begins")
-    p_import.set_defaults(func=cmd_import, _parser=p_import)
+    p_import.set_defaults(func=cmd_import)
 
-    # metadata command group
-    p_meta.set_defaults(func=cmd_metadata)
-    meta_sub = p_meta.add_subparsers(dest="metadata_subcommand", required=True)
+    # catalog command group
+    p_catalog.set_defaults(func=cmd_catalog)
+    catalog_sub = p_catalog.add_subparsers(dest="catalog_subcommand", required=True)
 
-    p_meta_get = meta_sub.add_parser("get", help="Get metadata (all, by index, or by filename)")
-    p_meta_get.add_argument("query", nargs="?", default=None,
+    p_catalog_get = catalog_sub.add_parser("get", help="Get metadata (all, by index, or by filename)")
+    p_catalog_get.add_argument("query", nargs="?", default=None,
                             help="index (int) or title/filename substring")
-    _add_tmdb_arg(p_meta_get)
-    _add_media_arg(p_meta_get)
-    p_meta_get.add_argument("--markdown", action="store_true", help="Save output as Markdown to <project>/data/markdown/")
-    p_meta_get.add_argument("--open", action="store_true", help="Open the saved Markdown file after writing (implies --markdown)")
+    _add_tmdb_arg(p_catalog_get)
+    _add_media_arg(p_catalog_get)
+    p_catalog_get.add_argument("--markdown", action="store_true", help="Save output as Markdown to <project>/data/markdown/")
+    p_catalog_get.add_argument("--open", action="store_true", help="Open the saved Markdown file after writing (implies --markdown)")
 
-    p_meta_set = meta_sub.add_parser("set", help="Set/update metadata from a JSON string")
-    p_meta_set.add_argument("json_data", metavar="json")
+    p_catalog_set = catalog_sub.add_parser("set", help="Set/update metadata from a JSON string")
+    p_catalog_set.add_argument("json_data", metavar="json")
 
-    p_meta_update = meta_sub.add_parser("update", help="Fetch and save metadata for entries missing key fields")
-    p_meta_update.add_argument("--file", default=None, help="Update a single file by filename")
-    _add_media_arg(p_meta_update)
-    p_meta_update.add_argument("--force", action="store_true", help="Force re-fetch metadata for all entries (including duration)")
+    p_catalog_update = catalog_sub.add_parser("update", help="Fetch and save metadata for entries missing key fields")
+    p_catalog_update.add_argument("--file", default=None, help="Update a single file by filename")
+    _add_media_arg(p_catalog_update)
+    p_catalog_update.add_argument("--force", action="store_true", help="Force re-fetch metadata for all entries (including duration)")
 
-    p_meta_count = meta_sub.add_parser("count", help="Print the number of metadata entries")
-    _add_media_arg(p_meta_count)
+    p_catalog_count = catalog_sub.add_parser("count", help="Print the number of metadata entries")
+    _add_media_arg(p_catalog_count)
 
-    p_meta_list = meta_sub.add_parser("list", help="List entries, optionally filtered by year or director")
-    p_meta_list.add_argument("--year", default=None, help="Filter by exact year (e.g. 1956)")
-    p_meta_list.add_argument("--director", default=None, help="Filter by director name (case-insensitive substring)")
-    p_meta_list.add_argument("--fields", default=None, help="Comma-separated fields to include (e.g. title,year,director)")
-    p_meta_list.add_argument("--sort", default=None, help="Field to sort by (e.g. year, director, title)")
-    p_meta_list.add_argument("--reverse", action="store_true", help="Reverse the sort order (descending)")
-    _add_media_arg(p_meta_list)
+    p_catalog_list = catalog_sub.add_parser("list", help="List entries, optionally filtered by year or director")
+    p_catalog_list.add_argument("--year", default=None, help="Filter by exact year (e.g. 1956)")
+    p_catalog_list.add_argument("--director", default=None, help="Filter by director name (case-insensitive substring)")
+    p_catalog_list.add_argument("--fields", default=None, help="Comma-separated fields to include (e.g. title,year,director)")
+    p_catalog_list.add_argument("--sort", default=None, help="Field to sort by (e.g. year, director, title)")
+    p_catalog_list.add_argument("--reverse", action="store_true", help="Reverse the sort order (descending)")
+    _add_media_arg(p_catalog_list)
 
-    p_meta_prune = meta_sub.add_parser("prune", help="Remove metadata entries with no matching file on disk")
-    _add_media_arg(p_meta_prune)
-    p_meta_prune.add_argument("--confirm", action="store_true",
+    p_catalog_prune = catalog_sub.add_parser("prune", help="Remove metadata entries with no matching file on disk")
+    _add_media_arg(p_catalog_prune)
+    p_catalog_prune.add_argument("--confirm", action="store_true",
                               help="Actually remove the entries (default is a dry run)")
 
-    p_meta_audit = meta_sub.add_parser("audit", help="Report missing metadata, shotlists, and subtitles")
-    _add_media_arg(p_meta_audit)
+    p_catalog_audit = catalog_sub.add_parser("audit", help="Report missing metadata, shotlists, and subtitles")
+    _add_media_arg(p_catalog_audit)
 
-    p_meta_stats = meta_sub.add_parser("stats", help="Archive-level coverage statistics")
-    _add_media_arg(p_meta_stats)
-    p_meta_stats.add_argument("--json", action="store_true", help="Output as JSON")
+    p_catalog_stats = catalog_sub.add_parser("stats", help="Archive-level coverage statistics")
+    _add_media_arg(p_catalog_stats)
+    p_catalog_stats.add_argument("--json", action="store_true", help="Output as JSON")
 
 
-    # media audit (alias for metadata audit)
+    # media audit (same operation as catalog audit)
     p_media_audit = media_sub.add_parser("audit", help="Report missing metadata, thumbnails, shotlists, and subtitles")
     _add_media_arg(p_media_audit)
     p_media_audit.set_defaults(func=cmd_media)
@@ -12108,7 +12002,7 @@ def build_parser(*, migration_only=False):
     p_shotlist.set_defaults(func=cmd_shotlist)
     p_shotlist.add_argument("--visualizer", action="store_true", help="Open the shot visualizer GUI (all films)")
     _add_media_arg(p_shotlist)
-    shotlist_sub = p_shotlist.add_subparsers(dest="shotlist_subcommand", required=False)
+    shotlist_sub = p_shotlist.add_subparsers(dest="shotlist_subcommand", required=True, optional_with="visualizer")
 
     p_shotlist_create = shotlist_sub.add_parser(
         "create",
@@ -12480,8 +12374,8 @@ def build_parser(*, migration_only=False):
     )
 
     visualizer_sub.add_parser(
-        "metadata",
-        help="Open the metadata browser GUI (movies and gameplay cards)",
+        "catalog",
+        help="Open the Catalog browser GUI (movies and gameplay cards)",
     )
 
     p_vis_illustration = visualizer_sub.add_parser(
@@ -13057,7 +12951,7 @@ def build_parser(*, migration_only=False):
 
     # ── book command ─────────────────────────────────────────────────────────
     p_book.set_defaults(func=cmd_book, book_subcommand=None)
-    book_sub = p_book.add_subparsers(dest="book_subcommand", required=False)
+    book_sub = p_book.add_subparsers(dest="book_subcommand", required=True)
 
     p_book_new = book_sub.add_parser("new", help="Create a new book")
     p_book_new.add_argument("slug", help="Book slug (e.g. cowboy-metaphysics)")
@@ -13156,9 +13050,9 @@ def build_parser(*, migration_only=False):
     for annotation_parser in (p_annotate_shot, p_annotate_scene):
         annotation_parser.add_argument("--resource-registry", default=None, metavar="PATH", help="Explicit committed annotation registry")
         annotation_parser.add_argument("--approved-resource-edit", action="store_true", help="Approve controlled registered annotation publication")
-    p_meta_set.add_argument("--approved-resource-edit", action="store_true", help="Approve descriptive edits while preserving registered media identity and filename")
+    p_catalog_set.add_argument("--approved-resource-edit", action="store_true", help="Approve descriptive edits while preserving registered media identity and filename")
     p_index_frame_embed.add_argument("--approved-resource-edit", action="store_true", help="Approve controlled registered frame artifact publication")
-    for context_parser in (p_cloud, p_flipbook, p_index_vocabulary, p_index_stats, p_eng_list, p_eng_remove, p_eng_doctor, p_sync_fm, p_sil_clear, p_sil_deassign, p_annotate_remove, p_annotate_validate, p_sl_scene_detect, p_eng_review, p_meta, p_index_frame_embed):
+    for context_parser in (p_cloud, p_flipbook, p_index_vocabulary, p_index_stats, p_eng_list, p_eng_remove, p_eng_doctor, p_sync_fm, p_sil_clear, p_sil_deassign, p_annotate_remove, p_annotate_validate, p_sl_scene_detect, p_eng_review, p_catalog, p_index_frame_embed):
         context_parser.add_argument("--resource-registry", default=None, metavar="PATH", help="Explicit committed resource registry (legacy defaults remain unchanged)")
     for retirement_parser in (p_sil_clear, p_sil_deassign, p_annotate_remove):
         retirement_parser.add_argument("--apply", action="store_true", help="Request controlled registered execution (currently explicitly deferred)")
@@ -13167,15 +13061,69 @@ def build_parser(*, migration_only=False):
     p_vis_shot.add_argument("--approved-resource-edit", action="store_true", help="Explicit approval for controlled registered shotlist commits")
     p_sl_scene_detect.add_argument("--approved-resource-edit", action="store_true", help="Explicit approval for controlled registered shotlist commits")
 
-    pending_parsers = [parser]
-    while pending_parsers:
-        for action in pending_parsers.pop()._actions:
-            if isinstance(action, argparse._SubParsersAction):
-                choices = sorted(action.choices.items())
-                action.choices.clear()
-                action.choices.update(choices)
-                action._choices_actions.sort(key=lambda choice: choice.dest)
-                pending_parsers.extend(action.choices.values())
+    p_import.add_validation(_validate_import_args)
+    p_catalog_set.add_validation(_validate_catalog_set_args)
+    p_tool_default_set.add_validation(_validate_default_value)
+    p_search.add_validation(_validate_search_args)
+    p_sil_extract.add_validation(_validate_silhouette_extract_args)
+    p_eng_smoke.add_validation(_validate_context_json)
+    p_palette_manual.add_validation(_validate_rgb)
+
+    for target_parser in (p_shotlist_get, p_show_shot, p_show_scene):
+        target_parser.require_any("filename", "tmdb", message="Must provide either --tmdb or filename")
+    for target_parser in (p_annotate_shot, p_annotate_scene, p_annotate_remove,
+                          p_annotate_validate, p_annotate_migrate):
+        target_parser.require_any("filename", "tmdb", "all",
+                                  message="Provide a filename, --tmdb, or --all")
+    for annotation_parser in (p_annotate_shot, p_annotate_scene):
+        annotation_parser.add_validation(_validate_annotation_args)
+    p_annotate_frame.require_any("query", "tmdb", "all",
+                                message="Provide a film title or --tmdb (or use --all)")
+    p_sl_shot_detect.require_any("query", "tmdb", "all",
+                                message="Must provide query or --tmdb (or use --all)")
+    p_sub_fetch.require_any("query", "tmdb", "all",
+                           message="Provide a search query, --tmdb, or --all")
+    p_remove.require_any("query", "tmdb", message="Provide a title query or --tmdb <id>")
+    p_composition.require_any("query", message="a search query is required")
+    for target_parser in (p_mosaic_shots, p_mosaic_scenes):
+        target_parser.require_any("movie", "all", message="specify --title TITLE or --all")
+    for target_parser in (p_flipbook, p_palette):
+        target_parser.require_any("movie", "tmdb", "all", "visualizer",
+                                  message="specify --title, --tmdb, or --all")
+    p_film_title.require_any("movie", "all", message="specify --title or --all")
+    p_film_title.add_validation(
+        lambda args: "with --set: specify --title" if args.set is not None and not args.movie else None)
+    p_mosaic_search.add_validation(
+        lambda args: "text search requires a query phrase" if args.query == "text" and not args.scope else None)
+    p_index_palette_create.require_any("movie", "tmdb", "all",
+                                      message="Specify a target: --all, --title <title>, or --tmdb <id>")
+    p_index_palette_create.add_validation(
+        lambda args: "--visualize requires --thumbnail" if args.visualize and not args.thumbnail else None)
+    p_index_palette_get.require_any("movie", "tmdb", "all",
+                                   message="Specify a target: --all, --title <title>, or --tmdb <id>")
+    p_index_palette_get.add_validation(
+        lambda args: "--shot applies only to best-frame palettes, not --thumbnail"
+        if args.thumbnail and args.shot is not None else None)
+    p_sync_fm.require_any("frame", "vector_json", message="Provide --frame <path> or --vector-json <path>")
+    p_index_embed.require_any("query", "tmdb", message="Provide a title query or --tmdb <id>")
+    for target_parser in (p_index_update, p_index_annot_embed, p_ann_migrate,
+                          p_index_frame_embed, p_frame_embed_audit, p_index_motif_audit):
+        target_parser.require_any("query", "movie", "tmdb", "all",
+                                  message="Provide a title query, --tmdb <id>, or --all")
+    p_reference.add_validation(
+        lambda args: "Lineage inspection requires explicit --include-archive"
+        if args.lineage and not args.include_archive else None)
+    p_eng_publish.require_any("resource_registry",
+                              message="Completed run selection requires an explicit resource registry")
+    p_media_normalize.add_validation(
+        lambda args: "Provide either --all or a media type and query"
+        if not args.all and (not args.target or not " ".join(args.query).strip()) else None)
+    p_media_channels.add_validation(
+        lambda args: None if args.all or (args.target and " ".join(args.query).strip())
+        or (args.count and not args.target and not args.query)
+        else "Provide either --all or a media type and query")
+
+    _sort_subcommands(parser)
 
     return parser
 
@@ -13185,6 +13133,15 @@ def main():
     from tool.project_access import MaintenanceError, operation
 
     try:
+        parser = build_parser(
+            migration_only=len(sys.argv) > 1 and sys.argv[1] == "migration",
+            read_preferences=False,
+        )
+        argcomplete.autocomplete(parser)
+        if len(sys.argv) == 1:
+            parser.print_help()
+            return
+        _parse_cli_args(parser)
         with ExitStack() as leases:
             projects = () if len(sys.argv) > 1 and sys.argv[1] == "migration" else (prefs.get("path"), os.environ.get("CROSSING_PROJECT"))
             for project in projects:
@@ -13202,24 +13159,29 @@ def _main_with_project_access(leases):
         parser = build_parser(migration_only=True)
     else:
         parser = build_parser()
-    argcomplete.autocomplete(parser)
-    if len(sys.argv) == 1:
-        parser.print_help()
-        return
+    args = _parse_cli_args(parser)
+    explicit_project = getattr(args, "project", None) or getattr(args, "project_path", None)
+    if explicit_project and getattr(args, "command", None) != "migration":
+        leases.enter_context(operation(explicit_project))
+    args.func(args)
+
+
+def _parse_cli_args(parser):
     args, unknown = parser.parse_known_args()
+    command_parser = getattr(args, "_parser", parser)
     # argparse nargs="*" positionals don't consume tokens that appear after flags;
     # append any unrecognized *positional* tokens to the scope list when present,
     # and error-out on any unrecognized options.
     if unknown:
         unrecognized_opts = [u for u in unknown if u.startswith("-")]
         if unrecognized_opts:
-            parser.error(f"unrecognized arguments: {' '.join(unrecognized_opts)}")
+            command_parser.error(f"unrecognized arguments: {' '.join(unrecognized_opts)}")
         if hasattr(args, "scope"):
             args.scope = list(args.scope or []) + [u for u in unknown if not u.startswith("-")]
-    explicit_project = getattr(args, "project", None) or getattr(args, "project_path", None)
-    if explicit_project and getattr(args, "command", None) != "migration":
-        leases.enter_context(operation(explicit_project))
-    args.func(args)
+        else:
+            command_parser.error(f"unrecognized arguments: {' '.join(unknown)}")
+    command_parser.validate_args(args)
+    return args
 
 
 if __name__ == "__main__":

@@ -4,9 +4,9 @@
 most one window per subcommand *within a single process* (same
 `QApplication`). It cannot see windows living in a different OS process,
 which is how duplicate visualizer windows can appear: e.g. the user opens
-Metadata directly (`crossing visualizer metadata`, its own process), then
+Catalog directly (`crossing visualizer catalog`, its own process), then
 later presses F2 from inside a different already-running visualizer's
-process — that process has no way to know Metadata is already open
+process — that process has no way to know Catalog is already open
 elsewhere, so it happily creates a second one.
 
 This module extends the single-instance guarantee across processes using
@@ -46,6 +46,8 @@ SELF_MANAGED_SUBCOMMANDS = {"illustration", "shotlist"}
 
 def _guard_socket_path(subcommand: str, project_path: str) -> Path:
     """Per-(subcommand, project) socket file path, stable across processes."""
+    if subcommand == "catalog":
+        subcommand = "metadata"  # Retain the socket identity used by older clients.
     h = hashlib.md5(str(project_path).encode()).hexdigest()[:8]
     return Path(tempfile.gettempdir()) / f"crossing_{subcommand}_{h}.sock"
 
@@ -108,20 +110,21 @@ def claim_or_ping_and_bind(subcommand: str, project_path: str, app) -> bool:
     Idempotent per `(app, subcommand)`: a subsequent call for a subcommand
     this process already owns just returns True without re-claiming.
     """
+    guard_key = "metadata" if subcommand == "catalog" else subcommand
     guards = getattr(app, "_singleton_guards", None)
     if guards is None:
         guards = {}
         app._singleton_guards = guards
 
-    if subcommand in guards:
+    if guard_key in guards:
         return True
 
-    guard = claim_or_ping(subcommand, project_path)
+    guard = claim_or_ping(guard_key, project_path)
     if guard is None:
         return False
 
     from visualizers._window_helpers import raise_existing_window
     guard.raise_requested.connect(lambda: raise_existing_window(subcommand))
     app.aboutToQuit.connect(guard.shutdown)
-    guards[subcommand] = guard
+    guards[guard_key] = guard
     return True

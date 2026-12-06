@@ -15,7 +15,7 @@ A CLI + GUI tool for relating moving images across media — connecting gameplay
 | `crossing media update` | Fetch and save metadata/thumbnails for entries missing key fields |
 | `crossing media normalize` | Measure loudness and save one playback gain (`audio_gain_db`) per asset |
 | `crossing media subtitle` | Fetch and list subtitles via OpenSubtitles |
-| `crossing metadata` | List, get, update, and audit metadata |
+| `crossing catalog` | List, get, update, and audit metadata |
 | `crossing shotlist` | Manage shot/scene CSV files and run shot/scene detection |
 | `crossing annotate` | Run LLM annotation on shots and scenes |
 | `crossing annotate frame` | Find the best matching frame per shot using CLIP (requires prior `annotate shot` pass) |
@@ -31,7 +31,7 @@ A CLI + GUI tool for relating moving images across media — connecting gameplay
 | `crossing generate cloud` | Generate a word-cloud PDF from annotation text |
 | `crossing visualizer` | Open the project launcher — configure path, models, and open any visualizer |
 | `crossing visualizer project` | Same as above (explicit subcommand) |
-| `crossing visualizer metadata` | Browse all movies and gameplay as card tiles — click to open in Shotlist Visualizer |
+| `crossing visualizer catalog` | Browse Movies and Gameplay with an Info inspector |
 | `crossing visualizer shotlist` | Inspect and edit shot boundaries, and review LLM annotations alongside video frames |
 | `crossing visualizer mosaic` | Interactive search-driven mosaic explorer |
 | `crossing visualizer cloud` | Interactive word-cloud explorer with Save PDF button |
@@ -73,7 +73,7 @@ crossing visualizer
 - [Project Structure](documentation/project.md) — project folder layout, metadata fields, notes, requirements
 - [Visualizers](documentation/visualizers.md) — GUI windows for browsing and editing project data.
     - [Project](documentation/visualizer-project.md) (launcher + settings)
-    - [Metadata](documentation/visualizer-metadata.md) (card browser for all movies and gameplay)
+    - [Catalog](documentation/visualizer-catalog.md) (browser for all movies and gameplay)
     - [Shotlist](documentation/visualizer-shotlist.md) (frame-accurate shot editor + annotation reviewer)
     - [Mosaic](documentation/visualizer-mosaic.md) (live search-driven frame grid).
     - [Book](documentation/visualizer-book.md) (page-spread composition tool with silhouette and engraving assets)

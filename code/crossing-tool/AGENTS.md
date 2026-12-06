@@ -1,0 +1,57 @@
+# Crossing — Agent instructions
+
+Crossing is the Python CLI, Qt visualizer and MCP application for Playable Cinema (HEAD–Genève). Dead Crossing is its Western-film and gameplay research corpus, not the source repository.
+
+## Start here
+
+- Work from `code/crossing-tool/` in the `head-irad-playable-cinema` repository.
+- Read [development roadmap](documentation/development-roadmap.md) for current tasks and [engineering guide](documentation/engineering-guide.md) for relevant subsystem conventions. Read only the sections needed for the assignment.
+- On the Crossing workstation the source is `/home/cowpoke/playable/head-irad-playable-cinema/code/crossing-tool/`; production is `/home/cowpoke/playable/dead-crossing/`. Never hardcode these paths into application code.
+- Current source and tests establish implementation details. This file establishes working policy. Older documentation may describe legacy or fixture-only behavior; do not treat it as current production authority. Report conflicts rather than guessing.
+
+## Working method
+
+Ordinary development is not migration qualification. Inspect relevant source, implement a small coherent change, run focused tests, report results. Do not automatically commit. Preserve unrelated work.
+
+- Scope searches to actual source and tests; exclude `.venv`, build artifacts, generated data and the research corpus. Prefer tracked-source searches and exact paths.
+- Reuse existing evidence and components. Do not perform an expensive operation merely to prove a small diagnostic fact.
+- No production access, corpus enumeration, model inference, index rebuilding, backup verification, migration commands or registry-wide authentication for ordinary code tasks unless explicitly requested and necessary.
+- Do not invent extra safety gates. Preserve existing canonical admission, publication, locking and integrity contracts. If a normal read is unexpectedly expensive, diagnose its cost rather than bypass its checks.
+- Default to foreground commands with bounded scope. For small tasks, use a 60-second command budget; stop and report unexpected long operations. Longer intentional tests or processing require an explicit scope and runtime expectation. Do not leave orphaned background jobs or repeatedly retry failures.
+- Keep implementation and verification proportional to risk. A blocked test is a reported limitation, not an invitation to expand the task indefinitely.
+
+## Architecture
+
+One canonical implementation, many interfaces. `cli.py` orchestrates; `data/` owns state I/O; `services/` owns domain workflows; `generators/` renders derived outputs; `visualizers/` and `mcp_server/` call shared capabilities. No duplicate domain logic in Qt or MCP. Prefer local imports for heavy/optional models and existing import conventions. Use existing schemas and identity helpers.
+
+MCP may own transport, serialization, cursors and presentation, not alternative search, ranking, lifecycle or resource resolution. Keep its established access restrictions; ordinary generation outputs belong under `outputs/`, not source data.
+
+## Resources and production
+
+Dead Crossing's media-first migration is completed and released. Use canonical registered resource resolution and existing project admission; do not infer layout from directory existence or fall back to legacy paths. Canonical media types are `movie` and `gameplay`; retain supported aliases at interfaces. Use stable media, shot and registered instance identities, not display titles or legacy ordinals.
+
+The obsolete `data/silhouettes/catalog/` and `data/engravings/catalog/` roots were removed by the operator. Do not recreate them in normal registered workflows. Legacy compatibility and historical references may remain where intentional. `.scanned` is disposable processing bookkeeping, not lifecycle state; do not confuse it with identity allocation or publication records.
+
+Preserve annotations, curated selections, published resources, provenance and recovery evidence. Use existing controlled publication/edit APIs and atomic text helpers where appropriate; do not substitute raw writes for registered transactions. Derived caches should be reconstructible, but rebuilding is explicit. Normal discovery uses active resources and ready indexes; historical access is explicit. Do not silently scan or rebuild when an index is stale or missing.
+
+Migration, destructive maintenance and backup operations retain their own established authorization and recovery requirements. Do not reopen completed migration as a prerequisite for ordinary development.
+
+## Visualizers
+
+Opening a visualizer is a browsing operation, not a corpus-processing operation. Illustration is the reference for indexed facets, bounded pages, asynchronous retrieval, lazy tabs and cancellation of stale requests. Book is another useful reference.
+
+- Reuse `WindowVisualizer`, `Inspector`, `TabbedPanel`, `TabPanel`, `CollapsibleSection`, `MetadataBlock` and `InspectorValue`. Sync's floating Inspector is an intentional exception.
+- Use the single `KeyboardManager` in `tool/shortcuts.py`; reuse launcher and IPC mechanisms. Shotlist and Illustration historically manage their own IPC; verify relevant current dispatch before changing it.
+- Reuse theme tokens, combo styling, thumbnail and selection components, and existing preference keys. Do not change fixed scrollbar footprints or create competing event filters.
+- Keep I/O off the GUI thread, widget population bounded, and loading indicators responsive. Use model/view virtualization where appropriate; do not create all thumbnails or initialize models at startup. Cancel or discard superseded results and stop loading indicators on success, error and cancellation.
+- Preserve filter semantics, selection, navigation and existing behavior except for requested changes. Consult the relevant visualizer documentation and engineering guide before inventing a new component.
+
+## Tests
+
+Use the repository's existing `uv` environment and test style. For Qt tests set `QT_QPA_PLATFORM=offscreen`. When constructing real windows, sandbox **both** `tool.prefs.get` and `tool.prefs.set` before construction. Use temporary projects and stub heavy models at the imported call site. Never point tests at production.
+
+Run syntax checks and targeted tests covering the changed behavior; broaden coverage when shared contracts change. Full regression suites are appropriate for broad changes or explicit qualification, not every edit. Report native aborts or incomplete runs accurately; do not hide failures, add arbitrary exclusions or claim exact full-suite pass deltas without evidence.
+
+## Completion
+
+Report changed files, behavior, focused test results and limitations. Update relevant user documentation with the implementation; do not rewrite unrelated docs. Stop at the requested scope. For current priorities use the roadmap, not old agent memories or migration transcripts.

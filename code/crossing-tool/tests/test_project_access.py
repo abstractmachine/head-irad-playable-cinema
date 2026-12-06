@@ -213,11 +213,12 @@ def test_cli_refuses_before_dispatch(tmp_path, monkeypatch):
 
     prefs.set("path", str(tmp_path))
     _closed(tmp_path)
-    parser = Mock(side_effect=AssertionError("parser must not read project defaults"))
+    parser = Mock(wraps=cli.build_parser)
     monkeypatch.setattr(cli, "build_parser", parser)
+    monkeypatch.setattr(sys, "argv", ["crossing", "tool", "version"])
     with pytest.raises(SystemExit, match="Project access refused"):
         cli.main()
-    parser.assert_not_called()
+    parser.assert_called_once_with(migration_only=False, read_preferences=False)
 
 
 @pytest.mark.parametrize("configured", [False, True])
@@ -1234,7 +1235,7 @@ def test_mosaic_workers_refuse_before_job_body(tmp_path, monkeypatch, app):
     ("cloud_visualizer", "CloudVisualizer"),
     ("flipbook_visualizer", "FlipbookVisualizerWindow"),
     ("illustration_visualizer", "IllustrationWindow"),
-    ("metadata_visualizer", "MetadataVisualizer"),
+    ("catalog_visualizer", "CatalogVisualizer"),
     ("mosaic_visualizer", "MosaicVisualizer"),
     ("palette_visualizer", "PaletteVisualizerWindow"),
     ("segmentation_visualizer", "SAMExplorer"),
@@ -1367,7 +1368,7 @@ def test_cli_explicit_and_environment_project_selection(tmp_path, monkeypatch, s
         setattr(args, selection, str(tmp_path))
     parser = Mock()
     parser.parse_known_args.return_value = (args, [])
-    monkeypatch.setattr(cli, "build_parser", lambda: parser)
+    monkeypatch.setattr(cli, "build_parser", lambda **kwargs: parser)
     monkeypatch.setattr("sys.argv", ["crossing", "fixture"])
     with pytest.raises(SystemExit, match="Project access refused"):
         cli.main()

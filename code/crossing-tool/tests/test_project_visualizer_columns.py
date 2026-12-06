@@ -2415,8 +2415,8 @@ def test_media_item_click_opens_only_the_activated_cell(tmp_path,
 @pytest.mark.parametrize(
     ("column_id", "expected_subcommand", "expected_kwargs"),
     [
-        ("movies", "metadata", {"media_type": "movie"}),
-        ("gameplay", "metadata", {"media_type": "gameplay"}),
+        ("movies", "catalog", {"media_type": "movie"}),
+        ("gameplay", "catalog", {"media_type": "gameplay"}),
         ("shots", "shotlist", {}),
         ("vocabulary", "mosaic", {}),
         ("silhouettes", "illustration", {"source_tab": "silhouettes"}),
@@ -2488,9 +2488,9 @@ def test_project_launch_selects_requested_tab_in_existing_metadata_window(tmp_pa
 
     window = ProjectVisualizer()
     existing_metadata = MagicMock()
-    window._windows["metadata"] = existing_metadata
+    window._windows["catalog"] = existing_metadata
     try:
-        window._launch("metadata", media_type="gameplay")
+        window._launch("catalog", media_type="gameplay")
         existing_metadata.select_media_type.assert_called_once_with("gameplay")
     finally:
         window.close()
@@ -2498,12 +2498,13 @@ def test_project_launch_selects_requested_tab_in_existing_metadata_window(tmp_pa
         app.processEvents()
 
 
-def test_metadata_visualizer_selects_requested_initial_media_tab(app, fake_prefs, tmp_path):
-    from visualizers.metadata_visualizer import MetadataVisualizer
+def test_catalog_visualizer_selects_requested_initial_media_tab(app, fake_prefs, tmp_path):
+    from visualizers.catalog_visualizer import CatalogVisualizer
 
     fake_prefs["path"] = str(tmp_path)
-    window = MetadataVisualizer(str(tmp_path), media_type="gameplay")
+    window = CatalogVisualizer(str(tmp_path), media_type="gameplay")
     try:
+        assert window.windowTitle() == "Catalog"
         assert window._inspector.currentIndex() == 1
         assert window._browser_stack.currentIndex() == 1
 
@@ -2516,13 +2517,52 @@ def test_metadata_visualizer_selects_requested_initial_media_tab(app, fake_prefs
         app.processEvents()
 
 
+@pytest.mark.parametrize("delivered", [True, False])
+def test_f3_uses_canonical_shotlist_ipc_and_launches_only_when_needed(
+    app, fake_prefs, tmp_path, monkeypatch, delivered,
+):
+    from unittest.mock import Mock
+    from PyQt5.QtGui import QKeyEvent
+    from tool.shortcuts import KeyboardManager
+    from visualizers.project_visualizer import ProjectVisualizer
+
+    fake_prefs["path"] = str(tmp_path)
+    registry = tmp_path / "resources.sqlite3"
+    monkeypatch.setattr("tool.project_access.canonical_registry", lambda project: registry)
+    monkeypatch.setattr("visualizers.project_visualizer._ProjectColumnsWorker.start", lambda self: None)
+    window = ProjectVisualizer()
+    send = Mock(return_value=delivered)
+    spawn = Mock()
+    monkeypatch.setattr("visualizers.shot_visualizer.ipc_send_raise", send)
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    monkeypatch.setattr(QApplication, "topLevelWidgets", staticmethod(lambda: [window]))
+    try:
+        event = QKeyEvent(QEvent.KeyPress, Qt.Key_F3, Qt.NoModifier)
+        assert KeyboardManager().eventFilter(window, event)
+        send.assert_called_once_with(
+            str(tmp_path), registry=registry,
+        )
+        if delivered:
+            spawn.assert_not_called()
+        else:
+            command = spawn.call_args.args[0]
+            assert "--all" in command
+            assert "--filenames" not in command
+            assert command[command.index("--project") + 1] == str(tmp_path)
+            assert command[command.index("--resource-registry") + 1] == str(registry)
+    finally:
+        window.close()
+        window.deleteLater()
+        app.processEvents()
+
+
 def test_metadata_deferred_thumbnail_update_is_cancelled_on_destruction(app, fake_prefs, tmp_path, monkeypatch):
-    from visualizers.metadata_visualizer import MetadataVisualizer
+    from visualizers.catalog_visualizer import CatalogVisualizer
 
     fake_prefs["path"] = str(tmp_path)
     errors = []
     monkeypatch.setattr(sys, "excepthook", lambda error_type, error, traceback: errors.append(error))
-    window = MetadataVisualizer(str(tmp_path))
+    window = CatalogVisualizer(str(tmp_path))
     app.processEvents()
     window._fit_splitter_width()
     window.close()

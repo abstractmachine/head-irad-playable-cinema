@@ -181,7 +181,7 @@ def test_thumbnail_get_parses_with_existing_selectors():
 
 
 def test_thumbnail_palette_uses_exact_metadata_viewer_source(tmp_path, extractor):
-    from visualizers.metadata_visualizer import _resolve_thumbnail
+    from visualizers.catalog_visualizer import _resolve_thumbnail
 
     metadata = _metadata()
     expected = _write_thumbnail(tmp_path, metadata)

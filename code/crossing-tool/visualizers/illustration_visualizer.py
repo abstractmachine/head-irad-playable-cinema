@@ -121,10 +121,10 @@ from visualizers.components.metadata_block import MetadataBlock
 
 _SIDE_PANE_W = 230   # combined inspector + filter side pane
 # Splitter-pane floor for the inspector, matching Metadata's own
-# `_INSPECTOR_MIN_W` (metadata_visualizer.py) so both visualizers' inspectors
+# `_INSPECTOR_MIN_W` (catalog_visualizer.py) so both visualizers' inspectors
 # collapse to the same effective minimum width instead of Illustration being
 # a wider special case. Kept as its own local constant (not imported from
-# metadata_visualizer.py) so the two visualizers stay independently
+# catalog_visualizer.py) so the two visualizers stay independently
 # maintainable; if the values ever need to diverge again this is the only
 # place to change for Illustration.
 _INSPECTOR_MIN_W = 280
