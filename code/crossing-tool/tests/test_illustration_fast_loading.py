@@ -1,5 +1,5 @@
 from pathlib import Path
-from unittest.mock import ANY, patch
+from unittest.mock import patch
 
 import pytest
 from PyQt5.QtCore import Qt
@@ -11,11 +11,10 @@ from visualizers.components.illustration_browser import (
     _KeywordLoader,
 )
 from visualizers.components.collapsible_section import CollapsibleSection
-from visualizers.components.illustration_source import IllustrationSource
+from visualizers.components.illustration_source import IllustrationSource, SilhouetteSource
 from visualizers.illustration_visualizer import (
     IllustrationPane,
     _IllustrationIndexWorker,
-    _SilhouetteDeassignWorker,
 )
 
 
@@ -31,6 +30,12 @@ class _MemorySource(IllustrationSource):
 
     def thumbnail_path(self, record: dict):
         return None
+
+
+def test_source_navigation_does_not_follow_unregistered_archive_references(tmp_path):
+    source = SilhouetteSource(str(tmp_path))
+    with pytest.raises(ValueError, match="registered resource identity"):
+        source.resolve_destination({"origin": {"path": "archive/silhouettes/old.json"}}, 20)
 
 
 def _make_pane(tmp_path):
@@ -135,8 +140,7 @@ def test_live_pane_has_rebuild_action_on_both_tabs(app, tmp_path):
 
     assert pane._sil_rebuild_index_btn.text() == "Rebuild Index"
     assert pane._eng_rebuild_index_btn.text() == "Rebuild Index"
-    assert pane._sil_deassign_btn.text() == "De-assign"
-    assert not pane._sil_deassign_btn.isEnabled()
+    assert not hasattr(pane, "_sil_deassign_btn")
     assert not pane._sil_rebuild_index_btn.isEnabled()
     assert not pane._eng_rebuild_index_btn.isEnabled()
 
@@ -375,60 +379,10 @@ def test_silhouette_annotation_handles_missing_source_without_writing(app, tmp_p
     pane.deleteLater()
 
 
-def test_silhouette_deassign_worker_receives_complete_selected_identity(app, tmp_path):
-    pane = _make_pane(tmp_path)
-    record = _silhouette_record(tmp_path)
-    pane._on_selection_changed(record)
-
-    with patch.object(_SilhouetteDeassignWorker, "start") as start:
-        pane._start_silhouette_deassign()
-
-    assert start.called
-    assert pane._sil_deassign_btn.isEnabled() is False
-    assert pane._sil_deassign_btn.text() == "De-assigning..."
-    assert pane._sil_deassign_worker._cmd == [
-        ANY,
-        str(Path(__file__).parent.parent / "cli.py"),
-        "index", "silhouette", "deassign",
-        "--media", "movie",
-        "--filename-stem", "film",
-        "--media-id", "tmdb_1",
-        "--shot", "tmdb_1@f000010-f000020",
-        "--field", "wearing",
-        "--label", "arm band",
-        "--object-id", "object_0001",
-    ]
-    pane.deleteLater()
 
 
-def test_silhouette_deassign_success_clears_and_reloads_active_browser(app, tmp_path):
-    pane = _make_pane(tmp_path)
-    pane._on_selection_changed(_silhouette_record(tmp_path))
-    with (
-        patch.object(pane._browser_sil, "clear_view") as clear_view,
-        patch.object(pane._browser_sil, "reload") as reload_browser,
-    ):
-        pane._on_silhouette_deassign_finished(True, "")
-
-    clear_view.assert_called_once_with()
-    reload_browser.assert_called_once_with()
-    assert pane._current_rec is None
-    assert pane._sil_deassign_btn.isEnabled() is False
-    pane.deleteLater()
 
 
-def test_silhouette_deassign_failure_retains_current_selection(app, tmp_path):
-    pane = _make_pane(tmp_path)
-    record = _silhouette_record(tmp_path)
-    pane._on_selection_changed(record)
-    with patch.object(pane._browser_sil, "reload") as reload_browser:
-        pane._on_silhouette_deassign_finished(False, "exact identity no longer exists")
-
-    reload_browser.assert_not_called()
-    assert pane._current_rec is record
-    assert pane._sil_deassign_btn.text() == "Failed"
-    assert pane._sil_deassign_btn.toolTip() == "exact identity no longer exists"
-    pane.deleteLater()
 
 
 def test_hidden_engraving_source_loads_on_first_tab_activation(app, tmp_path):

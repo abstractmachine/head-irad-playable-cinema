@@ -1467,7 +1467,6 @@ def test_registered_actual_extraction_uses_shotwide_keys_and_replacement_cas(req
     assert not (project / "data/silhouettes/catalog/movie/film/objects").exists()
     import cli
     from argparse import Namespace
-    import services.silhouette_recheck as rechecks
     monkeypatch.setattr(cli.prefs, "get", lambda key, *args: str(project) if key == "path" else (args[0] if args else None))
     monkeypatch.setattr(cli.prefs, "set", lambda *args: None)
     monkeypatch.setattr(matching, "_load_clip_model", lambda *args: (object(), None, None))
@@ -1476,15 +1475,6 @@ def test_registered_actual_extraction_uses_shotwide_keys_and_replacement_cas(req
                                                       instance_ids=result["instance_ids"], registration_keys=None, resource_registry=registry,
                                                       approved_resource_edit=True, force=True))
     assert all(resolve_silhouette(project, identity, registry=registry)["revision"] == 3 for identity in result["instance_ids"])
-    loads = []
-    def load(*args):
-        loads.append(args)
-        return rechecks._RecheckModels(object(), None, None, Segmenter(), "fixture-sam", "fixture-device")
-    monkeypatch.setattr(rechecks, "_load_recheck_models", load)
-    report = rechecks.run_silhouette_rechecks(project, registry=registry, approved=True, instance_ids=result["instance_ids"])
-    assert len(loads) == report["model_loads"] == report["source_jobs_completed"] == 1
-    assert report["produced_objects"] == 2
-    assert all(resolve_silhouette(project, identity, registry=registry)["revision"] == 4 for identity in result["instance_ids"])
 
 
 @pytest.mark.parametrize("stage", ["run-prepared", "run-installed", "image-installed", "committed"])
@@ -1667,47 +1657,6 @@ def test_registered_local_failure_retains_attempt(registered_gameplay, monkeypat
     assert ResourceStore(project, registry, approved=True).reserve_generation_run(instance, "objects", "wagon", "local", "isolated")["number"] == 2
 
 
-def test_registered_recheck_failure_and_explicit_retry_preserve_identity(registered_gameplay, monkeypatch):
-    import services.silhouette_recheck as rechecks
-    import services.silhouette_catalog as catalog
-    project, registry, instance, content, annotation = registered_gameplay
-    source = resolve_silhouette(project, instance, registry=registry)
-    before = source["image"].read_bytes()
-    import cli
-    from argparse import Namespace
-    monkeypatch.setattr(cli.prefs, "get", lambda key, *args: str(project) if key == "path" else (args[0] if args else None))
-    monkeypatch.setattr(cli.prefs, "set", lambda *args: None)
-    cli._silhouette_catalog_deassign(Namespace(media="gameplay", filename_stem=content["filename_stem"], media_id=content["media_id"],
-                                             shot=content["shot_id"], field="objects", label="wagon", object_id=instance,
-                                             resource_registry=registry, approved_resource_edit=True, apply=True, expected_publication_revision=1))
-    pending = resolve_silhouette(project, instance, registry=registry, active_only=False)
-    assert pending["record"]["assignment"]["recheck"]["state"] == "pending"
-    assert pending["image"].read_bytes() == before
-    loads = []
-    def load(*args):
-        loads.append(args)
-        return rechecks._RecheckModels(object(), None, None, object(), "fixture-sam", None)
-    monkeypatch.setattr(rechecks, "_load_recheck_models", load)
-    def fail(*args, **kwargs):
-        return {"failed": 1, "total_saved": 0, "results": []}
-    monkeypatch.setattr(catalog, "extract_registered_plan", fail)
-    report = rechecks.run_silhouette_rechecks(project, registry=registry, approved=True, instance_ids=[instance])
-    failed = resolve_silhouette(project, instance, registry=registry, active_only=False)
-    assert report["errors"] == 1 and failed["record"]["assignment"]["recheck"]["state"] == "error"
-    assert failed["image"].read_bytes() == before and failed["record"]["instance_id"] == instance
-    skipped = rechecks.run_silhouette_rechecks(project, registry=registry, approved=True, instance_ids=[instance])
-    assert skipped["historical_records_skipped"] == 1 and len(loads) == 1
-    def succeed(*args, **kwargs):
-        current = resolve_silhouette(project, instance, registry=registry, active_only=False)
-        publication = publish_resource(project, registry, instance, "silhouettes", current["record"], current["image"], approved=True, expected_revision=current["revision"])
-        return {"failed": 0, "total_saved": 1, "results": [{"instance_ids": [instance], "publications": [publication]}]}
-    monkeypatch.setattr(catalog, "extract_registered_plan", succeed)
-    completed = rechecks.run_silhouette_rechecks(project, registry=registry, approved=True, instance_ids=[instance], retry_errors=True)
-    current = resolve_silhouette(project, instance, registry=registry, active_only=False)
-    assert completed["source_jobs_completed"] == 1 and len(loads) == 2
-    assert current["record"]["assignment"]["recheck"]["state"] == "completed"
-    assert current["record"]["assignment"]["state"] == "inactive"
-    assert current["image"].read_bytes() == before and current["record"]["instance_id"] == instance
 
 
 def test_annotation_enumeration_and_commit(writable):

@@ -16,6 +16,13 @@ import cli
     ["annotate", "migrate"],
     ["shotlist", "migrate"],
     ["engraving", "migrate-provenance"],
+    ["silhouette", "archive"],
+    ["silhouette", "inspect-reference"],
+    ["index", "silhouette", "provenance"],
+    ["index", "silhouette", "canonical-search-audit"],
+    ["index", "silhouette", "canonical-search-provenance"],
+    ["index", "silhouette", "deassign"],
+    ["index", "silhouette", "recheck"],
 ])
 def test_retired_migration_commands_are_resource_free_errors(
     arguments, resource_free_cli, monkeypatch, capsys,
@@ -272,8 +279,6 @@ def test_required_arguments_match_contextual_help(path, command_parser, resource
      "is not in the --fields list"),
     (["engraving", "smoke-test"], ["fixture.png", "--context", "{"], "Invalid --context JSON:"),
     (["sync", "frame-match"], [], "Provide --frame <path> or --vector-json <path>."),
-    (["silhouette", "inspect-reference"], ["fixture.json", "--lineage"],
-     "Lineage inspection requires explicit --include-archive."),
 ])
 def test_invocation_errors_match_exact_help(path, options, problem, entry_point,
                                           resource_free_cli, monkeypatch, capsys):
@@ -383,7 +388,6 @@ def test_bare_tool_model_displays_configured_models(monkeypatch, capsys):
     (["tool", "model"], "cmd_tool", {"model_subcommand": None}),
     (["tool", "default"], "cmd_tool", {"default_subcommand": None}),
     (["index", "frame-embeddings", "--all"], "cmd_index", {"frame_embeddings_action": None}),
-    (["silhouette", "archive"], "cmd_silhouette_archive", {"archive_operation": "plan"}),
     (["shotlist", "--visualizer"], "cmd_shotlist", {"visualizer": True}),
     (["generate", "mosaic", "--visualizer"], "cmd_mosaic", {"visualizer": True}),
     (["generate", "cloud", "--visualizer"], "cmd_cloud", {"visualizer": True}),
@@ -460,20 +464,6 @@ def test_all_subcommand_help_lists_commands_alphabetically():
             pending.extend(action.choices.values())
 
 
-def test_archive_operation_help_lists_operations_alphabetically(capsys):
-    operations = [
-        "apply", "initialize", "pilot-run", "pilot-select", "plan",
-        "population-verify", "preflight", "protected-baseline", "protected-verify",
-        "prune", "resume", "rollback", "status", "verify",
-    ]
-    parser = cli.build_parser()
-
-    with pytest.raises(SystemExit) as result:
-        parser.parse_args(["silhouette", "archive", "-h"])
-
-    assert result.value.code == 0
-    assert "{" + ",".join(operations) + "}" in capsys.readouterr().out
-    assert parser.parse_args(["silhouette", "archive"]).archive_operation == "plan"
 
 
 def test_catalog_visualizer_command_dispatch(monkeypatch):

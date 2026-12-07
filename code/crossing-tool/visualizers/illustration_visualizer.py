@@ -310,31 +310,6 @@ class _EngravingWorker(QThread):
             self.finished.emit(False, str(exc))
 
 
-class _SilhouetteDeassignWorker(QThread):
-    """Run the canonical CLI de-assignment command away from the GUI thread."""
-    finished = pyqtSignal(bool, str)
-
-    def __init__(self, cmd: list[str], parent=None) -> None:
-        super().__init__(parent)
-        self._cmd = cmd
-
-    def run(self) -> None:
-        import subprocess
-        try:
-            result = subprocess.run(
-                self._cmd,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            self.finished.emit(
-                result.returncode == 0,
-                result.stderr.strip() if result.returncode else "",
-            )
-        except subprocess.TimeoutExpired:
-            self.finished.emit(False, "Timed out after 60 s")
-        except Exception as exc:
-            self.finished.emit(False, str(exc))
 
 
 class _IllustrationIndexWorker(QThread):
@@ -853,17 +828,6 @@ class IllustrationPane(QWidget):
         self._best_btn.setStyleSheet(_abtn)
         self._best_btn.clicked.connect(self._on_best_btn_clicked)
         tools_sec.add_widget(self._best_btn)
-
-        self._sil_deassign_btn = QPushButton("De-assign")
-        self._sil_deassign_btn.setFocusPolicy(Qt.NoFocus)
-        self._sil_deassign_btn.setEnabled(False)
-        self._sil_deassign_btn.setFixedHeight(theme.BTN_H)
-        self._sil_deassign_btn.setStyleSheet(_abtn)
-        self._sil_deassign_btn.setToolTip(
-            "Deactivate this exact silhouette while preserving its PNG and JSON"
-        )
-        self._sil_deassign_btn.clicked.connect(self._start_silhouette_deassign)
-        tools_sec.add_widget(self._sil_deassign_btn)
 
         self._shotlist_btn = HoverIconButton("Shotlist", _open_icon, _open_icon_hover)
         self._shotlist_btn.setIconSize(_icon_sz)
@@ -1406,9 +1370,6 @@ class IllustrationPane(QWidget):
         self._clear_provenance_meta()
         self._clear_sil_annotation()
         self._current_rec = None
-        if hasattr(self, "_sil_deassign_btn"):
-            self._sil_deassign_btn.setEnabled(False)
-            self._sil_deassign_btn.setText("De-assign")
         if hasattr(self, "_eng_view_btn"):
             self._eng_view_btn.setEnabled(False)
         if hasattr(self, "_eng_sil_btn"):
@@ -1529,7 +1490,6 @@ class IllustrationPane(QWidget):
         if hasattr(self, "_shotlist_btn"):
             self._shotlist_btn.setEnabled(_can_open)
             self._sam_btn.setEnabled(_can_open)
-        self._update_deassign_button()
         self._update_eng_buttons()
 
     # ------------------------------------------------------------------
@@ -1634,67 +1594,9 @@ class IllustrationPane(QWidget):
         self._eng_batch_btn.setChecked(False)
         self._eng_batch_btn.setText(f"Generate Marked ({n})" if n > 0 else "Generate Marked")
 
-    def _deassign_identity(self, rec: Optional[dict]) -> Optional[dict[str, str]]:
-        if not rec:
-            return None
-        path = Path(str(rec.get("path") or ""))
-        identity = {
-            "media_type": str(rec.get("media_type") or ""),
-            "filename_stem": str(rec.get("filename_stem") or ""),
-            "media_id": str(rec.get("media_id") or ""),
-            "shot_id": str(rec.get("shot_id") or ""),
-            "field": str(rec.get("field") or ""),
-            "label": str(rec.get("label") or ""),
-            "object_id": str(rec.get("object_id") or path.stem),
-        }
-        return identity if all(identity.values()) else None
 
-    def _update_deassign_button(self) -> None:
-        button = getattr(self, "_sil_deassign_btn", None)
-        if button is None or getattr(self, "_sil_deassign_worker", None) is not None:
-            return
-        identity = self._deassign_identity(
-            self._current_rec if self._browser is self._browser_sil else None
-        )
-        button.setEnabled(identity is not None)
-        button.setText("De-assign")
 
-    def _start_silhouette_deassign(self) -> None:
-        if getattr(self, "_sil_deassign_worker", None) is not None:
-            return
-        identity = self._deassign_identity(
-            self._current_rec if self._browser is self._browser_sil else None
-        )
-        if identity is None:
-            return
-        self._sil_deassign_btn.setEnabled(False)
-        self._sil_deassign_btn.setText("De-assigning...")
-        cmd = [
-            sys.executable,
-            str(Path(__file__).parent.parent / "cli.py"),
-            "index", "silhouette", "deassign",
-            "--media", identity["media_type"],
-            "--filename-stem", identity["filename_stem"],
-            "--media-id", identity["media_id"],
-            "--shot", identity["shot_id"],
-            "--field", identity["field"],
-            "--label", identity["label"],
-            "--object-id", identity["object_id"],
-        ]
-        self._sil_deassign_worker = _SilhouetteDeassignWorker(cmd, parent=self)
-        self._sil_deassign_worker.finished.connect(self._on_silhouette_deassign_finished)
-        self._sil_deassign_worker.start()
 
-    def _on_silhouette_deassign_finished(self, ok: bool, error: str) -> None:
-        self._sil_deassign_worker = None
-        if not ok:
-            self._sil_deassign_btn.setText("Failed")
-            self._sil_deassign_btn.setToolTip(error or "Could not de-assign silhouette")
-            QTimer.singleShot(4000, self._update_deassign_button)
-            return
-        self._clear_meta()
-        self._browser_sil.clear_view()
-        self._browser_sil.reload()
 
     def _refresh_batch_count(self) -> None:
         """Re-check pending count while batch is running and update button label."""

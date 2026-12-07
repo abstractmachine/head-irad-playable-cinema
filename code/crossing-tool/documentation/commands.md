@@ -111,13 +111,6 @@ selected-publication recovery. Unrelated pending operations still require recove
 Mixed-revision batch replacements should generate without selection and then select
 each exact run separately. Registered local arbitrary `--output` copies are refused.
 
-`index silhouette recheck --instance-id ID` (repeatable) uses committed atomic source
-values and reuses existing identities/models. Failures persist lifecycle error state;
-`--retry-errors` retries explicitly, retaining identity, PNG and human decisions.
-Completed rechecks do not automatically reactivate an inactive curated object.
-Changed classification or replacement
-cardinality is reported/refused without inferred allocation or partial relocation;
-zero candidates retain the current resource pending controlled retirement.
 The read-only `services.resource_corrections.plan_registered_reclassification` plans
 exact pair and immutable-run-tree destinations. Coordinated relocation and physical
 retirement remain deferred, not partially implemented. Silhouette content replacement
@@ -740,26 +733,6 @@ crossing index silhouette cluster saddle --field objects --limit 20 \
   --candidates-per-cluster 10 --json
 crossing index silhouette list saddle --field objects --media both --json
 
-# Transfer the completed canonical-search audit into authoritative silhouette
-# search_provenance records. Always begin with the no-write preflight.
-crossing index silhouette canonical-search-provenance --dry-run
-crossing index silhouette canonical-search-provenance
-crossing index silhouette canonical-search-provenance --media movie --dry-run
-  --audit-dir outputs/tests/silhouette-canonical-search-audit
-
-# Reprocess canonical-search-questionable silhouettes from their current source
-# annotations. Choose exactly one explicit processing mode.
-crossing index silhouette recheck --media movie --field objects --limit-sources 100
-crossing index silhouette recheck --media movie --field objects --limit-records 1000
-crossing index silhouette recheck --dry-run --media movie --field objects --all
-crossing index silhouette recheck --media movie --field objects --all --verbose \
-  --log ~/playable/dead-crossing/logs/silhouette-recheck-objects.log
-
-# --all intentionally processes every eligible source job. --limit-sources and
-# --limit-records remain bounded modes; omitting all three is an error. The
-# optional --log file appends a flushed UTF-8 execution transcript and does not
-# replace the structured JSON/CSV reports under outputs/tests/silhouette-recheck/.
-
 # Write a timestamped Markdown audit and open it with the default OS app.
 crossing index untyped --source shot
 crossing index untyped --source silhouettes
@@ -908,15 +881,6 @@ operations over the canonical active Illustration index. They share the exact sa
 candidate population with Illustration and MCP: `assignment_state=active`. They do not
 scan the physical silhouette catalog and will report that the Illustration index is not
 ready rather than exposing inactive or superseded historical records.
-
-`crossing index silhouette canonical-search-provenance` reads the completed
-canonical-search audit; it does not run `search_shots()` again or use morphology
-or older provenance classifications. Its preflight requires one matching audit
-row for every selected live silhouette JSON and verifies the stored media,
-source filename, source shot, field, and historical label before any write. It
-atomically updates only `search_provenance`, rebuilds selected Illustration
-silhouette indexes after a clean apply, and writes its migration report to
-`<project>/outputs/tests/silhouette-canonical-search-provenance-migration/`.
 
 ## Generate
 
@@ -1154,33 +1118,10 @@ crossing shotlist shot detect --all --notify --notify-each
 
 See [mcp.md](mcp.md) for tool reference, server setup, and client configuration.
 
-## Journaled Silhouette Archival
+## Retired Historical Remediation Commands
 
-`crossing silhouette archive --project PATH` remains a read-only planner.
-Execution requires an approved retained `--version`, never regenerates its plan,
-and preserves JSON/PNG bytes, hierarchy, labels and legacy object IDs.
-
-Explicit operations, in order: `initialize`, `protected-baseline`, `preflight`,
-`pilot-select`, `pilot-run`, `--apply`, `verify`, `population-verify`, and
-`protected-verify`. Supply `--project PATH --version VERSION` to each. Full apply
-requires a journaled successful pilot move/verify/rollback/hash-restore/reapply.
-
-The Linux executor uses the exclusive catalog lock and same-device
-`renameat2(RENAME_NOREPLACE)`, never copy/delete, overwrite or symlink traversal.
-Prepared batches are committed with SQLite FULL synchronous durability; file and
-directory changes are fsynced, and SHA256 is freshly checked before and after
-renaming. `resume` reconciles filesystem presence/content against the same journal.
-`status` is read-only. `rollback` renames back without overwriting and stops on
-collisions or changed content. Add `--pilot` to scope these operations to the pilot.
-Never bypass a failed pilot or discard/lower the legacy reservation registry.
-
-`prune` journals removal of empty selected source label/film directories only;
-it preserves `catalog/`, nonempty directories and unrelated sidecars. Rollback
-recreates missing ancestors. Evidence and journals live in
-`outputs/tests/silhouette-identity-migration/archival-execution/<version>/`.
-
-Index rebuilding is separate and follows physical population acceptance: first
-back up/hash the old movie/gameplay Illustration silhouette SQLite indexes, then
-call only their canonical rebuild service. Engraving and unrelated indexes must
-remain untouched. Historical reference inspection requires explicit
-`silhouette inspect-reference ... --include-archive --lookup PLAN.sqlite3`.
+Historical silhouette provenance imports, canonical-search audit/import,
+deassign/recheck, archive execution and archive-reference inspection are retired.
+Their recorded evidence and current effective assignments remain unchanged.
+Use ordinary `silhouette remove` / `engraving remove` for explicitly selected
+generated publications; no historical audit or archive machinery is involved.

@@ -1,4 +1,31 @@
-# R4a — Bounded historical compound-label cleanup plan
+# Historical remediation retirement record
+
+## R4d/e implementation status
+
+All seven whole-module candidates below and their exclusive commands/tests are
+removed. Historical curation rechecks/replacements, Illustration's coupled
+De-assign action and archive-navigation fallback, unreachable extraction recheck
+branches, the six-case correction-cohort executor and preparation-only corrected
+registration API are also removed. Ordinary curation, exact-concept correctness,
+publication/removal/recovery, immutable identities and Book assets remain.
+
+No current canonical state or persisted evidence was modified or reassessed.
+Two decision-preserving guards remain: committed revision-specific graph-key
+assignment overlays in `resource_locations.current_location()`, and historical
+exclusion refusal in publication/storage. Removing them without existing canonical
+state representing those same decisions could reactivate accepted inactive
+resources or permit excluded identities to publish. Missing-field correction
+application/status remain for recorded prepared-operation recovery; registered
+reclassification planning is permanent functionality. Identity research/census and
+legacy reservation mechanisms remain outside this defect-specific retirement.
+
+The original plan below is retained as **non-executable historical context**.
+Its candidate queries, capability-gap descriptions and proposed cleanup procedures
+are superseded by R4b/R4c and this implementation; they are not instructions to
+repeat validity work or perform production cleanup. See the
+[roadmap](development-roadmap.md#r4de--historical-remediation-implementation-retired).
+
+## Original R4a planning record
 
 Source-only planning, 2026-12-07. No production records were queried. R3's
 permanent exact-concept matching remains; no reclassification, regeneration,

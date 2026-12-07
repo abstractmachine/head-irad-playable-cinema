@@ -5412,10 +5412,6 @@ def _index_silhouette(args):
         _silhouette_catalog_audit(args)
     elif silhouette_action == "clear":
         _silhouette_catalog_clear(args)
-    elif silhouette_action == "deassign":
-        _silhouette_catalog_deassign(args)
-    elif silhouette_action == "recheck":
-        _silhouette_catalog_recheck(args)
     elif silhouette_action == "score":
         # Compute and persist silhouette quality scores
         from services.silhouette_scoring import compute_scores_for_catalog
@@ -5440,12 +5436,6 @@ def _index_silhouette(args):
         _silhouette_backfill_scanned(args)
     elif silhouette_action == "enrich":
         _silhouette_enrich(args)
-    elif silhouette_action == "provenance":
-        _silhouette_provenance(args)
-    elif silhouette_action == "canonical-search-audit":
-        _silhouette_canonical_search_audit(args)
-    elif silhouette_action == "canonical-search-provenance":
-        _silhouette_canonical_search_provenance(args)
     elif silhouette_action == "morphology-audit":
         _silhouette_number_morphology_audit(args)
     elif silhouette_action == "number-direction-audit":
@@ -6131,106 +6121,10 @@ def _silhouette_enrich(args):
     )
 
 
-def _silhouette_provenance(args):
-    """Add search provenance to silhouette catalog JSON files from a completed audit."""
-    from services.silhouette_provenance import migrate_search_provenance
-
-    project_path = prefs.get("path")
-    media_type   = normalize_media_type(getattr(args, "media", "movie"))
-    audit_dir    = getattr(args, "audit_dir", None)
-    dry_run      = getattr(args, "dry_run", False)
-
-    report = migrate_search_provenance(
-        project_path=project_path,
-        audit_dir=audit_dir,
-        media_type=media_type,
-        dry_run=dry_run,
-    )
-
-    mode = " (dry-run)" if dry_run else ""
-    print(
-        f"Provenance migration{mode}: "
-        f"examined={report.get('total_records_examined', 0)}  "
-        f"valid={report.get('valid', 0)}  "
-        f"questionable={report.get('questionable', 0)}  "
-        f"already_classified={report.get('already_classified', 0)}  "
-        f"unmatched_audit_records={report.get('unmatched_audit_records', 0)}  "
-        f"errors={report.get('errors', 0)}"
-    )
-    if report.get("safe_to_apply"):
-        print("  Audit and archive agree sufficiently for this migration.")
-    else:
-        print("  Audit/archive mismatch detected; migration is blocked until the mismatch is resolved.")
-    if report.get("applied"):
-        index_result = report.get("index_result") or {}
-        print(
-            f"  Silhouette index rebuilt: status={index_result.get('status', 'unknown')} "
-            f"count={index_result.get('count', 0)}"
-        )
 
 
-def _silhouette_canonical_search_audit(args):
-    """Run the read-only source-shot membership audit against canonical search."""
-    from services.silhouette_canonical_search_audit import audit_silhouette_canonical_search
-
-    report = audit_silhouette_canonical_search(
-        prefs.get("path"),
-        media_type=getattr(args, "media", "both"),
-        output_dir=getattr(args, "output_dir", None),
-        sample_size=getattr(args, "sample_size", 25),
-        probe=getattr(args, "probe", False),
-    )
-    summary = report["summary"]
-    print(
-        "Canonical search audit: "
-        f"records={summary['total_records']}  "
-        f"valid={summary['valid']}  "
-        f"questionable={summary['questionable']}  "
-        f"unverifiable={summary['unverifiable']}  "
-        f"questionable_percentage={summary['questionable_percentage']}%"
-    )
-    safety = report["live_data_safety"]
-    print(f"LIVE SILHOUETTE DATA MODIFIED = {safety['live_silhouette_data_modified']}")
-    print(f"LIVE PNG DATA MODIFIED = {safety['live_png_data_modified']}")
-    print(f"LIVE ANNOTATIONS MODIFIED = {safety['live_annotations_modified']}")
-    print(f"  Saved: {report['artifacts']['report_md']}")
 
 
-def _silhouette_canonical_search_provenance(args):
-    """Persist authoritative provenance from the completed canonical audit."""
-    from services.silhouette_canonical_search_provenance import (
-        migrate_canonical_search_provenance,
-    )
-
-    report = migrate_canonical_search_provenance(
-        prefs.get("path"),
-        audit_dir=getattr(args, "audit_dir", None),
-        media_type=getattr(args, "media", "both"),
-        dry_run=getattr(args, "dry_run", False),
-    )
-    mode = " (dry-run)" if report["dry_run"] else ""
-    print(
-        "Canonical provenance migration"
-        f"{mode}: audit_records={report['selected_audit_records']}  "
-        f"catalog_records={report['selected_catalog_records']}  "
-        f"valid={report['valid']}  "
-        f"questionable={report['questionable']}  "
-        f"unverifiable={report['unverifiable']}  "
-        f"would_update={report['would_update']}  "
-        f"errors={report['errors']}"
-    )
-    if report["safe_to_apply"]:
-        print("  Completed audit and live archive agree; migration may apply.")
-    else:
-        print("  Migration blocked: completed audit and live archive do not agree.")
-    if report.get("applied"):
-        for current_media_type, index_result in report.get("index_results", {}).items():
-            print(
-                f"  {current_media_type} silhouette index rebuilt: "
-                f"status={index_result.get('status', 'unknown')} "
-                f"count={index_result.get('count', 0)}"
-            )
-    print(f"  Saved: {report['report_path']}")
 
 
 def _silhouette_number_morphology_audit(args):
@@ -6381,134 +6275,8 @@ def _silhouette_catalog_audit(args):
         if len(by_lbl) > 30:
             print(f"    … and {len(by_lbl) - 30} more labels")
 
-def _silhouette_catalog_deassign(args):
-    """De-assign one catalog object through the canonical curation service."""
-    from services.silhouette_curation import deassign_catalog_object
-
-    try:
-        result = deassign_catalog_object(
-            prefs.get("path"),
-            media_type=normalize_media_type(getattr(args, "media", "movie")),
-            filename_stem=args.filename_stem,
-            media_id=args.media_id,
-            shot_id=args.shot,
-            field=args.field,
-            label=args.label,
-            object_id=args.object_id,
-            **({"registry": args.resource_registry, "instance_id": args.object_id, "dry_run": not getattr(args, "apply", False),
-                "approved": getattr(args, "approved_resource_edit", False), "expected_revision": getattr(args, "expected_publication_revision", None)} if getattr(args, "resource_registry", None) else {}),
-        )
-    except (RuntimeError, ValueError) as exc:
-        print(f"✗ Could not de-assign silhouette: {exc}", file=sys.stderr)
-        sys.exit(1)
-
-    if result.get("dry_run"):
-        print(json.dumps(result, indent=2, default=str))
-        print("Nothing changed; controlled registered lifecycle execution is deferred.")
-        return
-    if result["status"] == "already_inactive":
-        print("Silhouette already inactive; pending recheck preserved")
-        return
-
-    record = result["record"]
-    index = result["index"] or {}
-    print("Silhouette de-assigned")
-    print(f"  object: {record.get('filename_stem', '')}/{record.get('label', '')}/{args.object_id}")
-    print("  state: inactive")
-    print("  recheck: pending")
-    print("  PNG preserved")
-    print("  JSON preserved")
-    if getattr(args, "resource_registry", None):
-        print("  Scoped Illustration index invalidated")
-    else:
-        print(f"  Illustration index rebuilt: {index.get('count', 0)} indexed")
 
 
-def _silhouette_catalog_recheck(args):
-    """Run a bounded source-annotation-driven recheck batch."""
-    from services.silhouette_recheck import run_silhouette_rechecks
-
-    selected_media = getattr(args, "media", "both")
-    media_type = None if selected_media == "both" else normalize_media_type(selected_media)
-    sam_model = (
-        getattr(args, "model", None)
-        or prefs.get(_MODEL_KEYS["segmentation"], _MODEL_DEFAULTS["segmentation"])
-    )
-    frame_model = (
-        getattr(args, "frame_model", None)
-        or prefs.get(_MODEL_KEYS["frame_match"], _MODEL_DEFAULTS["frame_match"])
-    )
-    try:
-        report = run_silhouette_rechecks(
-            prefs.get("path"),
-            media_type=media_type,
-            field=getattr(args, "field", None),
-            limit_records=getattr(args, "limit_records", None),
-            limit_sources=getattr(args, "limit_sources", None),
-            all_sources=getattr(args, "all_sources", False),
-            dry_run=getattr(args, "dry_run", False),
-            retry_errors=getattr(args, "retry_errors", False),
-            sam_model_name=sam_model,
-            frame_model_name=frame_model,
-            verbose=getattr(args, "verbose", False),
-            log_path=getattr(args, "log_path", None),
-            **({"registry": args.resource_registry, "approved": getattr(args, "approved_resource_edit", False), "instance_ids": getattr(args, "instance_ids", None)} if getattr(args, "resource_registry", None) else {}),
-        )
-    except (RuntimeError, ValueError) as exc:
-        print(f"✗ Silhouette recheck failed to start: {exc}", file=sys.stderr)
-        sys.exit(1)
-
-    mode = " (dry-run)" if report["command"]["dry_run"] else ""
-    print(f"Silhouette recheck{mode}")
-    print(
-        "  Source jobs: "
-        f"available={report['source_jobs_available']}  "
-        f"examined={report['source_jobs_examined']}  "
-        f"attempted={report['source_jobs_attempted']}  "
-        f"completed={report['source_jobs_completed']}  "
-        f"zero_result={report['source_jobs_zero_result']}  "
-        f"failed={report['source_jobs_failed']}"
-    )
-    print(
-        "  Historical records: "
-        f"available={report['historical_records_available']}  "
-        f"examined={report['historical_records_examined']}  "
-        f"superseded={report['historical_records_superseded']}  "
-        f"skipped={report['historical_records_skipped']}  "
-        f"failed={report['historical_records_failed']}"
-    )
-    print(
-        f"  Deduplication: {report['deduplication_ratio']:.3f} historical records/source job  "
-        f"duplicate source jobs avoided={report['duplicate_source_jobs_avoided']}  "
-        f"produced_objects={report['produced_objects']}  model_loads={report.get('model_loads', 0)}  "
-        f"errors={report['errors']}"
-    )
-    for outcome in report["outcomes"][:10]:
-        values = ", ".join(outcome.get("recheck_values") or []) or "(unavailable)"
-        print(
-            f"  {outcome['outcome']}: {outcome['source_job']}  "
-            f"historical_records={outcome['historical_record_count']}  values={values}"
-        )
-        if outcome.get("error"):
-            print(f"    error: {outcome['error']}")
-    for current_media_type, result in report.get("index_results", {}).items():
-        print(
-            f"  {current_media_type} silhouette index: "
-            f"{result.get('status', 'unknown')} ({result.get('count', 0)} indexed)"
-        )
-    print(
-        f"  Run: mode={report['command'].get('mode', 'unknown')}  "
-        f"elapsed={float(report.get('elapsed_seconds') or 0):.1f}s  "
-        f"interrupted={report.get('interrupted', False)}"
-    )
-    if report.get("fatal_error"):
-        print(f"  Fatal error: {report['fatal_error']}", file=sys.stderr)
-    print(f"  Report: {report['artifacts']['report_json']}")
-    print(f"  Outcomes: {report['artifacts']['outcomes_csv']}")
-    if report.get("fatal_error"):
-        sys.exit(1)
-    if report.get("interrupted"):
-        sys.exit(130)
 
 
 def _silhouette_catalog_clear(args):
@@ -9469,70 +9237,8 @@ def _subtitles_align(args):
                 print(f"  {sid}  {st}→{et}  [silent]")
 
 
-def cmd_silhouette_archive(args):
-    from services.silhouette_archive import plan_archive
-
-    project_path = args.project or prefs.get("path")
-    if not project_path:
-        raise SystemExit("A project is required: --project PATH")
-    try:
-        action = getattr(args, 'archive_operation', 'plan')
-        if getattr(args, 'apply', False):
-            action = 'apply'
-        if action != 'plan':
-            from services import silhouette_archive_execute as executor
-            version = args.version
-            if action == 'initialize':
-                result = executor.initialize(project_path, version)
-            elif action == 'preflight':
-                result = executor.preflight(project_path, version)
-            elif action == 'pilot-select':
-                result = executor.select_pilot(project_path, version)
-            elif action == 'pilot-run':
-                result = executor.run_pilot(project_path, version)
-            elif action == 'protected-baseline':
-                result = executor.protected_baseline(project_path, version)
-            elif action == 'protected-verify':
-                result = executor.verify_protected(project_path, version)
-            elif action == 'population-verify':
-                result = executor.verify_population(project_path, version)
-            elif action == 'status':
-                result = executor.status(project_path, version)
-            elif action == 'prune':
-                result = executor.prune_empty(project_path, version)
-            else:
-                result = executor.execute(project_path, version, pilot=getattr(args, 'pilot', False), rollback=action == 'rollback', verify_only=action == 'verify')
-            print(json.dumps(result, default=str, indent=2))
-            return
-        options = {}
-        if getattr(args, "version", None) is not None:
-            options["version"] = args.version
-        if getattr(args, "revalidate", False):
-            options["revalidate"] = True
-        if getattr(args, "preparation", False):
-            options["preparation"] = True
-        output = plan_archive(project_path, **options)
-    except (OSError, ValueError, RuntimeError) as exc:
-        raise SystemExit(str(exc)) from exc
-    print(f"Dry-run archive plan: {output}")
 
 
-def cmd_silhouette_reference(args):
-    from services.silhouette_archive_reference import ArchiveReferenceError, inspect_historical_lineage, resolve_silhouette_reference
-
-    project_path = args.project or prefs.get("path")
-    if not project_path:
-        raise SystemExit("A project is required: --project PATH")
-    if args.lineage and not args.include_archive:
-        raise SystemExit("Lineage requires explicit --include-archive")
-    try:
-        if args.lineage:
-            result = inspect_historical_lineage(project_path, args.reference, lookup=args.lookup)
-        else:
-            result = resolve_silhouette_reference(project_path, args.reference, include_archive=args.include_archive, lookup=args.lookup)
-    except (ArchiveReferenceError, OSError, ValueError) as exc:
-        raise SystemExit(f"{getattr(exc, 'code', 'INVALID_REFERENCE')}: {exc}") from exc
-    print(json.dumps(result, default=str, indent=2))
 
 
 
@@ -9602,24 +9308,6 @@ def build_parser(*, read_preferences=True):
 
 
     silhouette_sub = p_silhouette.add_subparsers(dest="silhouette_subcommand", required=True)
-    p_archive = silhouette_sub.add_parser("archive", help="Plan or explicitly execute journaled superseded archival")
-    p_archive.add_argument('archive_operation', nargs='?', default='plan', choices=['apply','initialize','pilot-run','pilot-select','plan','population-verify','preflight','protected-baseline','protected-verify','prune','resume','rollback','status','verify'])
-    p_archive.add_argument('--apply', action='store_true', help='Execute an existing preflighted immutable plan; never create a plan')
-    p_archive.add_argument('--pilot', action='store_true', help='Restrict movement/verification/rollback to journal-selected pilot records')
-    p_archive.add_argument("--project", default=None, metavar="PATH", help="Project path (default: current project)")
-    p_archive.add_argument("--version", default=None, metavar="vNUMBER", help="New report version inside outputs/tests/silhouette-archive")
-    p_archive.add_argument("--revalidate", action="store_true", help="Reuse retained authoritative evidence with fresh safety and dependency checks")
-    p_archive.add_argument("--preparation", action="store_true", help="Report Stage 1 consumer policy, installed reservations and tested index transition")
-    p_archive.set_defaults(func=cmd_silhouette_archive)
-
-    p_reference = silhouette_sub.add_parser("inspect-reference", help="Resolve an exact silhouette reference; historical access is explicit")
-    p_reference.add_argument("reference", help="Original project-relative JSON/PNG path")
-    p_reference.add_argument("--project", default=None, metavar="PATH")
-    p_reference.add_argument("--include-archive", action="store_true")
-    p_reference.add_argument("--lookup", default=None, metavar="DATABASE", help="Preserved archive plan database")
-    p_reference.add_argument("--lineage", action="store_true", help="Inspect immediate predecessors and replacements without mutation")
-    p_reference.set_defaults(func=cmd_silhouette_reference)
-
     def _add_removal_args(parser):
         selection = parser.add_mutually_exclusive_group(required=True)
         selection.add_argument("--instance-id", action="append", help="Exact immutable instance ID; repeat to select multiple resources")
@@ -10424,8 +10112,6 @@ def build_parser(*, read_preferences=True):
         epilog=(
             "Subcommands:\n"
             "  audit     Show catalog statistics\n"
-            "  canonical-search-audit  Revalidate historical source-shot membership with current search\n"
-            "  canonical-search-provenance  Persist a completed canonical audit as authoritative provenance\n"
             "  clear     Delete catalog entries\n"
             "  cluster   Group active candidates by persisted variant metadata\n"
             "  extract   Extract transparent PNG objects for a label\n"
@@ -10442,8 +10128,6 @@ def build_parser(*, read_preferences=True):
             "  crossing index silhouette extract cowboy --field characters --shot tmdb_281957@f001240-f001310\n"
             "  crossing index silhouette audit\n"
             "  crossing index silhouette audit --label horse\n"
-            "  crossing index silhouette canonical-search-audit --probe\n"
-            "  crossing index silhouette canonical-search-provenance --dry-run\n"
             "  crossing index silhouette morphology-audit\n"
             "  crossing index silhouette number-direction-audit\n"
             "  crossing index silhouette number-ambiguity-audit\n"
@@ -10706,107 +10390,6 @@ def build_parser(*, read_preferences=True):
         help="Output raw JSON instead of formatted text",
     )
 
-    # ── deassign ──────────────────────────────────────────────────────────
-    p_sil_deassign = silhouette_sub.add_parser(
-        "deassign",
-        help="Non-destructively deactivate one exact silhouette and queue its recheck",
-        epilog=(
-            "Keeps the historical PNG and JSON. The object becomes inactive and gains a\n"
-            "pending recheck request using its original source-shot annotation value.\n\n"
-            "Example:\n"
-            "  crossing index silhouette deassign --filename-stem film --media-id tmdb_1 "
-            "--shot tmdb_1@f000010-f000020 --field wearing --label 'arm band' "
-            "--object-id object_0001"
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p_sil_deassign.set_defaults(func=cmd_index)
-    p_sil_deassign.add_argument("--expected-publication-revision", type=int, default=None, help="Required loaded CAS revision for approved registered deassignment")
-    _add_media_arg(p_sil_deassign)
-    p_sil_deassign.add_argument(
-        "--filename-stem", required=True, metavar="STEM",
-        help="Exact source media filename stem from the selected catalog object",
-    )
-    p_sil_deassign.add_argument(
-        "--media-id", required=True, metavar="MEDIA_ID",
-        help="Exact source media ID from the selected catalog object",
-    )
-    p_sil_deassign.add_argument(
-        "--shot", required=True, metavar="SHOT_ID",
-        help="Exact source shot ID from the selected catalog object",
-    )
-    p_sil_deassign.add_argument(
-        "--field", required=True, metavar="FIELD",
-        help="Exact source annotation field from the selected catalog object",
-    )
-    p_sil_deassign.add_argument(
-        "--label", required=True, metavar="LABEL",
-        help="Exact catalog label from the selected catalog object",
-    )
-    p_sil_deassign.add_argument(
-        "--object-id", required=True, metavar="OBJECT_ID",
-        help="Exact object ID (normally the catalog JSON filename stem)",
-    )
-
-    # ── recheck ───────────────────────────────────────────────────────────
-    p_sil_recheck = silhouette_sub.add_parser(
-        "recheck",
-        help="Re-extract active questionable silhouettes from current source annotations",
-        epilog=(
-            "Streams the existing pending queue plus active canonical-search QUESTIONABLE\n"
-            "objects. The historical label is evidence only: each recheck uses separate\n"
-            "current source annotation values and the normal production extractor.\n\n"
-            "Examples:\n"
-            "  crossing index silhouette recheck --dry-run --field objects --limit-sources 10\n"
-            "  crossing index silhouette recheck --field objects --limit-sources 10\n"
-            "  crossing index silhouette recheck --media gameplay --field objects --limit-records 25\n"
-            "  crossing index silhouette recheck --media movie --field objects --all --verbose "
-            "--log ~/playable/dead-crossing/logs/silhouette-recheck-objects.log"
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p_sil_recheck.add_argument("--instance-id", dest="instance_ids", action="append", help="Exact registered identity for a bounded same-identity recheck (repeatable)")
-    p_sil_recheck.set_defaults(func=cmd_index)
-    _add_media_arg(p_sil_recheck, default="both", allow_both=True)
-    p_sil_recheck.add_argument(
-        "--field", default=None, metavar="FIELD",
-        help="Restrict the recheck queue to one original annotation field",
-    )
-    recheck_mode = p_sil_recheck.add_mutually_exclusive_group(required=True)
-    recheck_mode.add_argument(
-        "--all", action="store_true", dest="all_sources",
-        help="Intentionally process every eligible source job matching the selected filters",
-    )
-    recheck_mode.add_argument(
-        "--limit-records", type=int, default=None, metavar="N",
-        help="Process complete source jobs totaling at most N historical records",
-    )
-    recheck_mode.add_argument(
-        "--limit-sources", type=int, default=None, metavar="N",
-        help="Process at most N unique (media, media_id, shot, field) source jobs",
-    )
-    _add_dry_run_arg(
-        p_sil_recheck,
-        help="Preview source annotations and recheck values without mutating catalog objects or PNGs",
-    )
-    p_sil_recheck.add_argument(
-        "--retry-errors", action="store_true",
-        help="Retry records whose prior recheck ended with an explicit error",
-    )
-    p_sil_recheck.add_argument(
-        "--model", default=None, metavar="NAME",
-        help="SAM3 model bundle (default: configured segmentation model)",
-    )
-    p_sil_recheck.add_argument(
-        "--frame-model", default=None, metavar="NAME",
-        help="CLIP frame model (default: configured frame-match model)",
-    )
-    p_sil_recheck.add_argument(
-        "--log", dest="log_path", default=None, metavar="FILE",
-        help="Append durable UTF-8 operational progress to FILE",
-    )
-    _add_verbose_arg(p_sil_recheck, help="Show production extractor progress for each source value")
-
     # ── clear ──────────────────────────────────────────────────────────────
     p_sil_clear = silhouette_sub.add_parser(
         "clear",
@@ -10901,90 +10484,6 @@ def build_parser(*, read_preferences=True):
     _add_media_arg(p_sil_enrich)
     _add_dry_run_arg(p_sil_enrich, help="Report how many entries would be enriched without writing files")
     _add_verbose_arg(p_sil_enrich, help="Print per-object enrichment progress")
-
-    # ── provenance ───────────────────────────────────────────────────────
-    p_sil_provenance = silhouette_sub.add_parser(
-        "provenance",
-        help="Add search provenance to silhouette JSON files from the semantic audit",
-        epilog=(
-            "Examples:\n"
-            "  crossing index silhouette provenance\n"
-            "  crossing index silhouette provenance --dry-run\n"
-            "  crossing index silhouette provenance --media movie\n"
-            "  crossing index silhouette provenance --media movie --dry-run\n"
-            "  crossing index silhouette provenance --audit-dir outputs/tests/silhouette-semantic-audit\n"
-            "  crossing index silhouette provenance --audit-dir outputs/tests/silhouette-semantic-audit --dry-run"
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p_sil_provenance.set_defaults(func=cmd_index)
-    _add_media_arg(p_sil_provenance)
-    _add_dry_run_arg(p_sil_provenance, help="Preview the provenance migration without writing files")
-    p_sil_provenance.add_argument(
-        "--audit-dir", default=None, metavar="PATH",
-        help="Path to the completed semantic audit directory (default: discovered automatically)",
-    )
-
-    # ── canonical-search-audit ────────────────────────────────────────
-    p_sil_canonical_search_audit = silhouette_sub.add_parser(
-        "canonical-search-audit",
-        help="Read-only audit: does current search return each historical silhouette's source shot?",
-        epilog=(
-            "Examples:\n"
-            "  crossing index silhouette canonical-search-audit\n"
-            "  crossing index silhouette canonical-search-audit --probe\n"
-            "  crossing index silhouette canonical-search-audit --media movie --sample-size 40\n"
-            "  crossing index silhouette canonical-search-audit --output-dir outputs/tests/silhouette-canonical-search-audit-run-2"
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p_sil_canonical_search_audit.set_defaults(func=cmd_index)
-    _add_media_arg(p_sil_canonical_search_audit, default="both", allow_both=True)
-    p_sil_canonical_search_audit.add_argument(
-        "--output-dir",
-        default=None,
-        metavar="PATH",
-        help="Audit artifact directory beneath the active project's outputs/tests/",
-    )
-    p_sil_canonical_search_audit.add_argument(
-        "--sample-size",
-        type=int,
-        default=25,
-        metavar="COUNT",
-        help="Maximum representative questionable evidence panels to render (default: 25)",
-    )
-    p_sil_canonical_search_audit.add_argument(
-        "--probe",
-        action="store_true",
-        help="Audit only the known labels: coat, yellow coat, wooden post, wanted poster, arm band, wooden plank, sign",
-    )
-
-    # ── canonical-search-provenance ──────────────────────────────────
-    p_sil_canonical_search_provenance = silhouette_sub.add_parser(
-        "canonical-search-provenance",
-        help="Persist authoritative search provenance from a completed canonical-search audit",
-        epilog=(
-            "Reads the completed canonical-search audit and transfers its already-decided\n"
-            "VALID/QUESTIONABLE/UNVERIFIABLE state into catalog JSON atomically.\n"
-            "It never reruns search or consults morphology or old provenance.\n\n"
-            "Examples:\n"
-            "  crossing index silhouette canonical-search-provenance --dry-run\n"
-            "  crossing index silhouette canonical-search-provenance\n"
-            "  crossing index silhouette canonical-search-provenance --media movie --dry-run\n"
-            "  crossing index silhouette canonical-search-provenance --audit-dir outputs/tests/silhouette-canonical-search-audit --dry-run"
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p_sil_canonical_search_provenance.set_defaults(func=cmd_index)
-    _add_media_arg(p_sil_canonical_search_provenance, default="both", allow_both=True)
-    _add_dry_run_arg(
-        p_sil_canonical_search_provenance,
-        help="Validate the completed audit against the live archive without writing JSON or rebuilding indexes",
-    )
-    p_sil_canonical_search_provenance.add_argument(
-        "--audit-dir", default=None, metavar="PATH",
-        help="Completed canonical-search audit directory beneath the active project",
-    )
 
     # ── morphology-audit ───────────────────────────────────────────────
     p_sil_morphology_audit = silhouette_sub.add_parser(
@@ -12655,9 +12154,9 @@ def build_parser(*, read_preferences=True):
         annotation_parser.add_argument("--approved-resource-edit", action="store_true", help="Approve controlled registered annotation publication")
     p_catalog_set.add_argument("--approved-resource-edit", action="store_true", help="Approve descriptive edits while preserving registered media identity and filename")
     p_index_frame_embed.add_argument("--approved-resource-edit", action="store_true", help="Approve controlled registered frame artifact publication")
-    for context_parser in (p_cloud, p_flipbook, p_index_vocabulary, p_index_stats, p_eng_list, p_eng_remove, p_sil_remove, p_eng_doctor, p_sync_fm, p_sil_clear, p_sil_deassign, p_annotate_remove, p_annotate_validate, p_sl_scene_detect, p_eng_review, p_catalog, p_index_frame_embed):
+    for context_parser in (p_cloud, p_flipbook, p_index_vocabulary, p_index_stats, p_eng_list, p_eng_remove, p_sil_remove, p_eng_doctor, p_sync_fm, p_sil_clear, p_annotate_remove, p_annotate_validate, p_sl_scene_detect, p_eng_review, p_catalog, p_index_frame_embed):
         context_parser.add_argument("--resource-registry", default=None, metavar="PATH", help="Explicit committed resource registry (legacy defaults remain unchanged)")
-    for retirement_parser in (p_sil_clear, p_sil_deassign, p_annotate_remove):
+    for retirement_parser in (p_sil_clear, p_annotate_remove):
         retirement_parser.add_argument("--apply", action="store_true", help="Request controlled registered execution (currently explicitly deferred)")
     for name in ("project", "cloud", "sync", "segmentation", "shotlist", "mosaic", "flipbook"):
         visualizer_sub.choices[name].add_argument("--resource-registry", default=None, metavar="PATH", help="Explicit committed resource registry")
@@ -12711,9 +12210,6 @@ def build_parser(*, read_preferences=True):
     for target_parser in (p_index_update, p_index_annot_embed, p_index_frame_embed, p_frame_embed_audit, p_index_motif_audit):
         target_parser.require_any("query", "movie", "tmdb", "all",
                                   message="Provide a title query, --tmdb <id>, or --all")
-    p_reference.add_validation(
-        lambda args: "Lineage inspection requires explicit --include-archive"
-        if args.lineage and not args.include_archive else None)
     p_eng_publish.require_any("resource_registry",
                               message="Completed run selection requires an explicit resource registry")
     p_media_normalize.add_validation(

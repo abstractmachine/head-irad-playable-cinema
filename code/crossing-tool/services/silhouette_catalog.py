@@ -31,18 +31,6 @@ ASSIGNMENT_STATES = frozenset({
     ASSIGNMENT_SUPERSEDED,
 })
 
-RECHECK_FIELD = "recheck"
-RECHECK_PENDING = "pending"
-RECHECK_COMPLETED = "completed"
-RECHECK_NO_RESULT = "no_result"
-RECHECK_ERROR = "error"
-RECHECK_STATES = frozenset({
-    RECHECK_PENDING,
-    RECHECK_COMPLETED,
-    RECHECK_NO_RESULT,
-    RECHECK_ERROR,
-})
-
 # Quality filters that intentionally differ from services.silhouette (looser
 # area bounds tuned for the catalog pipeline) — see _passes_quality_filters().
 # _BORDER_CHECK_PX and _MAX_ASPECT_RATIO are identical to services.silhouette
@@ -97,8 +85,7 @@ def load_active_record(source, project_path) -> dict:
 def extraction_identity(record: dict[str, Any]) -> dict[str, str]:
     """Return the stable identity of the original extraction request.
 
-    ``label`` is the historical search label. It remains distinct from an
-    annotation value, which is captured only in a curator-requested recheck.
+    ``label`` remains a complete structured concept.
     """
     return {
         "media_type": str(record.get("media_type") or ""),
@@ -133,7 +120,7 @@ def active_assignment() -> dict[str, str]:
 
 @contextmanager
 def exclusive_catalog_extraction_lock(project_path: str | Path):
-    """Prevent concurrent CLI-driven catalog extraction and recheck mutation."""
+    """Prevent concurrent CLI-driven catalog extraction."""
     import fcntl
 
     lock_path = Path(project_path) / "data" / "silhouettes" / ".catalog-extraction.lock"
@@ -144,7 +131,7 @@ def exclusive_catalog_extraction_lock(project_path: str | Path):
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError(
-                "Another silhouette extraction or recheck is already running; wait for it to finish"
+                "Another silhouette extraction is already running; wait for it to finish"
             ) from exc
         yield
     finally:
@@ -365,7 +352,7 @@ def _deduplicate_masks(
 # ---------------------------------------------------------------------------
 
 @project_operation
-def extract_objects_for_shot(project_path: str, label: str, field: str, shot_id: str, filename: str, media_id: str, media_type: str, sam_model_name: str, frame_model_name: str, *, clip_model=None, clip_processor=None, clip_device=None, mask_generator=None, force: bool=False, verbose: bool=False, recheck_source_json_path: str | Path | None=None, registry=None, approved: bool=False, instance_ids=None, registration_keys=None) -> dict:
+def extract_objects_for_shot(project_path: str, label: str, field: str, shot_id: str, filename: str, media_id: str, media_type: str, sam_model_name: str, frame_model_name: str, *, clip_model=None, clip_processor=None, clip_device=None, mask_generator=None, force: bool=False, verbose: bool=False, registry=None, approved: bool=False, instance_ids=None, registration_keys=None) -> dict:
     """Extract all valid objects for *label* from one shot.
 
     Runs CLIP best-frame selection then SAM segmentation, filters all masks
@@ -381,10 +368,6 @@ def extract_objects_for_shot(project_path: str, label: str, field: str, shot_id:
     media_id:        Media identifier (e.g. ``"tmdb_11969"``).
     force:           Overwrite existing objects for this shot.
     verbose:         Print progress detail.
-    recheck_source_json_path:
-                     Canonical JSON with a pending recheck for this exact
-                     extraction identity. It bypasses only the per-shot cache;
-                     it does not clear corpus-wide ``.scanned`` state.
 
     Returns
     -------
@@ -413,8 +396,8 @@ def extract_objects_for_shot(project_path: str, label: str, field: str, shot_id:
         if any((binding[key] != source_metadata[key] for key in ('media_type', 'media_id', 'shot_id'))):
             raise ValueError('Extraction instance differs from exact registered source')
         loaded_locations[instance_id] = resource_locations.current_location(project_path, binding, 'silhouettes', '')
-    if instance_ids and len(set(instance_ids)) != len(instance_ids) or recheck_source_json_path is not None:
-        raise ValueError('Registered extraction requires distinct instance IDs; legacy recheck paths are unsupported')
+    if instance_ids and len(set(instance_ids)) != len(instance_ids):
+        raise ValueError('Registered extraction requires distinct instance IDs')
     if not isinstance(field, str) or not field.strip() or (not isinstance(label, str)) or (not label.strip()):
         findings = validate_source_classification(project_path, source_metadata)
         return {'saved': [], 'skipped': 0, 'reason': 'classification validation failed', 'validation': findings}
@@ -422,17 +405,6 @@ def extract_objects_for_shot(project_path: str, label: str, field: str, shot_id:
     from services.silhouette import extract_frame_as_pil, rank_masks_by_clip, rerank_by_tight_crop, _RERANK_TOP_N
     from services.frame_match import _get_video_fps, _load_clip_model, find_query_best_frame_for_shot
     filename_stem = Path(filename).stem
-    recheck_cache_bypass = False
-    if recheck_source_json_path is not None:
-        from services.silhouette_curation import pending_recheck_allows_annotation_value, pending_recheck_matches
-        try:
-            source_path = Path(recheck_source_json_path)
-            source_record = json.loads(source_path.read_text(encoding='utf-8'))
-        except (OSError, json.JSONDecodeError):
-            return {'saved': [], 'skipped': 0, 'reason': 'recheck source JSON is unreadable'}
-        recheck_cache_bypass = isinstance(source_record, dict) and (pending_recheck_matches(source_record, media_type=media_type, media_id=media_id, shot_id=shot_id, field=field, search_label=label) or pending_recheck_allows_annotation_value(source_record, media_type=media_type, media_id=media_id, shot_id=shot_id, field=field, annotation_value=label))
-        if not recheck_cache_bypass:
-            return {'saved': [], 'skipped': 0, 'reason': 'recheck request is not pending for this extraction identity'}
     findings = validate_source_classification(project_path, source_metadata, annotation_layout=annotation_layout)
     if findings['state'] != 'valid':
         return {'saved': [], 'skipped': 0, 'reason': 'classification validation failed', 'validation': findings}
@@ -524,9 +496,6 @@ def extract_objects_for_shot(project_path: str, label: str, field: str, shot_id:
         png_name = 'silhouette.png'
         bbox = [int(v) for v in mask_dict.get('bbox', [])]
         meta: dict[str, Any] = {'schema_version': CATALOG_VERSION, 'media_type': media_type, 'filename': filename, 'filename_stem': filename_stem, 'media_id': media_id, 'shot_id': shot_id, 'frame': frame_index, 'label': label, 'field': field, 'confidence': round(float(tight_score), 6), 'confidence_broad': round(float(broad_score), 6), 'bbox': bbox, 'mask_area': int(mask_dict.get('area', 0)), 'frame_size': [frame_w, frame_h], 'sam_model': sam_model_name, 'frame_match_model': frame_model_name, 'source_frame': source_frame, 'png': png_name, 'timestamp': timestamp, 'assignment': active_assignment()}
-        if recheck_source_json_path is not None:
-            from services.silhouette_curation import SOURCE_RECHECK_STAGED, SOURCE_RECHECK_JOB_FIELD
-            meta['assignment'] = {'state': ASSIGNMENT_INACTIVE, 'reason': SOURCE_RECHECK_STAGED, SOURCE_RECHECK_JOB_FIELD: {key: str(meta[key]) for key in ('media_type', 'media_id', 'shot_id', 'field')}}
         expected_revision = 0
         instance_id = instance_ids[candidate_index]
         binding = resource_locations.registered_instance(project_path, registry, instance_id)

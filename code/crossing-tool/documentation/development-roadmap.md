@@ -31,7 +31,7 @@ IDs below follow the latest agreed roadmap; earlier conversations grouped naviga
 | R2b | Consume persisted indexes with dependency-scoped freshness | Production metadata refresh and GUI operation operator-confirmed |
 | R2c | Delete migration engine/CLI and obsolete legacy support | Complete; 967 focused tests passed |
 | R3 | Permanent compound-label correctness across Silhouette, Engraving, Mosaic and Cloud | Complete; 27 focused tests passed |
-| R4 | Invalid-resource cleanup and historical-remediation retirement | R4a/R4b complete; R4c permanent removal implemented; historical retirement remains separate |
+| R4 | Invalid-resource cleanup and historical-remediation retirement | R4a–R4c complete; R4d/e removes seven remediation modules and exclusive workflows; assignment/exclusion guards retained |
 | V3 | Restore fast Mosaic cold startup | Deferred until architectural simplification effects are assessed |
 | V4 | Restore fast Project summary loading | Deferred until architectural simplification effects are assessed |
 | V5 | Palette and Flipbook lazy loading | Deferred until architectural simplification effects are assessed |
@@ -274,6 +274,53 @@ Focused removal/publication/reservation/CLI selection: **346 passed in 9.00 seco
 including actual CLI recovery of interrupted silhouette and engraving removal.
 Changed Python compiles; no full suite, source classification, inference, index
 rebuild or corpus traversal was performed for removal verification.
+
+### R4d/e — Historical remediation implementation retired
+
+Removed all seven whole-module candidates from the
+[retirement inventory](historical-remediation-retirement-plan.md): semantic
+provenance import, canonical-search audit/import, recheck, archive planner/executor
+and archive-reference compatibility. Their exclusive CLI registrations/handlers,
+tests and current documentation are removed. Silhouette curation retains ordinary
+human-best selection; historical deassign/recheck/replacement and source-job commit
+machinery are gone. Illustration no longer exposes the recheck-coupled De-assign
+action or archive-reference fallback. No rendering/loading redesign was performed.
+Removed unreachable extraction recheck/cache-bypass branches, historical cohort
+execution and preparation-only correction registration.
+
+Current canonical decisions are not reconstructed or rewritten. Permanent exact
+concept validation, ordinary provenance/review, inactive/superseded assignments,
+immutable allocation, publication/CAS/recovery, generated-resource removal and Book
+assets remain. Focused fixtures cover accepted journal-backed assignment overlays
+and excluded-identity publication refusal without historical investigation.
+
+Precise retained dependencies:
+- `resource_locations.current_location()` still applies recorded graph-key
+  assignments at their committed revision; deleting that read branch could expose
+  frozen active JSON instead of an accepted inactive/superseded assignment.
+- Historical-exclusion checks and their registry index prevent republication where
+  a prior exclusion is not represented by terminal ordinary removal.
+- `resource_corrections` retains missing-field proposal/application/status because
+  existing prepared correction records use that recovery path; permanent registered
+  reclassification planning also remains. The exclusive six-case cohort executor
+  and unpublished-registry registration path are removed.
+- Identity research/census and legacy reservations remain outside the defect-specific
+  inventory. No evidence, persisted journal, identity or reservation is deleted.
+
+No production access, historical CSV processing, semantic investigation, migration
+reconciliation, resource deletion, regeneration, inference or production index
+rebuild occurred. No full regression suite or automatic commit.
+
+Verification: **361 focused tests passed in 8.93 seconds**; changed Python syntax
+and added-line whitespace checks pass. A broader canonical selection had
+634 passes and one pre-existing terminal-identity-reuse expectation failure.
+Broader GUI/curation checks also encountered legacy fixture failures (missing
+canonical metadata/registry or a removed scanner mock); seven retained
+failure/error cases were reproduced with committed implementations, not hidden
+by changing permanent behavior. Those unrelated fixtures remain unchanged.
+
+Source-established removal: seven whole modules (4,510 lines) become zero;
+implementation **+12 / -6,150** (net -6,138), separately from tests/documentation.
 
 ### V4 — Project
 

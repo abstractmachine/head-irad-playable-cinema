@@ -113,30 +113,7 @@ class IllustrationSource(ABC):
                 identity.pop("mode", None)
         elif origin is not None:
             if kind == "silhouettes":
-                import json
-                from services.silhouette_archive_reference import (
-                    ArchiveReferenceError, original_reference_path, resolve_silhouette_reference,
-                )
-                from services.silhouette_archive import archive_path
-                metadata = json.loads(Path(origin["path"]).read_text())
-                reference = (metadata.get("source") or {}).get("silhouette_json") or metadata.get("silhouette_json")
-                identity = record_identity(origin, "silhouettes")
-                if reference:
-                    try:
-                        resolved = resolve_silhouette_reference(self._project_path, reference)
-                    except ArchiveReferenceError as error:
-                        original = original_reference_path(self._project_path, reference)
-                        if (Path(self._project_path) / archive_path(original)).is_file():
-                            raise ValueError("Source silhouette is archived; active browsing cannot display it") from error
-                        raise ValueError(str(error)) from error
-                    source_record = json.loads(resolved["path"].read_text())
-                    source_record["path"] = resolved["path"]
-                    identity = record_identity(source_record, "silhouettes")
-                    if any(origin.get(key) != identity.get(key) for key in (
-                        "media_type", "filename_stem", "object_id",
-                    ) if origin.get(key)):
-                        raise ValueError("Source reference disagrees with engraving identity")
-                identity.pop("mode", None)
+                raise ValueError("Source silhouette navigation requires a registered resource identity")
             else:
                 from services.engraving_paths import label_folder_for_source
                 identity = record_identity(origin, "silhouettes")
