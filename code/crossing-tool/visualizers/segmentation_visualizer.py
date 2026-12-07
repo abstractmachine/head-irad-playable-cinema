@@ -775,12 +775,9 @@ class SAMExplorer(WindowVisualizer):
         # Merge best_frame info from annotation JSON (for display only)
         try:
             import json as _json
-            if self._resource_registry is not None:
-                from data.resource_locations import resolve_annotation
-                ann_path = resolve_annotation(self._project_path, self._filename, self._media_type, registry=self._resource_registry)
-            else:
-                from data.resource_locations_legacy import annotation_v0_json_path
-                ann_path = annotation_v0_json_path(self._project_path, self._filename, self._media_type)
+            from data.resource_locations import resolve_annotation
+            ann_path = resolve_annotation(self._project_path, self._filename, self._media_type,
+                                          registry=self._resource_registry, required=False)
             if ann_path.exists():
                 ann_entries = _json.loads(ann_path.read_text(encoding="utf-8"))
                 bf_index: dict[str, dict] = {}
@@ -796,10 +793,8 @@ class SAMExplorer(WindowVisualizer):
                     if sid in bf_index and "best_frame" not in shot:
                         shot["best_frame"] = bf_index[sid]
         except Exception as exc:
-            if self._resource_registry is not None:
-                self._status_lbl.setText(f"Error loading committed annotations: {exc}")
-                return
-            pass  # annotation data is optional
+            self._status_lbl.setText(f"Error loading committed annotations: {exc}")
+            return
 
         self._shots = shots
 

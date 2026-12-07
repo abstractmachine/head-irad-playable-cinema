@@ -2,7 +2,7 @@
 
 Builders never inspect or create destinations. Exact resolution requires an
 explicit registry snapshot; it never allocates identities or searches indexes.
-Legacy paths are confined to resource_locations_legacy and are transitional.
+All current destinations use the permanent media-first layout.
 """
 
 from __future__ import annotations
@@ -78,7 +78,6 @@ def annotation_destination(project, record, media_type, suffix=".annotations.jso
 def annotation_collections(project, media_type, *, registry=None):
     """Enumerate exact collections without publishing or selecting transitional copies."""
     from data.metadata import load_json_metadata
-    from data.resource_locations_legacy import annotation_filenames
     records = load_json_metadata(project, media_type)
     by_stem = {}
     for record in records:
@@ -87,9 +86,6 @@ def annotation_collections(project, media_type, *, registry=None):
             if stem in by_stem:
                 raise ValueError("Ambiguous annotation media filename")
             by_stem[stem] = record
-    if registry is None:
-        for stem in annotation_filenames(project, media_type):
-            by_stem.setdefault(stem, {"filename": stem + ".mp4"})
     for stem in sorted(by_stem):
         record = by_stem[stem]
         collection = annotation_artifacts(project, record, media_type, registry=registry, required=())
@@ -113,7 +109,9 @@ def annotation_files(project, media_type, suffix=".annotations.json", *, registr
     for record, collection in annotation_collections(project, media_type, registry=registry):
         if suffix in collection["existing"]:
             path = collection["existing"][suffix]
-            if registry is not None:
+            if registry is not None and suffix not in (collection["commitment"] or {}).get("artifacts", {}):
+                raise ValueError("Annotation artifact has not been committed")
+            if registry is not None and suffix != ".annotations.json":
                 path = resolve_annotation(project, record["filename"], media_type, suffix, registry=registry)
             yield path
 
@@ -357,24 +355,8 @@ def current_location(project, binding, kind, mode):
 
 
 def annotation_path(project, filename, media_type, suffix=".annotations.json", *, layout=None, registry=None):
-    """Existing callers default to legacy writes; new-layout reads are explicit."""
-    from data.resource_locations_legacy import annotation_path as legacy_path
-    accepted = None
-    if layout is None:
-        from tool.project_access import canonical_registry
-        accepted = canonical_registry(project)
-        if accepted is not None and registry is not None and (Path(project) / registry).resolve() != accepted:
-            raise ValueError("Requested registry differs from accepted canonical context")
-        registry = accepted if registry is None else registry
-    committed = committed_annotation_layout(project, filename, media_type, registry) if registry is not None else None
-    if accepted is not None and committed is None:
-        raise ValueError("Missing committed canonical annotation collection")
-    if committed is not None and layout is not None and committed != layout:
-        raise ValueError("Requested annotation layout differs from committed authority")
-    layout = committed or layout or "legacy-v1"
-    if layout == "legacy-v1":
-        return legacy_path(project, filename, media_type, suffix)
-    if layout != "media-first-v1":
+    """Pure canonical destination; lookup separately requires a committed source."""
+    if layout not in (None, "media-first-v1"):
         raise ValueError("Unsupported annotation layout")
     return annotation_destination(project, find_media(project, media_type, filename=filename), media_type, suffix)
 
@@ -412,24 +394,22 @@ def resolve_annotation(project, filename, media_type, suffix=".annotations.json"
                     if source_revision > artifact_revision:
                         raise ValueError("Stale derived annotation artifact; explicit rebuild required")
                 return path
-            return resolve_annotation(project, filename, media_type, suffix, layout=layout, required=required)
+            if required or path.exists():
+                raise ValueError("Missing committed canonical annotation collection")
+            return path
     path = annotation_path(project, filename, media_type, suffix, layout=layout, registry=registry)
     committed = committed_annotation_layout(project, filename, media_type, registry) if registry is not None else None
-    if layout == "media-first-v1" and committed is None:
-        legacy = annotation_path(project, filename, media_type, suffix)
-        if legacy.exists():
-            raise ValueError("Ambiguous transitional annotation copies; migration publication required")
     return path if not required and not path.exists() else project_file(project, path)
 
 
 def committed_annotation_layout(project, filename, media_type, registry):
-    """Read an explicitly committed layout; absence preserves legacy behavior."""
+    """Read an explicitly committed canonical collection layout."""
     commitment = annotation_commitment(project, filename, media_type, registry)
     return commitment["layout"] if commitment else None
 
 
 @project_operation
-def annotation_context_token(project, registry=None, media_type=None):
+def annotation_context_token(project, registry=None, media_type=None, *, suffixes=None):
     """Cheap cache identity for explicit committed layouts; never inspect corpus files."""
     if registry is None:
         return None
@@ -442,7 +422,32 @@ def annotation_context_token(project, registry=None, media_type=None):
         rows = []
         if database.execute("SELECT 1 FROM sqlite_master WHERE name='annotation_layouts'").fetchone():
             rows = database.execute("SELECT media_type,media_id,filename,layout,revision,artifacts FROM annotation_layouts WHERE (? IS NULL OR media_type=?) ORDER BY media_type,media_id", (media_type, media_type)).fetchall()
-    return hashlib.sha256(json.dumps([relative_path(project, path), rows], sort_keys=True).encode()).hexdigest()
+    if suffixes is None:
+        return hashlib.sha256(json.dumps([relative_path(project, path), rows], sort_keys=True).encode()).hexdigest()
+    if not suffixes or any(suffix not in ANNOTATION_SUFFIXES for suffix in suffixes):
+        raise ValueError("Unknown annotation dependency suffix")
+    from data.metadata import load_json_metadata
+    active = {}
+    for scope in (normalize_media_type(media_type),) if media_type is not None else ("movie", "gameplay"):
+        for record in load_json_metadata(project, scope):
+            key = (scope, record.get("media_id"))
+            if key in active:
+                raise ValueError("Ambiguous annotation media identity")
+            active[key] = record.get("filename")
+    dependencies = []
+    for scope, media_id, filename, layout, _revision, artifacts in rows:
+        if (scope, media_id) not in active:
+            continue
+        if active[scope, media_id] != filename:
+            raise ValueError("Annotation dependency media binding differs")
+        artifacts = json.loads(artifacts)
+        if not isinstance(artifacts, dict) or ".annotations.json" not in artifacts:
+            raise ValueError("Missing committed annotation source dependency")
+        dependencies.append([scope, media_id, filename, layout,
+                             {suffix: artifacts[suffix] for suffix in suffixes if suffix in artifacts}])
+    return hashlib.sha256(json.dumps(
+        [str(Path(project).resolve()), relative_path(project, path), dependencies], sort_keys=True,
+    ).encode()).hexdigest()
 
 
 @project_operation
@@ -464,7 +469,7 @@ def annotation_commitment(project, filename, media_type, registry):
             raise ValueError("Stale committed annotation media filename")
         if row is None:
             return None
-        if row[0] not in ("legacy-v1", "media-first-v1") or type(row[2]) is not int or row[2] < 1:
+        if row[0] != "media-first-v1" or type(row[2]) is not int or row[2] < 1:
             raise ValueError("Unknown or invalid committed annotation layout")
         artifacts = json.loads(row[3])
         if not isinstance(artifacts, dict) or any(suffix not in ANNOTATION_SUFFIXES for suffix in artifacts):
@@ -493,19 +498,15 @@ def annotation_artifacts(project, record, media_type, *, layout=None, registry=N
     committed = committed_annotation_layout(project, record["filename"], media_type, registry) if registry is not None else None
     if committed is not None and layout is not None and committed != layout:
         raise ValueError("Requested collection differs from committed layout")
-    layout = committed or layout or "legacy-v1"
+    layout = committed or layout or "media-first-v1"
     expected = {suffix: annotation_path(project, record["filename"], media_type, suffix, layout=layout) for suffix in ANNOTATION_SUFFIXES}
-    other_layout = "legacy-v1" if layout == "media-first-v1" else "media-first-v1"
-    other = ({suffix: annotation_path(project, record["filename"], media_type, suffix, layout=other_layout) for suffix in ANNOTATION_SUFFIXES}
-             if record.get("media_id") or other_layout == "legacy-v1" else {})
-    for path in (*expected.values(), *other.values()):
+    for path in expected.values():
         relative_path(project, path)
     existing = {suffix: project_file(project, path) for suffix, path in expected.items() if path.exists()}
-    other_existing = {suffix: project_file(project, path) for suffix, path in other.items() if path.exists()}
-    return {"layout": layout, "expected": expected, "existing": existing, "other": other_existing,
+    return {"layout": layout, "expected": expected, "existing": existing, "other": {},
             "missing_required": [suffix for suffix in required if suffix not in existing],
             "optional": [suffix for suffix in ANNOTATION_SUFFIXES if suffix not in required],
-            "conflicts": sorted(set(existing) & set(other_existing))}
+            "conflicts": []}
 
 
 def source_validation(instance_id, current_shot_id, *, registered_frame=None, current_frame=None):

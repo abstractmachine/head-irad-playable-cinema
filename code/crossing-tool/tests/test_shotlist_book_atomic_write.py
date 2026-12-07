@@ -1,7 +1,6 @@
 """Tests for the atomic-write path in the shotlist/book write group.
 
-`data/shotlist.py` (``write_shotlist()`` and the in-place rewrite inside
-``migrate_shotlist_fields()``), `data/book.py` (``save_book()``), and the
+`data/shotlist.py` (``write_shotlist()``), `data/book.py` (``save_book()``), and the
 per-book editing sidecars in `visualizers/book_visualizer.py`
 (``_save_layers()``, ``_save_text_sels()``, ``_save_mask()``) all rewrote
 their canonical files with a direct ``open(path, "w")``/``Path.write_text()``
@@ -16,7 +15,7 @@ import pytest
 
 from data import annotate
 from data.book import book_json_path, load_book, save_book
-from data.shotlist import get_shotlist_path, migrate_shotlist_fields, read_shotlist, write_shotlist
+from data.shotlist import get_shotlist_path, read_shotlist, write_shotlist
 from visualizers.book_visualizer import (
     _layers_path,
     _load_layers,
@@ -71,46 +70,6 @@ class TestWriteShotlist:
         assert leftovers == []
 
 
-class TestMigrateShotlistFields:
-    LEGACY_CSV = (
-        "Ignore,Scene,Start,End,Start_Frame,End_Frame,Shot_Caption,Scene_Caption\r\n"
-        ",1,00:00:00.000,00:00:01.000,0,30,cap1,scap1\r\n"
-    )
-
-    def _write_legacy_csv(self, tmp_path):
-        shotlist_dir = tmp_path / "data" / "shotlists" / "movie"
-        shotlist_dir.mkdir(parents=True)
-        csv_path = shotlist_dir / "Film.csv"
-        csv_path.write_text(self.LEGACY_CSV, encoding="utf-8")
-        return csv_path
-
-    def test_migrates_legacy_columns_atomically(self, tmp_path):
-        csv_path = self._write_legacy_csv(tmp_path)
-
-        results = migrate_shotlist_fields(str(tmp_path), media_type="movie")
-
-        assert len(results) == 1
-        assert results[0]["status"] == "migrated"
-        assert results[0]["old_headers"] == ["Start", "End", "Start_Frame", "End_Frame"]
-
-        migrated = read_shotlist(str(tmp_path), "Film.mp4", "movie")
-        assert migrated == [{
-            "Ignore": "", "Scene": "1", "start_time": "00:00:00.000", "end_time": "00:00:01.000",
-            "start_frame": "0", "end_frame": "30", "shot_id": "",
-            "Shot_Caption": "cap1", "Scene_Caption": "scap1",
-        }]
-        leftovers = [p for p in csv_path.parent.iterdir() if p != csv_path]
-        assert leftovers == []
-
-    def test_already_current_file_is_left_untouched(self, tmp_path):
-        csv_path = self._write_legacy_csv(tmp_path)
-        migrate_shotlist_fields(str(tmp_path), media_type="movie")
-        before = csv_path.read_text(encoding="utf-8")
-
-        results = migrate_shotlist_fields(str(tmp_path), media_type="movie")
-
-        assert results[0]["status"] == "already_current"
-        assert csv_path.read_text(encoding="utf-8") == before
 
 
 class TestSaveBook:

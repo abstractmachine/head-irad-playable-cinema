@@ -95,14 +95,10 @@ def _read_revision(project_path: str | Path, source: str, media_type: str) -> st
 
 
 @project_operation
-def invalidate_index(project_path: str | Path, source: str, media_type: str, *, destination=None) -> None:
+def invalidate_index(project_path: str | Path, source: str, media_type: str) -> None:
     """Mark one derived index stale without scanning its canonical source tree."""
     from data.annotate import atomic_write_text
-
     path = _revision_path(project_path, source, media_type)
-    if destination is not None:
-        from data.resource_storage import unpublished_destination
-        path = unpublished_destination(project_path, destination)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(path, uuid4().hex)
 
@@ -186,15 +182,12 @@ def _load_index_all_media(project_path: str | Path, source: str) -> dict:
 
 
 @project_operation
-def rebuild_index(project_path: str | Path, source: str, media_type: str, *, registry=None, destination=None) -> dict:
+def rebuild_index(project_path: str | Path, source: str, media_type: str, *, registry=None) -> dict:
     """Rebuild one source index from canonical sidecars."""
     from data.annotate import load_shot_type_lookup
-
     project = Path(project_path)
-    shot_type_lookup, lookup_stats = load_shot_type_lookup(str(project), media_type, **({"registry": registry} if registry is not None else {}))
-    kwargs = {"registry": registry}
-    if destination is not None:
-        kwargs["destination"] = destination
+    shot_type_lookup, lookup_stats = load_shot_type_lookup(str(project), media_type, **{'registry': registry} if registry is not None else {})
+    kwargs = {'registry': registry}
     return _rebuild_index(project, source, media_type, shot_type_lookup, lookup_stats, **kwargs)
 
 
@@ -211,79 +204,33 @@ def rebuild_all(project_path: str | Path, media_type: str, *, registry=None) -> 
     }
 
 
-def _rebuild_index(
-    project: Path,
-    source: str,
-    media_type: str,
-    shot_type_lookup: dict[tuple[str, str], str],
-    lookup_stats: dict[str, int],
-    *, registry=None, destination=None,
-) -> dict:
+def _rebuild_index(project: Path, source: str, media_type: str, shot_type_lookup: dict[tuple[str, str], str], lookup_stats: dict[str, int], *, registry=None) -> dict:
     """Build one index using a precomputed canonical shot-type lookup."""
     _validate_source(source)
     revision = _read_revision(project, source, media_type)
-    if registry is not None:
-        from services.resource_resolution import indexed_publications
-        records = indexed_publications(project, source, media_type, registry=registry)
-    elif source == "silhouettes":
-        records = _scan_silhouettes(project, media_type)
-    else:
-        records = _scan_engravings(project, media_type)
+    if registry is None:
+        raise ValueError('Illustration indexing requires a canonical registry')
+    from services.resource_resolution import indexed_publications
+    records = indexed_publications(project, source, media_type, registry=registry)
     _apply_shot_types(records, shot_type_lookup)
-
     if revision != _read_revision(project, source, media_type):
-        return {"status": "stale", "count": 0}
-
+        return {'status': 'stale', 'count': 0}
     path = index_path(project, source, media_type)
-    if destination is not None:
-        from data.resource_storage import relative_path
-        relative = relative_path(project, destination)
-        if not relative.startswith("outputs/maintenance/"):
-            raise ValueError("Unpublished index destination must be below outputs/maintenance")
-        path = project.resolve() / relative
-        if path.exists():
-            raise ValueError("Unpublished index destination already exists")
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    temporary = path.with_name(f'.{path.name}.{uuid4().hex}.tmp')
     try:
         with sqlite3.connect(temporary) as connection:
             _create_schema(connection)
-            connection.executemany(
-                """INSERT INTO records (
-                    title, field, initial, label, shot_type, mode, object_id, assignment_state, human_best,
-                    confidence_score, usefulness_score, engraving_score,
-                    fullness_score, size_score, completeness_score,
-                    isolation_score, semantic_label_score, semantic_field_score,
-                        engraved_score, search_provenance_state,
-                        search_provenance_reason, search_provenance_audit_version,
-                        payload
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (_record_row(project, record) for record in records),
-            )
-            meta = {
-                "schema_version": str(INDEX_SCHEMA_VERSION),
-                "source": source,
-                "media_type": media_type,
-                "revision": revision,
-                "generated_at": datetime.now(timezone.utc).isoformat(),
-                "record_count": str(len(records)),
-            }
-            connection.executemany(
-                "INSERT INTO meta (key, value) VALUES (?, ?)", meta.items()
-            )
+            connection.executemany('INSERT INTO records (\n                    title, field, initial, label, shot_type, mode, object_id, assignment_state, human_best,\n                    confidence_score, usefulness_score, engraving_score,\n                    fullness_score, size_score, completeness_score,\n                    isolation_score, semantic_label_score, semantic_field_score,\n                        engraved_score, search_provenance_state,\n                        search_provenance_reason, search_provenance_audit_version,\n                        payload\n                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', (_record_row(project, record) for record in records))
+            meta = {'schema_version': str(INDEX_SCHEMA_VERSION), 'source': source, 'media_type': media_type, 'revision': revision, 'generated_at': datetime.now(timezone.utc).isoformat(), 'record_count': str(len(records))}
+            connection.executemany('INSERT INTO meta (key, value) VALUES (?, ?)', meta.items())
             connection.commit()
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
-    if destination is None:
-        for obsolete in _obsolete_index_paths(project, source, media_type):
-            obsolete.unlink(missing_ok=True)
-    return {
-        "status": "ready",
-        "count": len(records),
-        "path": path,
-        "shot_type_lookup": dict(lookup_stats),
-    }
+    for obsolete in _obsolete_index_paths(project, source, media_type):
+        obsolete.unlink(missing_ok=True)
+    return {'status': 'ready', 'count': len(records), 'path': path, 'shot_type_lookup': dict(lookup_stats)}
 
 
 @project_operation
@@ -975,19 +922,6 @@ def _clean_stem(stem: str) -> str:
     return re.sub(r"\s*\{tmdb-\d+\}", "", str(stem)).strip()
 
 
-def _scan_silhouettes(project: Path, media_type: str) -> list[dict]:
-    from services.silhouette_catalog import scan_catalog
-
-    records = [
-        record for record in scan_catalog(str(project), media_type=media_type)
-        if "error" not in record
-    ]
-    engraved = _engraved_source_keys(project, media_type)
-    for record in records:
-        path = Path(str(record.get("path") or ""))
-        key = (path.parent.parent.name, path.parent.name, path.stem)
-        record["engraved"] = key in engraved
-    return records
 
 
 def _apply_shot_types(
@@ -1000,76 +934,3 @@ def _apply_shot_types(
     for record in records:
         key = (str(record.get("media_id") or ""), str(record.get("shot_id") or ""))
         record["shot_type"] = shot_type_lookup.get(key, UNTYPED_SHOT_TYPE)
-
-
-def _engraved_source_keys(project: Path, media_type: str) -> set[tuple[str, str, str]]:
-    from services.engraving_paths import read_engraving_meta
-
-    from data.resource_locations_legacy import engraving_catalog_root, engraving_catalog_paths, engraving_catalog_identity
-    base = engraving_catalog_root(project, media_type)
-    keys: set[tuple[str, str, str]] = set()
-    if not base.is_dir():
-        return keys
-    for metadata_path in engraving_catalog_paths(project, media_type, isolated_only=True):
-        metadata = read_engraving_meta(metadata_path)
-        if metadata and metadata.get("status") == "generated":
-            identity = engraving_catalog_identity(metadata_path)
-            keys.add((
-                identity["filename_stem"],
-                identity["label"],
-                identity["object_id"],
-            ))
-    return keys
-
-
-def _scan_engravings(project: Path, media_type: str) -> list[dict]:
-    from services.engraving_paths import read_engraving_meta
-
-    from data.resource_locations_legacy import engraving_catalog_root, engraving_catalog_paths, engraving_catalog_identity, engraving_output
-    base = engraving_catalog_root(project, media_type)
-    if not base.is_dir():
-        return []
-
-    records: list[dict] = []
-    for metadata_path in engraving_catalog_paths(project, media_type):
-        metadata = read_engraving_meta(metadata_path)
-        if not metadata or metadata.get("status") != "generated":
-            continue
-        try:
-            mode_dir = metadata_path.parent
-            identity = engraving_catalog_identity(metadata_path)
-            raw_path = mode_dir / "raw.png"
-            raw_png = raw_path if raw_path.exists() else None
-            output_png = engraving_output(project, mode_dir, metadata, include_raw=True)
-
-            silhouette = metadata.get("silhouette")
-            silhouette_field = (
-                silhouette.get("field") if isinstance(silhouette, dict) else None
-            )
-            silhouette_media_id = (
-                silhouette.get("media_id") if isinstance(silhouette, dict) else None
-            )
-            silhouette_shot_id = (
-                silhouette.get("shot_id") if isinstance(silhouette, dict) else None
-            )
-
-            record = {
-                "label": identity["label"],
-                "field": silhouette_field or ALL,
-                "media_id": silhouette_media_id or "",
-                "shot_id": silhouette_shot_id or "",
-                "filename_stem": identity["filename_stem"],
-                "media_type": media_type,
-                "mode": identity["mode"],
-                "object_id": identity["object_id"],
-                "output_png": output_png,
-                "raw_png": raw_png,
-                "path": metadata_path,
-            }
-            for key, value in metadata.items():
-                if key not in record and not isinstance(value, (dict, list)):
-                    record[key] = value
-            records.append(record)
-        except Exception:
-            continue
-    return records

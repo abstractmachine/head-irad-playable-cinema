@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 
 from services.silhouette_archive_reference import ArchiveReferenceError, resolve_silhouette_reference
+from test_resource_storage import writable
 
 
 def _fixture(tmp_path):
@@ -63,7 +64,7 @@ def test_mapping_failures_are_explicit(tmp_path, case, code):
 
 
 def test_reserved_ordinals_survive_restart_and_failed_image_write(tmp_path):
-    from services.silhouette_catalog import _next_object_index
+    from services.silhouette_legacy_allocation import reserve_legacy_ordinals as _next_object_index
     from services.silhouette_legacy_allocation import initialize_namespace
 
     namespace = tmp_path / "data/silhouettes/catalog/movie/Film/coat"
@@ -78,7 +79,7 @@ def test_reserved_ordinals_survive_restart_and_failed_image_write(tmp_path):
 
 
 def test_archive_without_registry_fails_closed(tmp_path):
-    from services.silhouette_catalog import _next_object_index
+    from services.silhouette_legacy_allocation import require_reservations_after_archive as _next_object_index
 
     namespace = tmp_path / "data/silhouettes/catalog/movie/Film/coat"
     namespace.mkdir(parents=True)
@@ -201,39 +202,57 @@ def test_archived_png_requires_matching_metadata_mapping(tmp_path):
         resolve_silhouette_reference(tmp_path, png_original, include_archive=True, lookup=lookup)
 
 
-def test_engraving_best_selection_excludes_retired_records(tmp_path):
+def test_engraving_best_selection_excludes_retired_records(writable):
     from services.engraving_batch import scan_best_silhouettes
+    from services.resource_publication import publish_resource
+    from services.resource_resolution import resolve_silhouette
+    from data.resource_storage import ResourceStore
 
-    directory = tmp_path / "data/silhouettes/catalog/movie/Film/coat"
-    directory.mkdir(parents=True)
+    project, registry, first, content, image = writable
+    paths = []
     for number, state in enumerate(("active", "inactive", "superseded"), 1):
-        (directory / f"object_{number:04d}.json").write_text(json.dumps({"human_best": True, "assignment": {"state": state}, "label": "coat"}))
-    before = {path: path.read_bytes() for path in directory.iterdir()}
-    assert [item["path"].stem for item in scan_best_silhouettes(str(tmp_path))] == ["object_0001"]
-    assert {path: path.read_bytes() for path in directory.iterdir()} == before
+        instance = first if number == 1 else ResourceStore(project, registry, approved=True).register_extractions(
+            [{**content, "registration_key": str(number) * 64}])[0][1]
+        publish_resource(project, registry, instance, "silhouettes",
+                         {**content, "instance_id": instance, "human_best": True}, image, approved=True)
+        current = resolve_silhouette(project, instance, registry=registry)
+        if state != "active":
+            publish_resource(project, registry, instance, "silhouettes",
+                             {**current["record"], "assignment": {"state": state}}, current["image"],
+                             expected_revision=1, approved=True, _assignment_only=True)
+        paths.append(current["metadata"])
+    before = {path: path.read_bytes() for path in paths}
+    assert [item["meta"]["instance_id"] for item in scan_best_silhouettes(project)] == [first]
+    assert {path: path.read_bytes() for path in paths} == before
 
 
 @pytest.mark.parametrize("state", ["inactive", "superseded"])
-def test_direct_consumers_reject_history_before_work(tmp_path, state):
+def test_direct_consumers_reject_history_before_work(writable, state):
     from services.engraving_generate_openai import generate_engraving_openai
-    from services.engraving_smoke import prepare_engraving_from_source
     from services.engraving_local_pipeline import convert_one
     from services.annotation_qa_qwen_vl import prepare_cases
     from services.engraving_benchmark_evidence import shot_evidence_for_record
+    from services.resource_publication import publish_resource
+    from services.resource_resolution import resolve_silhouette
 
-    source = tmp_path / "object_0001.json"
-    record = {"assignment": {"state": state}}
-    source.write_text(json.dumps(record))
+    project, registry, instance, content, image = writable
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    current = resolve_silhouette(project, instance, registry=registry)
+    publish_resource(project, registry, instance, "silhouettes",
+                     {**current["record"], "assignment": {"state": state}}, current["image"],
+                     expected_revision=1, approved=True, _assignment_only=True)
+    source = current["metadata"]
+    record = json.loads(source.read_text())
     before = source.read_bytes()
-    for consumer in (generate_engraving_openai, prepare_engraving_from_source, convert_one):
-        with pytest.raises(ValueError, match="active record"):
-            consumer(tmp_path, source)
-    with pytest.raises(ValueError, match="active record"):
-        prepare_cases(tmp_path, tmp_path / "qa", {"candidates": [{"source": {"record_path": source.name}}]}, {})
-    with pytest.raises(ValueError, match="active record"):
-        shot_evidence_for_record(tmp_path, record)
+    for consumer in (generate_engraving_openai, convert_one):
+        with pytest.raises(ValueError, match="active"):
+            consumer(project, source)
+    with pytest.raises(ValueError, match="active"):
+        prepare_cases(project, project / "qa", {"candidates": [{"source": {"record_path": source.relative_to(project).as_posix()}}]}, {})
+    with pytest.raises(ValueError, match="active"):
+        shot_evidence_for_record(project, record)
     assert source.read_bytes() == before
-    assert not (tmp_path / "qa").exists()
+    assert not (project / "qa").exists()
 
 
 def test_direct_loader_cannot_consume_archive_even_if_marked_active(tmp_path):
@@ -246,27 +265,36 @@ def test_direct_loader_cannot_consume_archive_even_if_marked_active(tmp_path):
         load_active_record(source, tmp_path)
 
 
-def test_catalog_scans_are_active_only_and_history_is_explicit(tmp_path):
+def test_catalog_scans_are_active_only_and_history_is_explicit(writable):
     from services.silhouette_catalog import iter_catalog, scan_catalog, audit_catalog
+    from data.resource_storage import ResourceStore
+    from services.resource_publication import publish_resource
+    from services.resource_resolution import resolve_silhouette
 
-    directory = tmp_path / "data/silhouettes/catalog/movie/Film/coat"
-    directory.mkdir(parents=True)
+    project, registry, first, content, image = writable
     for number, state in enumerate(("active", "inactive", "superseded"), 1):
-        (directory / f"object_{number:04d}.json").write_text(json.dumps({"assignment": {"state": state}, "label": "coat"}))
-    archived = tmp_path / "archive/silhouettes/catalog/movie/Film/coat"
+        instance = first if number == 1 else ResourceStore(project, registry, approved=True).register_extractions(
+            [{**content, "registration_key": str(number) * 64}])[0][1]
+        publish_resource(project, registry, instance, "silhouettes", {**content, "instance_id": instance}, image, approved=True)
+        if state != "active":
+            current = resolve_silhouette(project, instance, registry=registry)
+            publish_resource(project, registry, instance, "silhouettes",
+                             {**current["record"], "assignment": {"state": state}}, current["image"],
+                             expected_revision=1, approved=True, _assignment_only=True)
+    archived = project / "archive/silhouettes"
     archived.mkdir(parents=True)
     (archived / "object_0099.json").write_text("{}")
-    assert len(scan_catalog(str(tmp_path))) == 1
-    assert len(list(iter_catalog(str(tmp_path), label="coat"))) == 1
-    assert len(scan_catalog(str(tmp_path), include_history=True)) == 3
-    assert audit_catalog(str(tmp_path))["total_objects"] == 3
+    assert len(scan_catalog(project)) == 1
+    assert len(list(iter_catalog(project, label=content["label"]))) == 1
+    assert len(scan_catalog(project, include_history=True)) == 3
+    assert audit_catalog(project)["total_objects"] == 3
 
 
 def test_central_registry_preparation_publication_and_concurrency(tmp_path):
     from concurrent.futures import ThreadPoolExecutor
     from test_silhouette_archive import _project, _unchanged
     from services.silhouette_legacy_allocation import prepare_registry, publish_registry, registry_path, registry_status
-    from services.silhouette_catalog import _next_object_index
+    from services.silhouette_legacy_allocation import reserve_from_registry as _next_object_index
 
     project = _project(tmp_path)
     (project / "data/silhouettes/.catalog-extraction.lock").touch()

@@ -1,56 +1,4 @@
-"""Silhouette Object Catalog — transparent PNG extraction pipeline.
-
-This module implements the catalog-oriented silhouette pipeline:
-
-    frame
-        → segmentation (SAM3)
-        → isolated objects (all valid masks for concept)
-        → transparent PNG per object
-        → indexed catalog on disk
-
-Pipeline philosophy
--------------------
-- Generate once, save results, index results, visualize results.
-- The transparent PNG is the primary asset — not the mask, not the source frame.
-- Every extracted PNG can be traced back to: film / shot / frame / label.
-- All bad masks are filtered out before saving.
-
-Storage layout
---------------
-    <project>/data/silhouettes/catalog/<media_type>/<filename_stem>/<label>/
-        object_0001.png   — transparent RGBA PNG (primary asset)
-        object_0001.json  — provenance metadata
-        object_0002.png
-        object_0002.json
-        ...
-
-Label is the vocabulary word (e.g. ``horse``, ``cowboy``, ``revolver``).
-``<filename_stem>`` is derived from the video filename (no extension).
-
-Metadata schema (object_NNNN.json)
------------------------------------
-{
-    "schema_version": "1",
-    "media_type":     "movie",
-    "filename":       "django_1966.mkv",
-    "filename_stem":  "django_1966",
-    "media_id":       "tmdb_11969",
-    "shot_id":        "tmdb_11969@f001240-f001310",
-    "frame":          1275,
-    "label":          "horse",
-    "field":          "animals",
-    "confidence":     0.91,
-    "confidence_broad": 0.82,
-    "bbox":           [x, y, w, h],
-    "mask_area":      12345,
-    "frame_size":     [1920, 1080],
-    "sam_model":      "sam3",
-    "frame_match_model": "clip-vit-base-patch32",
-    "source_frame":   "media/frames/best/movies/...",
-    "png":            "object_0001.png",
-    "timestamp":      "2026-...",
-}
-"""
+"""Registered silhouette discovery, extraction and retained historical assignment semantics."""
 
 from __future__ import annotations
 
@@ -61,6 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from tool.project_access import project_iterator, project_operation
 
 from services.silhouette import _BORDER_CHECK_PX, _MAX_ASPECT_RATIO
 
@@ -265,61 +214,16 @@ def sort_labels(labels: "list[str]") -> "list[str]":
 # ---------------------------------------------------------------------------
 
 def _safe_label(label: str) -> str:
-    """Return a filesystem-safe label string (lowercase, spaces → underscores)."""
-    from data.resource_locations_legacy import catalog_label
-    return catalog_label(label)
+    return re.sub(r"[^a-z0-9_]", "_", label.lower().strip())
 
 
 def catalog_base_dir(project_path: str, media_type: str) -> Path:
-    """Return the catalog root directory for *media_type*."""
-    from data.resource_locations_legacy import silhouette_catalog_root
-    return silhouette_catalog_root(project_path, media_type)
+    from data.metadata import normalize_media_type
+    return Path(project_path) / "data/silhouettes" / normalize_media_type(media_type)
 
 
-def catalog_item_dir(
-    project_path: str,
-    media_type: str,
-    filename_stem: str,
-    label: str,
-) -> Path:
-    """Return the directory where objects for (media_item, label) are stored."""
-    from data.resource_locations_legacy import silhouette_catalog_item
-    return silhouette_catalog_item(project_path, media_type, filename_stem, label)
 
 
-def _next_object_index(label_dir: Path, *, count: int = 1) -> int:
-    """Return the next available 1-based object index for *label_dir*.
-
-    Scans for existing ``object_NNNN.png`` files and returns max_index + 1,
-    or 1 if the directory is empty.
-    """
-    from services.silhouette_legacy_allocation import MARKER, require_reservations_after_archive, reserve_legacy_ordinals, reserve_from_registry
-
-    reserved = reserve_from_registry(label_dir, count=count)
-    if reserved is not None:
-        return reserved
-
-    if (label_dir / MARKER).exists() or (label_dir / MARKER).is_symlink():
-        return reserve_legacy_ordinals(label_dir, count=count)
-    require_reservations_after_archive(label_dir)
-    if not label_dir.exists():
-        return 1
-    existing = sorted(label_dir.glob("object_????.png"))
-    if not existing:
-        return 1
-    last = existing[-1]
-    try:
-        return int(last.stem.split("_")[1]) + 1
-    except (IndexError, ValueError):
-        return len(existing) + 1
-
-
-def _object_png_name(index: int) -> str:
-    return f"object_{index:04d}.png"
-
-
-def _object_json_name(index: int) -> str:
-    return f"object_{index:04d}.json"
 
 
 # ---------------------------------------------------------------------------
@@ -460,29 +364,8 @@ def _deduplicate_masks(
 # Per-shot object extraction
 # ---------------------------------------------------------------------------
 
-def extract_objects_for_shot(
-    project_path: str,
-    label: str,
-    field: str,
-    shot_id: str,
-    filename: str,
-    media_id: str,
-    media_type: str,
-    sam_model_name: str,
-    frame_model_name: str,
-    *,
-    clip_model=None,
-    clip_processor=None,
-    clip_device=None,
-    mask_generator=None,
-    force: bool = False,
-    verbose: bool = False,
-    recheck_source_json_path: str | Path | None = None,
-    registry=None,
-    approved: bool = False,
-    instance_ids=None,
-    registration_keys=None,
-) -> dict:
+@project_operation
+def extract_objects_for_shot(project_path: str, label: str, field: str, shot_id: str, filename: str, media_id: str, media_type: str, sam_model_name: str, frame_model_name: str, *, clip_model=None, clip_processor=None, clip_device=None, mask_generator=None, force: bool=False, verbose: bool=False, recheck_source_json_path: str | Path | None=None, registry=None, approved: bool=False, instance_ids=None, registration_keys=None) -> dict:
     """Extract all valid objects for *label* from one shot.
 
     Runs CLIP best-frame selection then SAM segmentation, filters all masks
@@ -510,153 +393,75 @@ def extract_objects_for_shot(
       ``skipped``    — number of masks skipped (quality / confidence / dedup)
       ``reason``     — short description of outcome
     """
+    if not registry:
+        raise ValueError('Canonical resource operation requires a registry')
     import numpy as np
-
     from services.resource_validation import validate_source_classification
-    source_metadata = {"media_type": media_type, "media_id": media_id, "filename": filename,
-                       "shot_id": shot_id, "field": field, "label": label}
-    annotation_layout = "legacy-v1"
+    source_metadata = {'media_type': media_type, 'media_id': media_id, 'filename': filename, 'shot_id': shot_id, 'field': field, 'label': label}
+    annotation_layout = 'media-first-v1'
     loaded_locations = {}
-    if registry is not None:
-        from data.resource_storage import ResourceStore
-        from data import resource_locations
-        ResourceStore(project_path, registry, approved=approved)
-        commitment = resource_locations.annotation_commitment(project_path, filename, media_type, registry)
-        resource_locations.resolve_annotation(project_path, filename, media_type, registry=registry)
-        if commitment is None or bool(instance_ids) == bool(registration_keys):
-            raise ValueError("Registered extraction requires an existing annotation commitment and explicit reserved instance IDs")
-        annotation_layout = commitment["layout"]
-        for instance_id in instance_ids or []:
-            binding = resource_locations.registered_instance(project_path, registry, instance_id)
-            if any(binding[key] != source_metadata[key] for key in ("media_type", "media_id", "shot_id")):
-                raise ValueError("Extraction instance differs from exact registered source")
-            loaded_locations[instance_id] = resource_locations.current_location(project_path, binding, "silhouettes", "")
-        if (instance_ids and len(set(instance_ids)) != len(instance_ids)) or recheck_source_json_path is not None:
-            raise ValueError("Registered extraction requires distinct instance IDs; legacy recheck paths are unsupported")
-    if not isinstance(field, str) or not field.strip() or not isinstance(label, str) or not label.strip():
+    from data.resource_storage import ResourceStore
+    from data import resource_locations
+    ResourceStore(project_path, registry, approved=approved)
+    commitment = resource_locations.annotation_commitment(project_path, filename, media_type, registry)
+    resource_locations.resolve_annotation(project_path, filename, media_type, registry=registry)
+    if commitment is None or bool(instance_ids) == bool(registration_keys):
+        raise ValueError('Registered extraction requires an existing annotation commitment and explicit reserved instance IDs')
+    annotation_layout = commitment['layout']
+    for instance_id in instance_ids or []:
+        binding = resource_locations.registered_instance(project_path, registry, instance_id)
+        if any((binding[key] != source_metadata[key] for key in ('media_type', 'media_id', 'shot_id'))):
+            raise ValueError('Extraction instance differs from exact registered source')
+        loaded_locations[instance_id] = resource_locations.current_location(project_path, binding, 'silhouettes', '')
+    if instance_ids and len(set(instance_ids)) != len(instance_ids) or recheck_source_json_path is not None:
+        raise ValueError('Registered extraction requires distinct instance IDs; legacy recheck paths are unsupported')
+    if not isinstance(field, str) or not field.strip() or (not isinstance(label, str)) or (not label.strip()):
         findings = validate_source_classification(project_path, source_metadata)
-        return {"saved": [], "skipped": 0, "reason": "classification validation failed", "validation": findings}
-
+        return {'saved': [], 'skipped': 0, 'reason': 'classification validation failed', 'validation': findings}
     from data.media_id import parse_shot_id
-    from services.silhouette import (
-        extract_frame_as_pil,
-        rank_masks_by_clip,
-        rerank_by_tight_crop,
-        _RERANK_TOP_N,
-    )
-    from services.frame_match import (
-        _get_video_fps,
-        _load_clip_model,
-        find_query_best_frame_for_shot,
-        best_frame_path,
-    )
-
+    from services.silhouette import extract_frame_as_pil, rank_masks_by_clip, rerank_by_tight_crop, _RERANK_TOP_N
+    from services.frame_match import _get_video_fps, _load_clip_model, find_query_best_frame_for_shot
     filename_stem = Path(filename).stem
-    label_dir = catalog_item_dir(project_path, media_type, filename_stem, label)
-
-    # A recheck runner must prove that its selected historical object carries a
-    # pending request for this exact source and current atomic annotation value
-    # before it can bypass the ordinary per-shot cache. This intentionally does
-    # not consult or mutate the corpus-wide (field, label) ``.scanned`` state.
     recheck_cache_bypass = False
     if recheck_source_json_path is not None:
-        from services.silhouette_curation import (
-            pending_recheck_allows_annotation_value,
-            pending_recheck_matches,
-        )
-
+        from services.silhouette_curation import pending_recheck_allows_annotation_value, pending_recheck_matches
         try:
             source_path = Path(recheck_source_json_path)
-            source_record = json.loads(source_path.read_text(encoding="utf-8"))
+            source_record = json.loads(source_path.read_text(encoding='utf-8'))
         except (OSError, json.JSONDecodeError):
-            return {"saved": [], "skipped": 0, "reason": "recheck source JSON is unreadable"}
-        recheck_cache_bypass = isinstance(source_record, dict) and (
-            pending_recheck_matches(
-                source_record,
-                media_type=media_type,
-                media_id=media_id,
-                shot_id=shot_id,
-                field=field,
-                search_label=label,
-            ) or pending_recheck_allows_annotation_value(
-                source_record,
-                media_type=media_type,
-                media_id=media_id,
-                shot_id=shot_id,
-                field=field,
-                annotation_value=label,
-            )
-        )
+            return {'saved': [], 'skipped': 0, 'reason': 'recheck source JSON is unreadable'}
+        recheck_cache_bypass = isinstance(source_record, dict) and (pending_recheck_matches(source_record, media_type=media_type, media_id=media_id, shot_id=shot_id, field=field, search_label=label) or pending_recheck_allows_annotation_value(source_record, media_type=media_type, media_id=media_id, shot_id=shot_id, field=field, annotation_value=label))
         if not recheck_cache_bypass:
-            return {"saved": [], "skipped": 0, "reason": "recheck request is not pending for this extraction identity"}
-
-    # --- check if already done for this shot (unless --force or recheck) ---
-    if registry is None and not force and not recheck_cache_bypass and label_dir.exists():
-        existing = list(label_dir.glob("object_????.json"))
-        for jf in existing:
-            try:
-                meta = json.loads(jf.read_text(encoding="utf-8"))
-                if meta.get("shot_id") == shot_id:
-                    if verbose:
-                        print(f"    (cached) {jf.name} already exists for {shot_id}")
-                    return {"saved": [], "skipped": 0, "reason": "cached"}
-            except Exception:
-                pass
-
+            return {'saved': [], 'skipped': 0, 'reason': 'recheck request is not pending for this extraction identity'}
     findings = validate_source_classification(project_path, source_metadata, annotation_layout=annotation_layout)
-    if findings["state"] != "valid":
-        return {"saved": [], "skipped": 0, "reason": "classification validation failed", "validation": findings}
-
-    # --- resolve video path ---
-    video_path = Path(project_path) / "media" / "videos" / media_type / filename
+    if findings['state'] != 'valid':
+        return {'saved': [], 'skipped': 0, 'reason': 'classification validation failed', 'validation': findings}
+    video_path = Path(project_path) / 'media' / 'videos' / media_type / filename
     if not video_path.exists():
-        return {"saved": [], "skipped": 0, "reason": f"video not found: {video_path}"}
-
-    # --- parse shot boundaries ---
+        return {'saved': [], 'skipped': 0, 'reason': f'video not found: {video_path}'}
     try:
         _, start_frame, end_frame = parse_shot_id(shot_id)
     except ValueError as exc:
-        return {"saved": [], "skipped": 0, "reason": f"invalid shot_id: {exc}"}
-
+        return {'saved': [], 'skipped': 0, 'reason': f'invalid shot_id: {exc}'}
     fps = _get_video_fps(str(video_path))
-
-    # --- load CLIP model if not pre-loaded ---
     if clip_model is None:
         if verbose:
             print(f"    Loading CLIP '{frame_model_name}'…")
         try:
-            clip_model, clip_processor, clip_device = _load_clip_model(
-                project_path, frame_model_name
-            )
+            clip_model, clip_processor, clip_device = _load_clip_model(project_path, frame_model_name)
         except (ImportError, RuntimeError) as exc:
-            return {"saved": [], "skipped": 0, "reason": f"CLIP load failed: {exc}"}
-
-    # --- find best frame for label in this shot ---
+            return {'saved': [], 'skipped': 0, 'reason': f'CLIP load failed: {exc}'}
     if verbose:
         print(f"    Selecting best frame for '{label}' in {shot_id}…")
     try:
-        frame_index, _frame_score = find_query_best_frame_for_shot(
-            project_path=project_path,
-            filename=filename,
-            shot_id=shot_id,
-            query=label,
-            media_type=media_type,
-            model=clip_model,
-            processor=clip_processor,
-            device=clip_device,
-        )
+        frame_index, _frame_score = find_query_best_frame_for_shot(project_path=project_path, filename=filename, shot_id=shot_id, query=label, media_type=media_type, model=clip_model, processor=clip_processor, device=clip_device)
     except Exception as exc:
-        return {"saved": [], "skipped": 0, "reason": f"frame selection failed: {exc}"}
-
-    # --- extract frame image ---
+        return {'saved': [], 'skipped': 0, 'reason': f'frame selection failed: {exc}'}
     image_pil = extract_frame_as_pil(str(video_path), frame_index, fps)
     if image_pil is None:
-        return {"saved": [], "skipped": 0, "reason": f"frame extraction failed at {frame_index}"}
-
+        return {'saved': [], 'skipped': 0, 'reason': f'frame extraction failed at {frame_index}'}
     frame_w, frame_h = image_pil.size
     frame_area = frame_w * frame_h
-
-    # --- load SAM3 model if not pre-loaded ---
     if mask_generator is None:
         from services.silhouette import load_sam_model
         if verbose:
@@ -664,229 +469,96 @@ def extract_objects_for_shot(
         try:
             mask_generator, sam_model_name, _ = load_sam_model(project_path, sam_model_name)
         except (ImportError, FileNotFoundError, RuntimeError) as exc:
-            return {"saved": [], "skipped": 0, "reason": f"SAM3 load failed: {exc}"}
-
-    # --- run SAM3 concept segmentation ---
+            return {'saved': [], 'skipped': 0, 'reason': f'SAM3 load failed: {exc}'}
     if verbose:
         print(f"    Running SAM3 concept segmentation for '{label}' (frame {frame_index})…")
     try:
         masks = mask_generator.segment_concept(image_pil, label)
     except Exception as exc:
-        return {"saved": [], "skipped": 0, "reason": f"SAM3 segmentation failed: {exc}"}
-
+        return {'saved': [], 'skipped': 0, 'reason': f'SAM3 segmentation failed: {exc}'}
     if not masks:
-        return {"saved": [], "skipped": 0, "reason": "SAM3 produced no masks"}
-
-    # --- quality pre-filter ---
+        return {'saved': [], 'skipped': 0, 'reason': 'SAM3 produced no masks'}
     quality_passed: list[dict] = []
     skipped_quality = 0
     for m in masks:
         ok, _why = _passes_quality_filters(m, frame_area)
-        if ok and not _touches_border(m, frame_h, frame_w):
+        if ok and (not _touches_border(m, frame_h, frame_w)):
             quality_passed.append(m)
         else:
             skipped_quality += 1
-
     if not quality_passed:
-        return {
-            "saved": [],
-            "skipped": skipped_quality,
-            "reason": f"all {len(masks)} masks failed quality filters",
-        }
-
-    # --- broad CLIP ranking ---
+        return {'saved': [], 'skipped': skipped_quality, 'reason': f'all {len(masks)} masks failed quality filters'}
     from services.silhouette import rank_masks_by_clip, _CLIP_SCORE_FLOOR
-
-    ranked_broad = rank_masks_by_clip(
-        quality_passed,
-        image_pil,
-        label,
-        clip_model,
-        clip_processor,
-        clip_device,
-    )
-
+    ranked_broad = rank_masks_by_clip(quality_passed, image_pil, label, clip_model, clip_processor, clip_device)
     if not ranked_broad:
-        return {"saved": [], "skipped": skipped_quality, "reason": "no masks after CLIP ranking"}
-
-    # --- tight-crop re-scoring (take top-N broad candidates) ---
+        return {'saved': [], 'skipped': skipped_quality, 'reason': 'no masks after CLIP ranking'}
     top_n = ranked_broad[:_RERANK_TOP_N]
     reranked = rerank_by_tight_crop(top_n, image_pil, label, clip_model, clip_processor, clip_device)
-
-    # Filter by confidence floor
     confident = [(m, broad, tight) for m, broad, tight in reranked if tight >= _CLIP_SCORE_FLOOR]
     skipped_confidence = len(reranked) - len(confident)
-
     if not confident:
-        return {
-            "saved": [],
-            "skipped": skipped_quality + skipped_confidence,
-            "reason": (
-                f"no masks above confidence floor {_CLIP_SCORE_FLOOR} "
-                f"(best tight score: {reranked[0][2]:.3f} for {len(reranked)} candidates)"
-                if reranked else "no candidates after re-ranking"
-            ),
-        }
-
-    # Convert to (mask_dict, tight_score) for deduplication
+        return {'saved': [], 'skipped': skipped_quality + skipped_confidence, 'reason': f'no masks above confidence floor {_CLIP_SCORE_FLOOR} (best tight score: {reranked[0][2]:.3f} for {len(reranked)} candidates)' if reranked else 'no candidates after re-ranking'}
     confident_pairs = [(m, tight) for m, _broad, tight in confident]
-
-    # --- IoU deduplication ---
     deduped = _deduplicate_masks(confident_pairs, _IOU_DEDUP_THRESHOLD)
-
-    # Cap at max objects per shot
     deduped = deduped[:_MAX_OBJECTS_PER_SHOT]
-
-    # --- build source frame reference ---
-    bf_path = best_frame_path(project_path, media_type, filename, shot_id)
-    source_frame = str(bf_path) if registry is None and bf_path.exists() else f"frame:{frame_index}"
-
-    # --- save accepted objects ---
-    if registry is None:
-        label_dir.mkdir(parents=True, exist_ok=True)
+    source_frame = f'frame:{frame_index}'
     saved_paths: list[str] = []
-    if registry is not None and registration_keys is not None:
+    if registration_keys is not None:
         if len(registration_keys) != len(deduped):
-            raise ValueError("Explicit registration keys must match prepared extraction candidates")
-        registrations = ResourceStore(project_path, registry, approved=approved).register_extractions([
-            {**source_metadata, "frame": frame_index, "registration_key": key} for key in registration_keys])
+            raise ValueError('Explicit registration keys must match prepared extraction candidates')
+        registrations = ResourceStore(project_path, registry, approved=approved).register_extractions([{**source_metadata, 'frame': frame_index, 'registration_key': key} for key in registration_keys])
         by_key = {key: instance_id for key, instance_id, created in registrations}
         instance_ids = [by_key[key] for key in registration_keys]
         for instance_id in instance_ids:
             binding = resource_locations.registered_instance(project_path, registry, instance_id)
-            loaded_locations[instance_id] = resource_locations.current_location(project_path, binding, "silhouettes", "")
-    if registry is not None and len(deduped) != len(instance_ids):
-        raise ValueError("Replacement candidate count must match explicitly reserved identities; reassignment is not inferred")
-    next_idx = _next_object_index(label_dir, count=len(deduped)) if registry is None else 0
+            loaded_locations[instance_id] = resource_locations.current_location(project_path, binding, 'silhouettes', '')
+    if len(deduped) != len(instance_ids):
+        raise ValueError('Replacement candidate count must match explicitly reserved identities; reassignment is not inferred')
     publications = []
     timestamp = datetime.now(timezone.utc).isoformat()
-
-    # Load semantic analysis prompts once for this shot (best-effort).
-    # A missing or malformed prompt file must never block extraction.
-    _sem_prompts = None
-    try:
-        from services.silhouette_prompt import load_silhouette_prompts
-        _, _sem_prompts = load_silhouette_prompts(project_path)
-    except Exception:
-        pass
-
     for candidate_index, (mask_dict, tight_score) in enumerate(deduped):
-        # Find broad score for this mask
-        broad_score = next(
-            (bs for m, bs, ts in reranked if m is mask_dict),
-            0.0,
-        )
-
+        broad_score = next((bs for m, bs, ts in reranked if m is mask_dict), 0.0)
         png_img = extract_object_png(image_pil, mask_dict)
         if png_img is None:
             continue
-
-        idx = next_idx
-        next_idx += 1
-
-        png_name  = _object_png_name(idx)
-        json_name = _object_json_name(idx)
-
-        png_path  = label_dir / png_name
-        json_path = label_dir / json_name
-
-        # Build metadata
-        bbox = [int(v) for v in mask_dict.get("bbox", [])]
-        meta: dict[str, Any] = {
-            "schema_version":     CATALOG_VERSION,
-            "media_type":         media_type,
-            "filename":           filename,
-            "filename_stem":      filename_stem,
-            "media_id":           media_id,
-            "shot_id":            shot_id,
-            "frame":              frame_index,
-            "label":              label,
-            "field":              field,
-            "confidence":         round(float(tight_score), 6),
-            "confidence_broad":   round(float(broad_score), 6),
-            "bbox":               bbox,
-            "mask_area":          int(mask_dict.get("area", 0)),
-            "frame_size":         [frame_w, frame_h],
-            "sam_model":          sam_model_name,
-            "frame_match_model":  frame_model_name,
-            "source_frame":       source_frame,
-            "png":                png_name,
-            "timestamp":          timestamp,
-            "assignment":         active_assignment(),
-        }
+        png_name = 'silhouette.png'
+        bbox = [int(v) for v in mask_dict.get('bbox', [])]
+        meta: dict[str, Any] = {'schema_version': CATALOG_VERSION, 'media_type': media_type, 'filename': filename, 'filename_stem': filename_stem, 'media_id': media_id, 'shot_id': shot_id, 'frame': frame_index, 'label': label, 'field': field, 'confidence': round(float(tight_score), 6), 'confidence_broad': round(float(broad_score), 6), 'bbox': bbox, 'mask_area': int(mask_dict.get('area', 0)), 'frame_size': [frame_w, frame_h], 'sam_model': sam_model_name, 'frame_match_model': frame_model_name, 'source_frame': source_frame, 'png': png_name, 'timestamp': timestamp, 'assignment': active_assignment()}
         if recheck_source_json_path is not None:
             from services.silhouette_curation import SOURCE_RECHECK_STAGED, SOURCE_RECHECK_JOB_FIELD
-            meta["assignment"] = {"state": ASSIGNMENT_INACTIVE, "reason": SOURCE_RECHECK_STAGED,
-                                  SOURCE_RECHECK_JOB_FIELD: {key: str(meta[key]) for key in ("media_type", "media_id", "shot_id", "field")}}
+            meta['assignment'] = {'state': ASSIGNMENT_INACTIVE, 'reason': SOURCE_RECHECK_STAGED, SOURCE_RECHECK_JOB_FIELD: {key: str(meta[key]) for key in ('media_type', 'media_id', 'shot_id', 'field')}}
         expected_revision = 0
-        if registry is not None:
-            instance_id = instance_ids[candidate_index]
-            binding = resource_locations.registered_instance(project_path, registry, instance_id)
-            previous = loaded_locations[instance_id]
-            if previous is not None:
-                if not force:
-                    raise ValueError("Existing silhouette replacement requires explicit force and identity")
-                if any(previous["record"].get(key) != meta[key] for key in ("field", "label")):
-                    raise ValueError("Coordinated reclassification relocation remains unsupported")
-                expected_revision = previous["revision"]
-                meta = {**previous["record"], **meta, "assignment": previous["record"].get("assignment", active_assignment())}
-            meta.update(publication_contract="media-first-v1", resource_kind="silhouettes", instance_id=instance_id, png="silhouette.png")
-            if resource_locations.annotation_commitment(project_path, filename, media_type, registry) != commitment:
-                raise ValueError("Extraction annotation revision/hash conflict")
-            paths = resource_locations.silhouette_destination(project_path, resource_locations.find_media(project_path, media_type, media_id=media_id), media_type, instance_id, field, label)
-            png_path, json_path = paths["image"], paths["metadata"]
-
+        instance_id = instance_ids[candidate_index]
+        binding = resource_locations.registered_instance(project_path, registry, instance_id)
+        previous = loaded_locations[instance_id]
+        if previous is not None:
+            if not force:
+                raise ValueError('Existing silhouette replacement requires explicit force and identity')
+            if any((previous['record'].get(key) != meta[key] for key in ('field', 'label'))):
+                raise ValueError('Coordinated reclassification relocation remains unsupported')
+            expected_revision = previous['revision']
+            meta = {**previous['record'], **meta, 'assignment': previous['record'].get('assignment', active_assignment())}
+        meta.update(publication_contract='media-first-v1', resource_kind='silhouettes', instance_id=instance_id, png='silhouette.png')
+        if resource_locations.annotation_commitment(project_path, filename, media_type, registry) != commitment:
+            raise ValueError('Extraction annotation revision/hash conflict')
+        paths = resource_locations.silhouette_destination(project_path, resource_locations.find_media(project_path, media_type, media_id=media_id), media_type, instance_id, field, label)
+        png_path, json_path = (paths['image'], paths['metadata'])
         findings = validate_source_classification(project_path, meta, annotation_layout=annotation_layout, segmentation=True)
-        if findings["state"] != "valid":
-            return {"saved": saved_paths, "skipped": skipped_quality + skipped_confidence,
-                "reason": "publication validation failed", "validation": findings}
+        if findings['state'] != 'valid':
+            return {'saved': saved_paths, 'skipped': skipped_quality + skipped_confidence, 'reason': 'publication validation failed', 'validation': findings}
         from services.resource_publication import publish_silhouette
-        publication = publish_silhouette(project_path, meta, png_img, source_path=json_path, registry=registry,
-                                         approved=approved, expected_revision=expected_revision)
-        if registry is not None:
-            publications.append(publication)
-            saved_paths.append(str(png_path))
-            continue
-
-        # Inline semantic enrichment — uses the already-loaded CLIP model so
-        # there is no extra model load.  Best-effort: any failure is logged
-        # (when --verbose) but never prevents the PNG from being saved.
-        try:
-            from services.silhouette_semantics import analyze_silhouette_semantics
-            sem = analyze_silhouette_semantics(
-                png_path,
-                meta,
-                clip_model=clip_model,
-                clip_processor=clip_processor,
-                clip_device=clip_device,
-                prompts=_sem_prompts,
-                project_path=project_path,
-            )
-            meta.update(sem)
-            publish_silhouette(project_path, meta, png_path, source_path=json_path)
-        except Exception as _sem_exc:
-            if verbose:
-                print(f"    (semantic enrichment skipped: {_sem_exc})")
-
+        publication = publish_silhouette(project_path, meta, png_img, registry=registry, approved=approved, expected_revision=expected_revision)
+        publications.append(publication)
         saved_paths.append(str(png_path))
-        if verbose:
-            print(f"    ✓ {png_name}  confidence={tight_score:.3f}  bbox={bbox}")
-
+        continue
     if not saved_paths:
-        return {"saved": [], "skipped": skipped_quality + skipped_confidence, "reason": "PNG extraction failed for all masks"}
-
+        return {'saved': [], 'skipped': skipped_quality + skipped_confidence, 'reason': 'PNG extraction failed for all masks'}
     try:
         from services.illustration_index import invalidate_index
-        invalidate_index(project_path, "silhouettes", media_type)
+        invalidate_index(project_path, 'silhouettes', media_type)
     except Exception:
         pass
-
-    return {
-        "saved": saved_paths,
-        "skipped": skipped_quality + skipped_confidence + (len(deduped) - len(saved_paths)),
-        "reason": "ok",
-        **({"publications": publications, "instance_ids": list(instance_ids[:len(saved_paths)])} if registry is not None else {}),
-    }
+    return {'saved': saved_paths, 'skipped': skipped_quality + skipped_confidence + (len(deduped) - len(saved_paths)), 'reason': 'ok', **{'publications': publications, 'instance_ids': list(instance_ids[:len(saved_paths)])}}
 
 
 # ---------------------------------------------------------------------------
@@ -911,6 +583,7 @@ def _find_shot_candidates(
 
     result = search_shots(
         query=label,
+        exact_concept=True,
         scopes=scopes,
         field=field,
         limit=limit,
@@ -1246,147 +919,38 @@ def extract_catalog_for_all(
 # Catalog scanning
 # ---------------------------------------------------------------------------
 
-def iter_catalog(
-    project_path: str,
-    media_type: str = "movie",
-    label: str | None = None,
-    filename_stem: str | None = None,
-    *,
-    include_history: bool = False,
-) -> "Iterator[dict]":
-    """Yield catalog entries, one dict per object JSON.
-
-    Each dict contains the full metadata from the JSON file plus a ``path``
-    key (Path to the JSON file).
-
-    Pass *label* to restrict to one label.
-    Pass *filename_stem* to restrict to one media item.
-    Retired records and unreadable sidecars require explicit *include_history*.
-    """
-    base = catalog_base_dir(project_path, media_type)
-
-    if not base.exists():
-        return
-
-    if label is not None:
-        label_dirs = (
-            [catalog_item_dir(project_path, media_type, filename_stem, label)]
-            if filename_stem is not None
-            else sorted(path for path in base.glob(f"*/{_safe_label(label)}") if path.is_dir())
-        )
-        for label_dir in label_dirs:
-            for json_file in sorted(label_dir.glob("object_????.json")):
-                try:
-                    meta = json.loads(json_file.read_text(encoding="utf-8"))
-                    if not isinstance(meta, dict) or (not include_history and not assignment_is_active(meta)):
-                        continue
-                    meta["path"] = json_file
-                    yield meta
-                except Exception:
-                    if include_history:
-                        yield {"path": json_file, "error": "unreadable"}
-        return
-
-    item_dirs = sorted(base.iterdir()) if base.exists() else []
-    for item_dir in item_dirs:
-        if not item_dir.is_dir():
+@project_iterator
+def iter_catalog(project_path: str, media_type: str = "movie", label: str | None = None,
+                 filename_stem: str | None = None, *, include_history: bool = False, registry=None):
+    """Yield registered publications; historical assignment access is explicit."""
+    from services.resource_resolution import indexed_publications
+    if not registry:
+        raise ValueError("Silhouette discovery requires a canonical registry")
+    for record in indexed_publications(project_path, "silhouettes", media_type, registry=registry):
+        if not include_history and assignment_state_for_record(record) != ASSIGNMENT_ACTIVE:
             continue
-        if filename_stem is not None and item_dir.name != filename_stem:
-            continue
-
-        for label_dir in sorted(item_dir.iterdir()):
-            if not label_dir.is_dir():
-                continue
-            for json_file in sorted(label_dir.glob("object_????.json")):
-                try:
-                    meta = json.loads(json_file.read_text(encoding="utf-8"))
-                    if not isinstance(meta, dict) or (not include_history and not assignment_is_active(meta)):
-                        continue
-                    meta["path"] = json_file
-                    yield meta
-                except Exception:
-                    if include_history:
-                        yield {"path": json_file, "error": "unreadable"}
+        if (label is None or record["label"] == label) and (filename_stem is None or record["filename_stem"] == filename_stem):
+            yield record
 
 
-def scan_catalog(
-    project_path: str,
-    media_type: str = "movie",
-    label: str | None = None,
-    filename_stem: str | None = None,
-    *,
-    include_history: bool = False,
-) -> list[dict]:
-    """Return active entries, or all working-tree states on explicit request.
-
-    Use ``iter_catalog`` when processing a large archive sequentially without
-    retaining every decoded historical record in memory.
-    """
-    return list(
-        iter_catalog(
-            project_path,
-            media_type=media_type,
-            label=label,
-            filename_stem=filename_stem,
-            include_history=include_history,
-        )
-    )
-
-    return records
+@project_operation
+def scan_catalog(project_path: str, media_type: str = "movie", label: str | None = None,
+                 filename_stem: str | None = None, *, include_history: bool = False, registry=None) -> list[dict]:
+    return list(iter_catalog(project_path, media_type, label, filename_stem,
+                             include_history=include_history, registry=registry))
 
 
-def backfill_scanned_from_catalog(
-    project_path: str,
-    media_type: str = "movie",
-) -> dict:
-    """Write scanned sentinels for every (field, label) pair that has existing
-    catalog entries on disk.
-
-    This is a one-time recovery tool for runs started before sentinel tracking
-    was introduced.  It cannot mark labels that were scanned but found no
-    results — those will be re-run on the next ``--fields`` pass (fast: text
-    search only, no GPU).
-
-    Returns a dict:
-      ``written``  — sentinels newly written
-      ``already``  — sentinels that already existed
-      ``pairs``    — list of (field, label) pairs found
-    """
-    base = catalog_base_dir(project_path, media_type)
-    if not base.exists():
-        return {"written": 0, "already": 0, "pairs": []}
-
-    # Collect unique (field, label) pairs from all object JSON files.
-    # Read only the first JSON per label-dir to get field+label cheaply.
-    pairs: set[tuple[str, str]] = set()
-
-    for item_dir in base.iterdir():
-        if not item_dir.is_dir() or item_dir.name.startswith("."):
-            continue
-        for label_dir in item_dir.iterdir():
-            if not label_dir.is_dir():
-                continue
-            # Read first available JSON to get field + label
-            for json_file in sorted(label_dir.glob("object_????.json")):
-                try:
-                    meta = json.loads(json_file.read_text(encoding="utf-8"))
-                    fld = meta.get("field")
-                    lbl = meta.get("label")
-                    if fld and lbl:
-                        pairs.add((fld, lbl))
-                except Exception:
-                    pass
-                break  # only need one file per label_dir
-
-    written = 0
-    already = 0
-    for fld, lbl in sorted(pairs):
-        if is_label_scanned(project_path, media_type, fld, lbl):
+@project_operation
+def backfill_scanned_from_catalog(project_path: str, media_type: str = "movie", *, registry=None) -> dict:
+    """Recover disposable processing markers from current registered publications."""
+    pairs = {(record["field"], record["label"]) for record in iter_catalog(project_path, media_type, registry=registry)}
+    written = already = 0
+    for field, label in sorted(pairs):
+        if is_label_scanned(project_path, media_type, field, label):
             already += 1
         else:
-            mark_label_scanned(project_path, media_type, fld, lbl)
+            mark_label_scanned(project_path, media_type, field, label)
             written += 1
-
     return {"written": written, "already": already, "pairs": sorted(pairs)}
 
 
@@ -1439,86 +1003,14 @@ def audit_catalog(
 # Clear / delete
 # ---------------------------------------------------------------------------
 
-def clear_catalog(
-    project_path: str,
-    media_type: str = "movie",
-    label: str | None = None,
-    filename_stem: str | None = None,
-    dry_run: bool = False,
-    *, registry=None,
-) -> dict:
-    """Delete catalog entries matching the given filters.
-
-    If both *label* and *filename_stem* are None, the entire catalog for
-    *media_type* is cleared (requires confirmation from the caller; this
-    function does not prompt).
-
-    Returns:
-      ``deleted_files``  — number of files (PNG + JSON) removed
-      ``deleted_dirs``   — number of now-empty directories removed
-      ``dry_run``        — True when no files were actually deleted
-    """
-    if registry is not None:
-        from services.resource_resolution import indexed_publications
-        records = indexed_publications(project_path, "silhouettes", media_type, registry=registry)
-        selected = [record for record in records if (label is None or record["label"] == label) and (filename_stem is None or record["filename_stem"] == filename_stem)]
-        if not dry_run:
-            raise ValueError("Registered silhouette retirement requires controlled lifecycle commits; physical deletion is deferred")
-        return {"deleted_files": len(selected) * 2, "deleted_dirs": 0, "dry_run": True,
-                "resources": [{"instance_id": record["instance_id"], "metadata": record["path"], "image": record["output_png"]} for record in selected]}
-    base = catalog_base_dir(project_path, media_type)
-    if not base.exists():
-        return {"deleted_files": 0, "deleted_dirs": 0, "dry_run": dry_run}
-
-    deleted_files = 0
-    deleted_dirs  = 0
-
-    if label is None and filename_stem is None:
-        # Clear entire media_type catalog
-        all_files = list(base.rglob("object_????.*"))
-        deleted_files = len(all_files)
-        if not dry_run:
-            shutil.rmtree(str(base), ignore_errors=True)
-    else:
-        # Targeted deletion
-        for item_dir in sorted(base.iterdir()):
-            if not item_dir.is_dir():
-                continue
-            if filename_stem is not None and item_dir.name != filename_stem:
-                continue
-
-            for label_dir in sorted(item_dir.iterdir()):
-                if not label_dir.is_dir():
-                    continue
-                if label is not None and label_dir.name != _safe_label(label):
-                    continue
-
-                targets = list(label_dir.glob("object_????.*"))
-                deleted_files += len(targets)
-                if not dry_run:
-                    for t in targets:
-                        t.unlink(missing_ok=True)
-                    # Remove empty label dir
-                    remaining = list(label_dir.iterdir())
-                    if not remaining:
-                        label_dir.rmdir()
-                        deleted_dirs += 1
-
-            # Remove empty item dir
-            if not dry_run and item_dir.exists():
-                if not any(item_dir.iterdir()):
-                    item_dir.rmdir()
-                    deleted_dirs += 1
-
-    if deleted_files and not dry_run:
-        try:
-            from services.illustration_index import invalidate_index
-            invalidate_index(project_path, "silhouettes", media_type)
-        except Exception:
-            pass
-
-    return {
-        "deleted_files": deleted_files,
-        "deleted_dirs":  deleted_dirs,
-        "dry_run":       dry_run,
-    }
+@project_operation
+def clear_catalog(project_path: str, media_type: str='movie', label: str | None=None, filename_stem: str | None=None, dry_run: bool=False, *, registry=None) -> dict:
+    """Plan registered pairs matching the filters; physical retirement is deferred."""
+    if not registry:
+        raise ValueError('Canonical resource operation requires a registry')
+    from services.resource_resolution import indexed_publications
+    records = indexed_publications(project_path, 'silhouettes', media_type, registry=registry)
+    selected = [record for record in records if (label is None or record['label'] == label) and (filename_stem is None or record['filename_stem'] == filename_stem)]
+    if not dry_run:
+        raise ValueError('Registered silhouette retirement requires controlled lifecycle commits; physical deletion is deferred')
+    return {'deleted_files': len(selected) * 2, 'deleted_dirs': 0, 'dry_run': True, 'resources': [{'instance_id': record['instance_id'], 'metadata': record['path'], 'image': record['output_png']} for record in selected]}

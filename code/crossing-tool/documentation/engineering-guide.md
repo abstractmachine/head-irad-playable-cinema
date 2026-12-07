@@ -17,6 +17,7 @@ Engraving backends (OpenAI and local Qwen) remain independent implementations sh
 - Visualizer framework, navigation and shared components: §§3–6; `inspector-grid.md`, `visualizers.md`, `shortcuts.md`.
 - Project and Mosaic performance: `visualizer-project.md`, `visualizer-mosaic.md`; Illustration reference: `visualizer-illustration.md` (indexed facets, visible pages, lazy tabs, worker cancellation). Cached statistics and vocabulary are read-only on browsing; no hidden rebuilds. Preserve canonical/derived vocabulary distinction and shot-type-conditioned Illustration facets.
 - Data and CLI/MCP: §§7–9, `commands.md`, `project.md`, `mcp.md`. These documents mix historical and current descriptions; `source.md` is known stale.
+- Architectural retirement: [retirement inventory](migration-retirement-plan.md), [completed R2a record](canonical-admission-normalization.md) and [completed R2b record](index-freshness-refresh.md). R3/R4 remain separate.
 - Tests and prior engineering decisions: §§10–15. Old mandatory full-suite rules are superseded by AGENTS.md. Historical audit and backup procedures are not ordinary development prerequisites.
 
 ---
@@ -111,11 +112,10 @@ paths. Preserve required admission, freshness, locking, publication and integrit
 checks; an independently required check is not redundant merely because it has
 a similar name. Reuse must not extend validation beyond its valid scope.
 
-Do not optimize historical migration dependencies through additional
-abstraction. The operator intends to retire obsolete migration machinery in
-the next development phase. Identify transitional dependencies separately from
-permanent resource correctness contracts so that later removal is explicit;
-do not retire them implicitly during performance work.
+The completed migration engine and conversions are retired. Do not recreate
+them through additional abstraction. Retained historical remediation dependencies
+belong to R3/R4; distinguish them from permanent resource correctness contracts
+and do not retire them implicitly during performance work.
 
 Report before/after operation counts per logical operation, mechanisms
 consolidated or removed, and implementation lines added and deleted separately
@@ -123,6 +123,192 @@ from tests and documentation. State whether counts follow directly from source
 or were measured, and distinguish cold startup from later activation where
 relevant. A successful correction should make the application more coherent
 and, wherever possible, simpler.
+
+### Index consumption and dependency-scoped invalidation
+
+Persisted indexes, revisions and dirty flags eliminate unnecessary computation.
+CLI, Visualizers and MCP consume them through shared canonical services; browsing
+must not implicitly construct indexes or authenticate unrelated resource families.
+Freshness follows actual dependencies, using existing committed revisions,
+publication evidence and dirty state rather than another invalidation system or
+cache. Expensive computation and integrity validation belong at publication,
+explicit construction, actual consumption of the particular resource, or audit.
+
+Consuming a vocabulary index is not consuming all of its source annotation JSON.
+R2b replaces ordinary corpus hashing with relevant committed source/dependency
+evidence and dirty-state checks, without annotation or embedding authentication.
+Actual annotation/embedding retrieval validates those
+resources; explicit audits may validate entire collections. The operator accepts
+that arbitrary out-of-band source corruption need not be detected by an unrelated
+index consumer. Preserve integrity of the index actually consumed.
+
+R2b's explicit freshness-metadata conversion is completed and its APIs are retired.
+Do not silently accept stale evidence or introduce permanent old-token compatibility.
+Media-first-v1 is the permanent layout for existing and new projects; no
+new legacy compatibility mechanisms. Historical migration verification is not a
+permanent ordinary browsing requirement.
+
+| Operation | Vocabulary index state |
+|---|---|
+| Open Mosaic | Unchanged |
+| Sort vocabulary alphabetically | Unchanged |
+| Filter existing vocabulary | Unchanged |
+| Regenerate CLIP embeddings | Unchanged |
+| Modify an annotation's vocabulary | Dirty |
+| Add a newly annotated film | Dirty |
+| Remove an annotated film | Dirty |
+| Change vocabulary normalization rules | Dirty |
+| Rebuild the vocabulary index | Clean, after successful publication |
+
+Reads never invalidate these indexes. Publication invalidates actual dependencies
+and successful construction publishes current freshness evidence atomically.
+Normalization changes must update the existing algorithm-version marker.
+
+### Structured concepts versus text and semantic retrieval
+
+`services.search.search_shots(exact_concept=True)` selects complete labels through
+the existing field-aware `canonicalize_vocabulary_value()`: whitespace and case
+normalize, supported single-word noun aliases apply, and compound phrases remain
+whole. `fur hat` does not match separate `fur`/`hat` entries or `large fur hat`.
+Annotation list entries are never joined to invent a concept.
+
+Silhouette candidate search, registered extraction preflight and source/publication
+classification validation use exact concepts. Engraving selects active registered
+silhouettes by complete stored label and immutable identity; its source validation
+uses the same exact classification gate.
+
+Mosaic clicks in structured fields request exact concepts. Typed queries and
+derived `description`/`text` vocabulary stay lexical. All Fields is a mixed browser:
+structured labels match exactly on a vocabulary click, while free-text fields keep
+lexical matching. Editing the query or changing its field does not carry an old
+structured selection into another query. PDF/video exports consume those selected
+results; they do not reinterpret labels.
+
+Ordinary lexical search retains case-insensitive substring/phrase scoring within
+each source expression. Derived vocabulary remains tokenized free text. Cloud
+generates word frequencies from annotation text, including structured-field words;
+it neither selects nor generates silhouette concepts. CLIP/embedding ranking and
+frame localization remain semantic operations, not exact-label predicates.
+
+Prepared lexical candidate anchors are not exact-concept evidence: exact searches
+reuse loaded sources but skip that lexical prefilter, which could exclude aliases.
+
+### V3.1/R2b vocabulary and cached-summary reads
+
+`services.search.vocabulary_from_index()` loads canonical and derived artifacts
+once per requested media scope. Existing loaders receive the same request-local
+source hash; freshness helpers reuse the parsed indexes. Pure selection helpers
+also back the existing single-field APIs. All Fields aggregates unsorted field
+entries and sorts only the final result, retaining count-sort tie ordering,
+legacy flat counts and derived provenance/source-field filtering.
+
+Registered vocabulary freshness uses active media identity/filename/layout and
+the existing per-artifact `.annotations.json` commitments. It excludes the
+collection revision used for publication CAS, embeddings and logs. Adding/removing
+annotated media changes source membership; an unrelated collection update does not.
+The existing canonical/derived normalization markers remain required. JSON
+commitment granularity is conservative: any committed annotation-JSON edit can
+stale both vocabulary families, not only the edited field.
+
+Registered corpus-statistics freshness uses committed annotation JSON and
+annotation/frame arrays, validity masks and manifests because the full statistics
+artifact contains embedding inventory. It also follows movie vocabulary,
+catalogue metadata and silhouette browse-index/dirty-revision evidence. These are
+metadata and persisted-index checks, not source-payload authentication. Embedding
+publication can therefore stale full statistics while leaving vocabulary clean.
+Asset-only counters (shotlists, subtitles, palettes and flipbooks) retain their
+existing explicit statistics-refresh contract; R2b adds no asset-directory scan
+or parallel revision system.
+
+Project's cached Shots/Vocabulary path consults statistics metadata and loads one
+canonical vocabulary index; it no longer gathers authenticated annotation paths.
+V3.1's parsed-index reuse, ordering, counts and provenance remain unchanged.
+No freshness TTL is introduced. R2c removes the unregistered filesystem-token and
+TTL branches; canonical consumers use committed dependency evidence.
+
+Annotation publication invalidates Illustration and marks media resources dirty
+only when annotation JSON changes. Full collection validation, revision CAS,
+atomic installation, ordinary journals and interrupted-publication recovery remain.
+Builders recheck dependencies before index publication. Ordinary loaders neither
+refresh freshness metadata nor rebuild contents.
+
+Old tokens are stale, not a second accepted token scheme.
+The [one-time metadata conversion](index-freshness-refresh.md) is operator-confirmed
+completed and its implementation retired. Actual dependency changes require an
+explicit existing rebuild command, not historical token reconstruction.
+
+The request entry points use `project_operation` and propagate its resolved
+registry into nested reads. No parallel admission or global context cache is
+introduced. R2a removes maintenance release receipts, journal acceptance and
+installed-index graph evidence from `tool.project_access.canonical_registry()`.
+No browsing path rebuilds missing or stale indexes.
+
+Historical V3.1 source-established counts for a ready, explicitly registered All
+Fields request, before R2b removed source authentication:
+
+| Operation | Before | After |
+|---|---:|---:|
+| Canonical loader | F + 3 | 1 |
+| Derived loader / derived JSON parses | 3 | 1 |
+| Source enumeration / scoped context-token reads | F + 8 | 1 |
+| Committed-artifact digests | (F + 8) × (A + N) | A |
+| Vocabulary sorting passes | F + 3 | 1 |
+
+F is the number of indexed canonical fields; A is the number of committed
+artifacts across the selected collections; N is the number of annotation JSON
+files previously authenticated a second time during resolution. Canonical JSON
+parsing remains one cold / zero warm via the existing parsed-index cache;
+derived JSON parsing is now one per request. Registry manifest parsing and
+admission evidence reads are not included in these vocabulary JSON counts.
+Explicit-registry requests require no implicit canonical-registry resolution;
+implicit request entry now resolves once and propagates that context. The table
+describes V3.1, not the current digest path. R2b preserves its single scoped
+dependency-token read and removes all annotation/embedding payload digests from
+ready vocabulary consumption. R2c retains zero historical release/graph checks.
+
+### Permanent canonical admission
+
+[`canonical_registry()`](../tool/project_access.py) consumes permanent
+`canonical-context.json`: version, project/device/inode, canonical registry path,
+media-first layout and registry device/inode. It uses existing project admission,
+safe paths, registry locks and schema/project metadata checks. Missing/inconsistent
+bindings are errors. It does not read release receipts, migration authorization,
+graph/rename journals, plan hashes, stage names or index-output counts; the
+migration-era registry-hash cache is removed.
+
+Project enrollment, substitution protection, shared/exclusive locking and
+execution-local lease reuse remain. The registry is mutable through ordinary
+publication: location/collection revisions, allocation and immutable identities,
+atomic writes and publication recovery are unchanged. Its installation identity
+is bound, not its migration-era contents hash.
+
+Existing enrollment initializes an empty canonical registry using the shared
+immutable allocator and resource-storage schema. Initialization owns the existing
+exclusive root lock, atomically installs the registry/context and writes open
+state last. Selecting a new project through `crossing tool path` uses this same
+enrollment path; it does not inspect corpus contents or historical migration
+artifacts. Visualizer initialization is unchanged.
+
+First annotation publication uses expected revision `0` and hashes `{}` through
+the existing collection journal. Installed bytes are validated before committing
+revision `1`; subsequent edits retain revision/hash CAS, atomic writes,
+before-images and ordinary interrupted-publication recovery. Reads require a
+committed source; an absent optional destination is not permission to consume
+uncommitted payloads.
+
+The [R2a conversion](canonical-admission-normalization.md) and
+[R2b conversion](index-freshness-refresh.md) are operator-confirmed completed.
+Their functions, reserved scope and historical freshness reconstruction are
+retired. No replacement conversion layer exists. Current registered producers
+and discovery use media-first destinations and exact current publication paths;
+old catalog/source-path and local-run layout fallback is removed.
+
+Historical assignment overlays and exclusions affect ordinary active-resource
+semantics even though their original writer was migration-specific. Preserve
+those commitments during engine deletion. Permanent compound-label correctness
+is R3; invalid-resource cleanup and historical-remediation retirement are R4.
+Neither the completed R2a conversion nor R2 engine retirement authorizes production cleanup or
+reopening the completed migration.
 
 ---
 
@@ -391,35 +577,35 @@ paint/behavior level without forcing a structurally incompatible base class.
 
 ---
 
-## 7. Data architecture — historical details and current principles
+## 7. Data architecture and retained historical semantics
 
-The detailed paths and mutation workflows below describe the pre-media-first implementation. They are retained to explain design intent, not to authorize legacy operations. For registered projects use current canonical resource resolution and publication APIs; see the post-migration notes above. In particular, old ordinal identities, direct catalog writes, index schema versions and recheck behavior must not be assumed current.
+Media-first-v1 is the permanent resource layout. Resolve registered resources
+through the shared services; do not construct old catalog paths or substitute
+filesystem discovery. Historical assignment/provenance details below remain R3/R4
+context; consult current controlled APIs before using a historical mutation example.
 
-- **Canonical data** (source of truth, written directly by CLI commands / user
-  actions, via `data/`):
-  - `data/metadata.py` → `data/metadata/{movies,gameplay}.json` (title/year/tmdb/etc.)
+- **Canonical data** (source of truth, owned by `data/` and shared workflows):
+  - `data/metadata.py` → `data/metadata/{movie,gameplay}.json` (title/year/tmdb/etc.)
   - `data/shotlist.py` → `data/shotlists/<type>/<file>.csv` (shot boundaries/timing)
-  - `data/annotate.py` → `data/annotations/shots/<type>/<file>.json` (per-shot LLM
-    annotations; also where `data/motif.py` writes each shot's `motif` field back into
-    the *same* file — annotation JSON has authoritative writers spread across at least
-    4 files: `data/annotate.py`, `services/frame_match.py`,
-    `visualizers/shot_visualizer.py`, `data/motif.py` — grep
-    `get_annotation_json_path` before assuming a migration/audit of this file is
-    complete)
+  - `data/annotate.py` → canonical
+    `data/annotations/shots/<type>/<film-stem-or-game-id>/<file-stem>.annotations.json`.
+    Annotation, BEST and grouped embedding changes use the existing collection
+    publication journal and revision/hash CAS, not direct registered payload writes.
   - `data/book.py` + `visualizers/book_visualizer.py`'s 3 sidecars → `outputs/books/<slug>/`
     (`book.json`, `layers.json`, `selections.json`, `mask.json`)
   - `data/film_motif.py` → `data/film_titles/<type>/<file>.json` (per-film semantic title)
-- **Derived/cache data** (regenerable from canonical data + a model pipeline):
+- **Derived outputs and indexes**:
   `data/palette.py` (`data/palettes/`, SAM3 via the canonical
-  `segment_palette(image_pil)` adapter), `services/silhouette*.py` (silhouette cache +
-  object catalog), `services/illustration_index.py` (browse index + indexed
+  `    `segment_palette(image_pil)` adapter), `services/silhouette*.py` (registered
+  silhouettes and processing bookkeeping), `services/illustration_index.py` (browse index + indexed
   `search_provenance` for silhouette records),
   `services/silhouette_canonical_search_provenance.py` (authoritative provenance
   migration from the completed canonical-search audit),
   `services/silhouette_provenance.py` (legacy semantic-audit migration),
   `services/vocabulary_index.py`, `services/frame_embeddings.py`
-  (`.npy` + manifest), `services/engraving_*` (PNG/JSON per generation run — cache-like,
-  each `engraving_id` unique, no cross-run collision).
+  (`.npy` + manifest), `services/engraving_*` (immutable registered runs and
+  mode-specific published pairs). Preserve curated selections, provenance and
+  recovery evidence; reconstructible indexes are rebuilt only by explicit request.
 - **Silhouette lifecycle metadata** lives additively in each canonical catalog object
   JSON, beside but independent from `search_provenance`. Authoritative canonical
   `search_provenance` records answer whether current production search returns the
@@ -765,23 +951,38 @@ Use the current AGENTS.md verification policy. The full-suite command below is a
       stripped**, so it never equals the catalog directory name. Match index rows by
       `record_path` (the project-relative `engraving.json` path) instead. A test pins
       this.
-    * `_scan_engravings` copies only **scalar** top-level keys into the index payload;
-      dicts like `generation` are dropped. That is why `generation_service` and
-      `review_state` are scalars — it makes them queryable with no schema bump.
+    * Illustration indexes consume registered publications. `generation_service`
+      and `review_state` remain scalar fields for indexed queries; no catalog
+      directory scan or legacy sidecar fallback is used.
     * Books are **self-contained**: they copy every image into
       `outputs/books/<slug>/illustrations/` and store a *relative* path in
       `layers.json["source"]`. Both real books have zero absolute references, so
-      deleting catalog engravings cannot dangle them. The Book visualizer *can* write
+      retiring source engravings cannot dangle them. The Book visualizer *can* write
       an absolute `output_png`, which `plan_removal` treats as a blocking dependency.
-    * `remove` is dry-run by default and only invalidates the index;
-      `crossing index illustration` remains the sole rebuild mechanism. Never let
-      those two operations merge.
-    * Local provenance is namespaced `local/<mode>/` to match the canonical mode
-      axis, so `isolated` and `frame` cannot overwrite each other's runs and a
-      cache hit is mode-specific. Pre-mode-aware runs (`local/run.json`) stay
-      readable — claimed only by the mode they belong to — and are converted by
-      `crossing engraving migrate-provenance --apply`, which renames so bytes,
-      timestamps and recorded `*_sha256` values survive.
+    * `engraving_lifecycle.plan_resource_removal()` plans exact identity/kind/mode
+      selections. Existing `plan_removal()` adapts engraving selections to this
+      shared path; `apply_removal()` rechecks dependencies and revisions under
+      registry ownership. Silhouette removal requires explicit inclusion of its
+      dependent engraving publications. Direct Book references block deletion;
+      only Book layer manifests are read, not unrelated images.
+    * Removal uses `publication_operations` with kind `resource-removal` and existing
+      prepared/installing/committed/finished states. At the approved write boundary,
+      the existing location-deletion trigger gains exact journal/revision/hash
+      authorization; unrelated raw deletion stays forbidden. No new table, journal
+      architecture, archive or historical classification is involved.
+    * Selected JSON/image files and current location rows are removed; identities,
+      allocation and run reservations remain. Silhouette identities retire.
+      Removal is terminal for selected publication pairs, enforced at publication
+      and next-run reservation. Existing publication recovery resumes interrupted
+      deletion forward; only a prepared removal can cancel. Readers fail closed
+      during installation and pending invalidation. Batches commit per identity.
+    * Invalidate only touched Illustration source/media scopes. Existing silhouette
+      revision evidence stales dependent corpus statistics; annotation vocabulary
+      stays unchanged. Rebuilding remains explicit through existing index commands.
+    * Provider attempts are retained under `runs/<provider>/run-NNN/` with
+      mode-specific publication. Completed local-provenance conversion and the
+      unregistered `prepare` provider are retired. Generation requires an explicit
+      `--provider openai`; omission never starts inference or an API call.
     * `doctor` audits stored source paths for **every** status, not just
       `generated`. A `pending` record's missing output is expected and never
       reported, but its unresolvable inputs are — that is how engravings carrying

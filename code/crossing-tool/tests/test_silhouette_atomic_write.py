@@ -22,7 +22,7 @@ import pytest
 from PIL import Image
 
 from services import silhouette as silhouette_mod
-from services.silhouette_catalog import catalog_item_dir, scan_catalog
+from services.silhouette_catalog import scan_catalog
 from services.silhouette_curation import set_human_best
 from services.silhouette_scoring import compute_scores_for_catalog
 from services.silhouette_semantics import enrich_catalog
@@ -30,7 +30,7 @@ from services.silhouette_semantics import enrich_catalog
 
 def _make_catalog_entry(project_path, media_type, filename_stem, label, index, extra=None):
     """Write a minimal object PNG + JSON pair under the catalog and return the JSON path."""
-    label_dir = catalog_item_dir(str(project_path), media_type, filename_stem, label)
+    label_dir = project_path / "data/silhouettes/catalog" / media_type / filename_stem / label
     label_dir.mkdir(parents=True, exist_ok=True)
     stem = f"object_{index:04d}"
 

@@ -14,6 +14,7 @@ from data.metadata import load_json_metadata
 from data.shotlist import read_shotlist
 from data.subtitles import subtitle_path_for
 from services.vocabulary_index import load_vocabulary_index, vocabulary_cache_is_stale
+from tool.project_access import project_operation
 
 
 def _count_detected_scenes(project_path: str, metadata: list[dict]) -> int:
@@ -270,53 +271,18 @@ def _count_palettes(project_path: str) -> dict[str, int]:
     return result
 
 
+@project_operation
 def _count_embeddings(project_path: str, *, registry=None) -> dict[str, int]:
-    """Count annotation-embedding ``.annotations.npy`` files under data/annotations/shots/.
-
-    Counts only ``*.annotations.npy`` — the canonical new name.
-    Old ambiguous ``*.npy`` files (pre-migration) are intentionally not counted
-    here so that the stats reflect the new canonical naming convention.
-    With a registry, count only authenticated, usable members; legacy behavior
-    without a registry remains a physical file count.
-    """
-    if registry is not None:
-        return {media_type: counts["usable"] for media_type, counts in
-                _embedding_inventory_stats(project_path, registry)["annotation_embedding_inventory"]["by_media_type"].items()}
-    result: dict[str, int] = {}
-    from data.resource_locations import annotation_root, annotation_files
-    base = annotation_root(project_path)
-    if not base.exists():
-        return result
-    for mt_dir in sorted(base.iterdir()):
-        if mt_dir.is_dir():
-            count = sum(1 for f in annotation_files(project_path, mt_dir.name, ".annotations.npy", registry=registry))
-            result[mt_dir.name] = count
-    return result
+    """Count usable committed annotation embeddings through the shared inventory."""
+    return {media_type: counts["usable"] for media_type, counts in
+            _embedding_inventory_stats(project_path, registry)["annotation_embedding_inventory"]["by_media_type"].items()}
 
 
+@project_operation
 def _count_frame_embeddings(project_path: str, *, registry=None) -> dict[str, int]:
-    """Count frame-embedding .frames.npy files under data/annotations/shots/<media_type>/.
-
-    Counts only ``*.frames.npy`` — does not count ``*.frames.valid.npy``.
-    With a registry, count only authenticated, usable members.
-    """
-    if registry is not None:
-        return {media_type: counts["usable"] for media_type, counts in
-                _embedding_inventory_stats(project_path, registry)["frame_embedding_inventory"]["by_media_type"].items()}
-    result: dict[str, int] = {}
-    from data.resource_locations import annotation_root, annotation_files
-    base = annotation_root(project_path)
-    if not base.exists():
-        return result
-    for mt_dir in sorted(base.iterdir()):
-        if mt_dir.is_dir():
-            count = sum(
-                1
-                for f in annotation_files(project_path, mt_dir.name, ".frames.npy", registry=registry)
-                if not f.name.endswith(".frames.valid.npy")
-            )
-            result[mt_dir.name] = count
-    return result
+    """Count usable committed frame embeddings through the shared inventory."""
+    return {media_type: counts["usable"] for media_type, counts in
+            _embedding_inventory_stats(project_path, registry)["frame_embedding_inventory"]["by_media_type"].items()}
 
 
 def _embedding_inventory_stats(project_path, registry):
@@ -421,6 +387,7 @@ def _aggregate_annotated_shots(project_path: str, *, registry=None) -> dict[str,
     }
 
 
+@project_operation
 def get_corpus_stats(project_path: str, *, registry=None) -> dict[str, Any]:
     """Return corpus-level project statistics.
 
@@ -462,13 +429,11 @@ def get_corpus_stats(project_path: str, *, registry=None) -> dict[str, Any]:
     best_frames_by_type = _count_best_frames(project_path)
     motifs_by_type = _count_motifs(project_path, **context)
     palettes = _count_palettes(project_path)
-    embedding_inventory = _embedding_inventory_stats(project_path, registry) if registry is not None else {}
-    embeddings_by_type = ({media_type: counts["usable"] for media_type, counts in
-                           embedding_inventory["annotation_embedding_inventory"]["by_media_type"].items()}
-                          if registry is not None else _count_embeddings(project_path))
-    frame_embeddings_by_type = ({media_type: counts["usable"] for media_type, counts in
-                                 embedding_inventory["frame_embedding_inventory"]["by_media_type"].items()}
-                                if registry is not None else _count_frame_embeddings(project_path))
+    embedding_inventory = _embedding_inventory_stats(project_path, registry)
+    embeddings_by_type = {media_type: counts["usable"] for media_type, counts in
+                          embedding_inventory["annotation_embedding_inventory"]["by_media_type"].items()}
+    frame_embeddings_by_type = {media_type: counts["usable"] for media_type, counts in
+                               embedding_inventory["frame_embedding_inventory"]["by_media_type"].items()}
     shots_with_best_frame_by_type = _count_shots_with_best_frame(project_path, **context)
 
     flipbooks = _count_flipbooks(project_path)
@@ -580,12 +545,17 @@ class ProjectColumn:
 # ---------------------------------------------------------------------------
 
 CORPUS_STATS_SCHEMA_VERSION = 3
+_STATS_ANNOTATION_SUFFIXES = (
+    ".annotations.json", ".annotations.npy", ".annotations.manifest.json",
+    ".frames.npy", ".frames.valid.npy", ".frames.manifest.json",
+)
 
 
 def corpus_stats_cache_path(project_path: str) -> Path:
     return Path(project_path) / "data" / "indexes" / "corpus_stats.json"
 
 
+@project_operation
 def load_cached_corpus_stats(project_path: str, *, registry=None) -> Optional[dict[str, Any]]:
     """Return the persisted corpus-stats dict, or None if missing/unreadable/wrong schema.
 
@@ -598,50 +568,46 @@ def load_cached_corpus_stats(project_path: str, *, registry=None) -> Optional[di
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
-    if payload.get("schema_version") != CORPUS_STATS_SCHEMA_VERSION:
+    if not isinstance(payload, dict) or payload.get("schema_version") != CORPUS_STATS_SCHEMA_VERSION:
         return None
     from data.resource_locations import annotation_context_token
-    if payload.get("annotation_context") != annotation_context_token(project_path, registry):
+    if payload.get("annotation_context") != annotation_context_token(project_path, registry, suffixes=_STATS_ANNOTATION_SUFFIXES):
         return None
     stats = payload.get("stats")
     return stats if isinstance(stats, dict) else None
 
 
-def _annotations_fingerprint(project_path: str, *, registry=None) -> str:
-    """Cheap mtime+size fingerprint over every annotation JSON file.
-
-    Used only to detect whether the corpus-stats cache (whose figures are
-    almost entirely derived from these files) has gone stale since it was
-    generated — never reads file contents, so this stays fast even on large
-    corpora (mirrors the same technique services/vocabulary_index.py already
-    uses for its own cheap staleness check).
-    """
+def _annotations_fingerprint(project_path: str, *, registry=None, _context_token=None) -> str:
+    """Committed source dependencies plus persisted-index and metadata stamps."""
     import hashlib
-
     digest = hashlib.md5()
     from data.resource_locations import annotation_context_token
-    token = annotation_context_token(project_path, registry)
+    token = _context_token if _context_token is not None else annotation_context_token(project_path, registry, suffixes=_STATS_ANNOTATION_SUFFIXES)
     if token is not None:
         digest.update(token.encode())
-    from data.resource_locations import annotation_root, annotation_files
-    base = annotation_root(project_path)
-    if not base.exists():
-        return ""
-    for mt_dir in sorted(base.iterdir()):
-        if not mt_dir.is_dir():
-            continue
-        for json_file in annotation_files(project_path, mt_dir.name, registry=registry):
-            if json_file.name.endswith(".manifest.json"):
-                continue
-            try:
-                st = json_file.stat()
-            except OSError:
-                continue
-            digest.update(f"{mt_dir.name}/{json_file.name}:{st.st_mtime_ns}:{st.st_size}\n".encode())
-    return digest.hexdigest()
+        for scope in ('movie', 'gameplay'):
+            metadata = Path(project_path) / 'data' / 'metadata' / f'{scope}.json'
+            if metadata.exists():
+                stamp = metadata.stat()
+                digest.update(f'{scope}:{stamp.st_mtime_ns}:{stamp.st_size}'.encode())
+        from services.vocabulary_index import _readable_vocab_path
+        vocabulary = _readable_vocab_path(project_path, 'movie')
+        if vocabulary.exists():
+            stamp = vocabulary.stat()
+            digest.update(f'{stamp.st_mtime_ns}:{stamp.st_size}'.encode())
+        from services.illustration_index import index_path, _read_revision
+        for scope in ('movie', 'gameplay'):
+            illustration = index_path(project_path, 'silhouettes', scope)
+            digest.update(f"{scope}:{_read_revision(project_path, 'silhouettes', scope)}".encode())
+            if illustration.exists():
+                stamp = illustration.stat()
+                digest.update(f'{stamp.st_mtime_ns}:{stamp.st_size}'.encode())
+        return digest.hexdigest()
+    raise ValueError('Statistics freshness requires a canonical registry')
 
 
-def refresh_corpus_stats_cache(project_path: str, *, registry=None, destination=None) -> dict[str, Any]:
+@project_operation
+def refresh_corpus_stats_cache(project_path: str, *, registry=None) -> dict[str, Any]:
     """Recompute corpus stats and persist them, along with a staleness fingerprint.
 
     This is the only place `get_corpus_stats()` should be called from the
@@ -651,29 +617,21 @@ def refresh_corpus_stats_cache(project_path: str, *, registry=None, destination=
     `get_corpus_stats_state` instead.
     """
     from data.annotate import atomic_write_text
-
     from data.resource_locations import annotation_context_token
-    context = {"registry": registry} if registry is not None else {}
-    token = annotation_context_token(project_path, registry)
+    context = {'registry': registry} if registry is not None else {}
+    token = annotation_context_token(project_path, registry, suffixes=_STATS_ANNOTATION_SUFFIXES)
+    fingerprint = _annotations_fingerprint(project_path, _context_token=token, **context)
     stats = get_corpus_stats(project_path, **context)
-    payload = {
-        "schema_version": CORPUS_STATS_SCHEMA_VERSION,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "annotations_fingerprint": _annotations_fingerprint(project_path, **context),
-        "annotation_context": token,
-        "stats": stats,
-    }
+    payload = {'schema_version': CORPUS_STATS_SCHEMA_VERSION, 'generated_at': datetime.now(timezone.utc).isoformat(), 'annotations_fingerprint': fingerprint, 'annotation_context': token, 'stats': stats}
     path = corpus_stats_cache_path(project_path)
-    if destination is not None:
-        from data.resource_storage import unpublished_destination
-        path = unpublished_destination(project_path, destination)
-    if token != annotation_context_token(project_path, registry):
-        raise ValueError("Annotation context changed while computing corpus statistics")
+    if token != annotation_context_token(project_path, registry, suffixes=_STATS_ANNOTATION_SUFFIXES) or fingerprint != _annotations_fingerprint(project_path, _context_token=token, **context):
+        raise ValueError('Source dependencies changed while computing corpus statistics')
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False))
     return stats
 
 
+@project_operation
 def get_corpus_stats_state(project_path: Optional[str], *, registry=None) -> dict[str, Any]:
     """Return the corpus-stats cache's current read-only state.
 
@@ -693,16 +651,17 @@ def get_corpus_stats_state(project_path: Optional[str], *, registry=None) -> dic
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {"state": "missing"}
-    if payload.get("schema_version") != CORPUS_STATS_SCHEMA_VERSION:
+    if not isinstance(payload, dict) or payload.get("schema_version") != CORPUS_STATS_SCHEMA_VERSION:
         return {"state": "missing"}
     stats = payload.get("stats")
     if not isinstance(stats, dict):
         return {"state": "missing"}
     from data.resource_locations import annotation_context_token
-    if payload.get("annotation_context") != annotation_context_token(project_path, registry):
+    token = annotation_context_token(project_path, registry, suffixes=_STATS_ANNOTATION_SUFFIXES)
+    if payload.get("annotation_context") != token:
         return {"state": "stale", "stats": stats, "reason": "annotation_context_changed"}
     try:
-        fingerprint = _annotations_fingerprint(project_path, registry=registry)
+        fingerprint = _annotations_fingerprint(project_path, registry=registry, _context_token=token)
     except (ValueError, OSError) as exc:
         if registry is None:
             raise
@@ -710,6 +669,8 @@ def get_corpus_stats_state(project_path: Optional[str], *, registry=None) -> dic
     if payload.get("annotations_fingerprint") != fingerprint:
         return {"state": "stale", "stats": stats}
     return {"state": "ready", "stats": stats}
+
+
 
 
 # Columns computed live (see get_live_project_columns) — (id, title). Movies
@@ -811,10 +772,10 @@ def _media_items_datavis(
 
 
 def get_vocabulary_field_counts(
-    project_path: str, expected_total: Optional[int] = None, *, registry=None,
+    project_path: str, expected_total: Optional[int] = None, *, registry=None, _index=None,
 ) -> list[dict[str, Any]]:
     """Return unique vocabulary-term counts from largest to smallest."""
-    index = load_vocabulary_index(project_path, "movie", **({"registry": registry} if registry is not None else {}))
+    index = _index if _index is not None else load_vocabulary_index(project_path, "movie", **({"registry": registry} if registry is not None else {}))
     fields = index.get("fields", {})
     if not isinstance(fields, dict):
         raise ValueError("Vocabulary index has no valid fields mapping")
@@ -943,6 +904,7 @@ def get_live_project_columns(project_path: Optional[str]) -> list[ProjectColumn]
     ]
 
 
+@project_operation
 def get_cached_project_columns(project_path: Optional[str], *, registry=None) -> list[ProjectColumn]:
     """Return the Shots/Vocabulary columns.
 
@@ -952,7 +914,7 @@ def get_cached_project_columns(project_path: Optional[str], *, registry=None) ->
     annotation data it was computed from has changed since — never silently
     triggering a rebuild in either case.
     """
-    result = get_corpus_stats_state(project_path, **({"registry": registry} if registry is not None else {}))
+    result = get_corpus_stats_state(project_path, registry=registry)
     state = result["state"]
     if state == "missing":
         return [
@@ -980,7 +942,10 @@ def get_cached_project_columns(project_path: Optional[str], *, registry=None) ->
     vocabulary = columns[1]
     if project_path and vocabulary.count is not None:
         try:
-            fields = get_vocabulary_field_counts(project_path, vocabulary.count, **({"registry": registry} if registry is not None else {}))
+            from services.vocabulary_index import _compute_source_hash
+            source_hash = _compute_source_hash(project_path, "movie", registry=registry)
+            index = load_vocabulary_index(project_path, "movie", registry=registry, _source_hash=source_hash)
+            fields = get_vocabulary_field_counts(project_path, vocabulary.count, registry=registry, _index=index)
         except FileNotFoundError:
             vocabulary.count = None
             vocabulary.state = "unavailable"
@@ -990,7 +955,7 @@ def get_cached_project_columns(project_path: Optional[str], *, registry=None) ->
             vocabulary.state = "stale"
             vocabulary.reason = "vocabulary_count_mismatch"
         else:
-            if vocabulary_cache_is_stale(project_path, "movie", **({"registry": registry} if registry is not None else {})):
+            if vocabulary_cache_is_stale(project_path, "movie", registry=registry, _index=index, _source_hash=source_hash):
                 vocabulary.count = None
                 vocabulary.state = "stale"
                 vocabulary.reason = "vocabulary_index_stale"

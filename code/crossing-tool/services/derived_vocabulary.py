@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 
 from services.vocabulary_index import _ann_dir, _compute_source_hash, lemmatize_noun_token
+from tool.project_access import project_operation
 
 
 DERIVED_NORMALIZATION_VERSION = "free_text_terms_v4"
@@ -49,40 +50,23 @@ def _tokens(text: str) -> dict[str, set[str]]:
     return terms
 
 
-def build_derived_vocabulary(
-    project_path: str,
-    media_type: str = "movie",
-    *,
-    force: bool = False,
-    min_document_frequency: int = _MIN_DOCUMENT_FREQUENCY,
-    registry=None,
-    destination=None,
-    write=True,
-) -> dict:
+@project_operation
+def build_derived_vocabulary(project_path: str, media_type: str='movie', *, force: bool=False, min_document_frequency: int=_MIN_DOCUMENT_FREQUENCY, registry=None) -> dict:
     """Build the derived free-text vocabulary artifact."""
     output = derived_vocabulary_path(project_path, media_type)
-    if destination is not None:
-        from data.resource_storage import unpublished_destination
-        output = unpublished_destination(project_path, destination)
-    context = {"registry": registry} if registry is not None else {}
+    context = {'registry': registry} if registry is not None else {}
     source_hash = _compute_source_hash(project_path, media_type, **context)
     if not force and output.exists():
         try:
-            cached = json.loads(output.read_text(encoding="utf-8"))
-            meta = cached.get("meta", {})
-            if (
-                meta.get("source_hash") == source_hash
-                and meta.get("normalization") == DERIVED_NORMALIZATION_VERSION
-                and meta.get("min_document_frequency") == min_document_frequency
-            ):
+            cached = json.loads(output.read_text(encoding='utf-8'))
+            meta = cached.get('meta', {})
+            if meta.get('source_hash') == source_hash and meta.get('normalization') == DERIVED_NORMALIZATION_VERSION and (meta.get('min_document_frequency') == min_document_frequency):
                 return cached
         except (OSError, json.JSONDecodeError):
             pass
-
     annotation_dir = _ann_dir(project_path, media_type)
     if not annotation_dir.exists():
-        raise FileNotFoundError(f"Annotation directory not found: {annotation_dir}")
-
+        raise FileNotFoundError(f'Annotation directory not found: {annotation_dir}')
     counts: dict[str, int] = defaultdict(int)
     aliases: dict[str, set[str]] = defaultdict(set)
     source_fields: dict[str, set[str]] = defaultdict(set)
@@ -91,15 +75,15 @@ def build_derived_vocabulary(
     from data.resource_locations import annotation_files
     for annotation_path in annotation_files(project_path, media_type, **context):
         try:
-            entries = json.loads(annotation_path.read_text(encoding="utf-8"))
+            entries = json.loads(annotation_path.read_text(encoding='utf-8'))
         except (OSError, json.JSONDecodeError):
             continue
         if not isinstance(entries, list):
             continue
         files_processed += 1
         for entry in entries:
-            shot = entry.get("shot") if isinstance(entry, dict) else None
-            annotation = shot.get("annotation") if isinstance(shot, dict) else None
+            shot = entry.get('shot') if isinstance(entry, dict) else None
+            annotation = shot.get('annotation') if isinstance(shot, dict) else None
             if not isinstance(annotation, dict):
                 continue
             document_terms: dict[str, set[str]] = defaultdict(set)
@@ -120,59 +104,44 @@ def build_derived_vocabulary(
                 counts[canonical] += 1
                 aliases[canonical].update(surfaces)
                 source_fields[canonical].update(document_fields[canonical])
-
-    terms = {
-        canonical: {
-            "count": frequency,
-            "document_frequency": frequency,
-            "aliases": sorted(aliases[canonical]),
-            "origin": "derived",
-            "source_fields": sorted(source_fields[canonical]),
-            "normalization": DERIVED_NORMALIZATION_VERSION,
-            "quality": min(1.0, 0.5 + 0.1 * (frequency - min_document_frequency)),
-        }
-        for canonical, frequency in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
-        if frequency >= min_document_frequency
-    }
-    artifact = {
-        "meta": {
-            "built_at": datetime.now(timezone.utc).isoformat(),
-            "media_type": media_type,
-            "family": "derived",
-            "free_text_fields": list(_FREE_TEXT_FIELDS),
-            "normalization": DERIVED_NORMALIZATION_VERSION,
-            "min_document_frequency": min_document_frequency,
-            "files_processed": files_processed,
-            "documents_processed": documents_processed,
-            "total_tokens": len(terms),
-            "source_hash": source_hash,
-            "provenance": "free_text",
-        },
-        "fields": {DERIVED_FIELD: terms},
-    }
-    if write:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        from data.annotate import atomic_write_text
-        atomic_write_text(output, json.dumps(artifact, indent=2, ensure_ascii=False) + "\n")
+    terms = {canonical: {'count': frequency, 'document_frequency': frequency, 'aliases': sorted(aliases[canonical]), 'origin': 'derived', 'source_fields': sorted(source_fields[canonical]), 'normalization': DERIVED_NORMALIZATION_VERSION, 'quality': min(1.0, 0.5 + 0.1 * (frequency - min_document_frequency))} for canonical, frequency in sorted(counts.items(), key=lambda item: (-item[1], item[0])) if frequency >= min_document_frequency}
+    artifact = {'meta': {'built_at': datetime.now(timezone.utc).isoformat(), 'media_type': media_type, 'family': 'derived', 'free_text_fields': list(_FREE_TEXT_FIELDS), 'normalization': DERIVED_NORMALIZATION_VERSION, 'min_document_frequency': min_document_frequency, 'files_processed': files_processed, 'documents_processed': documents_processed, 'total_tokens': len(terms), 'source_hash': source_hash, 'provenance': 'free_text'}, 'fields': {DERIVED_FIELD: terms}}
+    if registry is not None and source_hash != _compute_source_hash(project_path, media_type, registry=registry):
+        raise ValueError('Annotation dependencies changed while building derived vocabulary')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    from data.annotate import atomic_write_text
+    atomic_write_text(output, json.dumps(artifact, indent=2, ensure_ascii=False) + '\n')
     return artifact
 
 
-def load_derived_vocabulary(project_path: str, media_type: str = "movie", *, registry=None) -> dict:
+@project_operation
+def load_derived_vocabulary(project_path: str, media_type: str = "movie", *, registry=None, _source_hash=None) -> dict:
     artifact = json.loads(derived_vocabulary_path(project_path, media_type).read_text(encoding="utf-8"))
-    if registry is not None and artifact.get("meta", {}).get("source_hash") != _compute_source_hash(project_path, media_type, registry=registry):
-        raise ValueError("Derived vocabulary cache does not match committed annotation context")
+    if not isinstance(artifact, dict) or not isinstance(artifact.get("meta"), dict) or not isinstance(artifact.get("fields"), dict):
+        raise ValueError("Invalid derived vocabulary structure")
+    if registry is not None:
+        source_hash = _source_hash if _source_hash is not None else _compute_source_hash(project_path, media_type, registry=registry)
+        if artifact.get("meta", {}).get("source_hash") != source_hash:
+            raise ValueError("Derived vocabulary cache does not match committed annotation context")
+        if artifact["meta"].get("normalization") != DERIVED_NORMALIZATION_VERSION:
+            raise ValueError("Derived vocabulary normalization changed; explicit rebuild required")
     return artifact
 
 
-def derived_vocabulary_is_stale(project_path: str, media_type: str = "movie", *, registry=None) -> bool:
+@project_operation
+def derived_vocabulary_is_stale(project_path: str, media_type: str = "movie", *, registry=None, _index=None, _source_hash=None) -> bool:
+    if _index is None and not derived_vocabulary_path(project_path, media_type).exists():
+        return True
     try:
-        index = load_derived_vocabulary(project_path, media_type, **({"registry": registry} if registry is not None else {}))
+        if registry is not None and _source_hash is None:
+            _source_hash = _compute_source_hash(project_path, media_type, registry=registry)
+        index = _index if _index is not None else load_derived_vocabulary(project_path, media_type, registry=registry, _source_hash=_source_hash)
     except (FileNotFoundError, OSError, json.JSONDecodeError, ValueError):
         return True
     meta = index.get("meta", {})
     return (
         meta.get("normalization") != DERIVED_NORMALIZATION_VERSION
-        or meta.get("source_hash") != _compute_source_hash(project_path, media_type, **({"registry": registry} if registry is not None else {}))
+        or meta.get("source_hash") != (_source_hash if _source_hash is not None else _compute_source_hash(project_path, media_type, registry=registry))
     )
 
 
@@ -184,7 +153,13 @@ def get_derived_vocabulary(
     *, registry=None,
 ) -> list[dict]:
     """Return derived terms, optionally limited to one free-text source field."""
-    fields = load_derived_vocabulary(project_path, media_type, **({"registry": registry} if registry is not None else {})).get("fields", {})
+    index = load_derived_vocabulary(project_path, media_type, **({"registry": registry} if registry is not None else {}))
+    return _derived_vocabulary_items(index, sort, source_field)
+
+
+def _derived_vocabulary_items(index: dict, sort: str, source_field: str | None) -> list[dict]:
+    """Select terms and provenance from an already-loaded derived index."""
+    fields = index.get("fields", {})
     items = [
         {"value": term, "count": int(entry.get("count", 0)), "provenance": entry}
         for term, entry in fields.get(DERIVED_FIELD, {}).items()

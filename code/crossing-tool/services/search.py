@@ -34,6 +34,7 @@ import re
 import sys
 from pathlib import Path
 from typing import Any
+from tool.project_access import project_operation
 
 from data.annotate import UNTYPED_SHOT_TYPE, canonical_shot_type
 
@@ -196,19 +197,28 @@ def _score_text(query: str, text: str) -> float:
     return round(ratio * base, 4)
 
 
-def _score_annotation_value(query: str, value: Any) -> float:
+def _score_annotation_value(query: str, value: Any, *, exact_concept: bool = False, field: str | None = None) -> float:
     """Score one annotation value without joining distinct list labels.
 
     List entries are separate source expressions. In particular, a phrase
     query such as ``"yellow coat"`` must not match ``["yellow", "coat"]``
     merely because those entries were concatenated for searching.
+    Exact concepts use the existing field-aware vocabulary normalization.
     """
     values = value if isinstance(value, list) else [value]
+    if exact_concept:
+        from services.vocabulary_index import canonicalize_vocabulary_value
+        def normalize(text: str) -> str:
+            return canonicalize_vocabulary_value(field or "", text).lower()
+        concept = normalize(query)
+        return float(bool(concept) and any(
+            normalize(item) == concept for item in values if isinstance(item, str)
+        ))
     scores = [_score_text(query, str(item)) for item in values if item is not None]
     return max(scores, default=0.0)
 
 
-def _find_matched_fields(query: str, ann: dict, field: str | None) -> list[str]:
+def _find_matched_fields(query: str, ann: dict, field: str | None, *, exact_concept: bool = False) -> list[str]:
     """Return the field names within *ann* that contain a match for *query*."""
     q = query.lower().strip()
     if not q:
@@ -217,21 +227,22 @@ def _find_matched_fields(query: str, ann: dict, field: str | None) -> list[str]:
         val = ann.get(field)
         if val is None:
             return []
-        return [field] if _score_annotation_value(q, val) > 0 else []
+        return [field] if _score_annotation_value(q, val, field=field, exact_concept=exact_concept) > 0 else []
 
     matched: list[str] = []
     for key, val in ann.items():
-        if _score_annotation_value(q, val) > 0:
+        if _score_annotation_value(q, val, field=key, exact_concept=exact_concept and key not in ("description", "text", "derived")) > 0:
             matched.append(key)
     return matched
 
 
-def _score_annotation(query: str, ann: dict, field: str | None) -> float:
+def _score_annotation(query: str, ann: dict, field: str | None, *, exact_concept: bool = False) -> float:
     """Return the highest score for *query* within its original annotation value."""
     if field is not None:
-        return _score_annotation_value(query, ann.get(field))
+        return _score_annotation_value(query, ann.get(field), field=field, exact_concept=exact_concept)
     return max(
-        (_score_annotation_value(query, value) for value in ann.values()),
+        (_score_annotation_value(query, value, field=key, exact_concept=exact_concept and key not in ("description", "text", "derived"))
+         for key, value in ann.items()),
         default=0.0,
     )
 
@@ -336,7 +347,7 @@ class SearchCorpus:
         media_type: str,
         queries: set[tuple[str | None, str]],
     ) -> None:
-        """Prepare bounded candidate sets for repeated exact search queries.
+        """Prepare bounded candidate sets for repeated lexical search queries.
 
         A query's first three lower-cased characters are an intentionally
         broad anchor only. A true canonical match must contain that anchor, so
@@ -402,7 +413,7 @@ class SearchCorpus:
         field: str | None,
         query: str,
     ) -> dict[str, list[dict]]:
-        """Return possible matches grouped by filename for one exact query.
+        """Return possible lexical matches grouped by filename for one query.
 
         A prepared bounded candidate set avoids scanning the full parsed corpus
         for each query. Unprepared queries correctly fall back to all records.
@@ -466,6 +477,7 @@ def search_shots(
     shot_type: str | None = None,
     corpus: SearchCorpus | None = None,
     registry=None,
+    exact_concept: bool = False,
 ) -> dict:
     """Search shot annotations and return a structured result dict.
 
@@ -483,6 +495,7 @@ def search_shots(
     project_path:   Project root directory.
     media_type:     "movie" or "gameplay".
     corpus:         Optional in-memory source cache for repeated searches.
+    exact_concept:  Match whole normalized labels, not lexical substrings.
 
     Returns
     -------
@@ -515,7 +528,7 @@ def search_shots(
     results: list[dict] = []
     indexed_candidates = (
         corpus.matching_entries(media_type, field, query)
-        if corpus is not None
+        if corpus is not None and not exact_concept
         else None
     )
 
@@ -580,11 +593,11 @@ def search_shots(
                 start_frame = timing.get("start_frame")
                 end_frame = timing.get("end_frame")
 
-            score = _score_annotation(query, ann, field)
+            score = _score_annotation(query, ann, field, exact_concept=exact_concept)
             if score <= 0.0:
                 continue
 
-            matched_fields = _find_matched_fields(query, ann, field)
+            matched_fields = _find_matched_fields(query, ann, field, exact_concept=exact_concept)
             matched_text = _build_matched_text(ann, matched_fields)
 
             results.append({
@@ -649,12 +662,14 @@ def _vocabulary_from_cache(
     """
     try:
         from services.vocabulary_index import (
-            get_vocabulary,
+            _vocabulary_items,
+            load_vocabulary_index,
             vocabulary_cache_is_stale,
         )
-        if vocabulary_cache_is_stale(project_path, media_type):
+        index = load_vocabulary_index(project_path, media_type)
+        if vocabulary_cache_is_stale(project_path, media_type, _index=index):
             return None
-        items = get_vocabulary(field, project_path, media_type, sort=sort)
+        items = _vocabulary_items(index, field, sort)
     except FileNotFoundError:
         return None
     except KeyError:
@@ -668,6 +683,7 @@ def _vocabulary_from_cache(
         return [item["value"] for item in items]
 
 
+@project_operation
 def vocabulary_from_index(
     field: str,
     project_path: str,
@@ -685,111 +701,83 @@ def vocabulary_from_index(
     optional ``family`` override is retained for compatibility. Typed lexical
     search and semantic retrieval do not use this API.
     """
-    derived_fields = {"description", "text"}
-    context = {"registry": registry} if registry is not None else {}
-    if family is None:
-        family = "all" if field == "--all" else (
-            "derived" if field in derived_fields else "canonical"
-        )
-    if family == "all":
-        canonical = vocabulary_from_index(
-            "--all", project_path, media_type, show_count=True, sort=sort,
-            family="canonical",
-            **context,
-        )
-        derived = vocabulary_from_index(
-            "--all", project_path, media_type, show_count=True, sort=sort,
-            family="derived",
-            **context,
-        )
-        for result in (canonical, derived):
-            if result.get("status") != "ready":
-                return result
-        merged_counts: dict[str, int] = {}
-        for item in canonical["items"] + derived["items"]:
-            value = item["value"]
-            merged_counts[value] = merged_counts.get(value, 0) + item["count"]
-        items = [
-            {"value": value, "count": count}
-            for value, count in merged_counts.items()
-        ]
-        if sort == "alphabetical":
-            items.sort(key=lambda item: item["value"].casefold())
-        elif sort == "count":
-            items.sort(key=lambda item: -item["count"])
-        elif sort == "count_alphabetical":
-            items.sort(key=lambda item: (-item["count"], item["value"].casefold()))
-        if not show_count:
-            items = [item["value"] for item in items]
-        return {"status": "ready", "items": items}
-    if family == "derived":
-        from services.derived_vocabulary import (
-            DERIVED_FIELD,
-            derived_vocabulary_is_stale,
-            get_derived_vocabulary,
-            load_derived_vocabulary,
-        )
-        try:
-            load_derived_vocabulary(project_path, media_type, **context)
-        except FileNotFoundError:
-            return {"status": "missing"}
-        except ValueError:
-            return {"status": "stale"}
-        if derived_vocabulary_is_stale(project_path, media_type, **context):
-            return {"status": "stale"}
-        if field not in ("--all", DERIVED_FIELD, "description", "text"):
-            return {"status": "field_missing"}
-        items = get_derived_vocabulary(
-            project_path,
-            media_type,
-            sort=sort,
-            source_field=None if field == "--all" else field,
-            **context,
-        )
-        if not show_count:
-            items = [item["value"] for item in items]
-        return {"status": "ready", "items": items}
-    if family != "canonical":
-        return {"status": "family_missing"}
-
     from services.vocabulary_index import (
-        get_vocabulary,
-        load_vocabulary_index,
-        vocabulary_cache_is_stale,
+        _compute_source_hash, _readable_vocab_path, _vocabulary_items,
+        load_vocabulary_index, vocabulary_cache_is_stale,
+    )
+    from services.derived_vocabulary import (
+        DERIVED_FIELD, _derived_vocabulary_items, derived_vocabulary_path,
+        derived_vocabulary_is_stale, load_derived_vocabulary,
     )
 
-    try:
-        load_vocabulary_index(project_path, media_type, **context)
-    except FileNotFoundError:
+    if family is None:
+        family = "all" if field == "--all" else (
+            "derived" if field in ("description", "text") else "canonical"
+        )
+    if family not in ("all", "canonical", "derived"):
+        return {"status": "family_missing"}
+    families = ("canonical", "derived") if family == "all" else (family,)
+    paths = {
+        "canonical": _readable_vocab_path(project_path, media_type),
+        "derived": derived_vocabulary_path(project_path, media_type),
+    }
+    if not paths[families[0]].exists():
         return {"status": "missing"}
-    except ValueError:
-        return {"status": "stale"}
-
-    if vocabulary_cache_is_stale(project_path, media_type, **context):
-        return {"status": "stale"}
-
+    merged_counts: dict[str, int] = {}
+    count_order = {}
+    items = []
     try:
-        if field == "--all":
-            index = load_vocabulary_index(project_path, media_type, **context)
-            merged_counts: dict[str, int] = {}
-            for indexed_field in index.get("fields", {}):
-                for item in get_vocabulary(
-                    indexed_field, project_path, media_type, sort="count", **context
-                ):
-                    value = item["value"]
-                    merged_counts[value] = merged_counts.get(value, 0) + item["count"]
+        source_hash = _compute_source_hash(project_path, media_type, registry=registry)
+        for name in families:
+            if not paths[name].exists():
+                return {"status": "missing"}
+            selected_field = "--all" if family == "all" else field
+            if name == "canonical":
+                index = load_vocabulary_index(project_path, media_type, registry=registry, _source_hash=source_hash)
+                if vocabulary_cache_is_stale(project_path, media_type, registry=registry, _index=index, _source_hash=source_hash):
+                    return {"status": "stale"}
+                if selected_field != "--all":
+                    items = _vocabulary_items(index, selected_field, "unsorted")
+                    continue
+                canonical_counts = {}
+                for field_number, indexed_field in enumerate(index.get("fields", {})):
+                    for item_number, item in enumerate(_vocabulary_items(index, indexed_field, "unsorted")):
+                        value = item["value"]
+                        canonical_counts[value] = canonical_counts.get(value, 0) + item["count"]
+                        # Preserve count-sort ties without sorting each field.
+                        count_order.setdefault(value, (0, field_number, -item["count"], item_number))
+                merged_counts.update(canonical_counts)
+                if family == "all":
+                    count_order = {value: (0, -canonical_counts[value], *order[1:])
+                                   for value, order in count_order.items()}
+            else:
+                index = load_derived_vocabulary(project_path, media_type, registry=registry, _source_hash=source_hash)
+                if derived_vocabulary_is_stale(project_path, media_type, registry=registry, _index=index, _source_hash=source_hash):
+                    return {"status": "stale"}
+                if selected_field not in ("--all", DERIVED_FIELD, "description", "text"):
+                    return {"status": "field_missing"}
+                items = _derived_vocabulary_items(index, "unsorted", None if selected_field == "--all" else selected_field)
+                if family == "all":
+                    for item_number, item in enumerate(items):
+                        value = item["value"]
+                        count_order.setdefault(value, (1, 0, -item["count"], item_number))
+                        merged_counts[value] = merged_counts.get(value, 0) + item["count"]
+        if family == "all" or (family == "canonical" and field == "--all"):
             items = [
                 {"value": value, "count": count}
                 for value, count in merged_counts.items()
             ]
-            if sort == "alphabetical":
-                items.sort(key=lambda item: item["value"].lower())
-            elif sort == "count":
-                items.sort(key=lambda item: -item["count"])
-            elif sort == "count_alphabetical":
-                items.sort(key=lambda item: (-item["count"], item["value"].lower()))
-        else:
-            items = get_vocabulary(field, project_path, media_type, sort=sort, **context)
+        normalize = str.lower if family == "canonical" else str.casefold
+        if sort == "alphabetical":
+            items.sort(key=lambda item: normalize(item["value"]))
+        elif sort == "count":
+            items.sort(key=lambda item: (-item["count"], count_order.get(item["value"], ())))
+        elif sort == "count_alphabetical":
+            items.sort(key=lambda item: (-item["count"], normalize(item["value"])))
+    except FileNotFoundError:
+        return {"status": "missing"}
+    except ValueError:
+        return {"status": "stale"}
     except KeyError:
         return {"status": "field_missing"}
 

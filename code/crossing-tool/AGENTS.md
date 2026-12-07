@@ -40,13 +40,55 @@ For execution-path simplification, eliminate redundant calls and authentication 
 
 Dead Crossing's media-first migration is completed and released. Use canonical registered resource resolution and existing project admission; do not infer layout from directory existence or fall back to legacy paths. Canonical media types are `movie` and `gameplay`; retain supported aliases at interfaces. Use stable media, shot and registered instance identities, not display titles or legacy ordinals.
 
-The obsolete `data/silhouettes/catalog/` and `data/engravings/catalog/` roots were removed by the operator. Do not recreate them in normal registered workflows. Legacy compatibility and historical references may remain where intentional. `.scanned` is disposable processing bookkeeping, not lifecycle state; do not confuse it with identity allocation or publication records.
+The obsolete `data/silhouettes/catalog/` and `data/engravings/catalog/` roots were removed by the operator. Their ordinary constructors, discovery and fallback resolution are retired. Do not recreate them. Historical assignment, exclusion and remediation evidence remains until R3/R4. `.scanned` is disposable processing bookkeeping, not lifecycle state; do not confuse it with identity allocation or publication records.
 
 Preserve annotations, curated selections, published resources, provenance and recovery evidence. Use existing controlled publication/edit APIs and atomic text helpers where appropriate; do not substitute raw writes for registered transactions. Derived caches should be reconstructible, but rebuilding is explicit. Normal discovery uses active resources and ready indexes; historical access is explicit. Do not silently scan or rebuild when an index is stale or missing.
 
-Migration, destructive maintenance and backup operations retain their own established authorization and recovery requirements. Do not reopen completed migration as a prerequisite for ordinary development.
+The migration engine/command family and completed R2a/R2b conversion APIs are retired. Ordinary admission uses permanent canonical context, not migration evidence. Existing enrollment initializes new canonical projects; first annotation publication uses revision zero through the existing journal/CAS. Do not introduce another initialization or conversion framework.
+
+Destructive maintenance and backup operations retain their established authorization and recovery requirements. Preserve historical migration evidence; engine retirement does not authorize its deletion or reopen completed migration.
+
+### Index consumption and dependency-scoped invalidation
+
+Persisted indexes, resource revisions and dirty flags exist to eliminate unnecessary computation during ordinary application operations.
+
+CLI, Visualizers and MCP must consume existing indexes through shared canonical services without implicitly rebuilding, revalidating or authenticating unrelated resource families.
+
+Freshness checks must follow actual data dependencies. A modification to one resource family should invalidate only the derived resources that depend upon it.
+
+Perform expensive computation and appropriate integrity validation at publication, explicit index construction, actual resource consumption or explicit audit boundaries.
+
+Do not turn corpus-wide integrity auditing into an implicit prerequisite for ordinary browsing.
+
+Reuse existing revision tracking, dirty-state mechanisms and persisted indexes. Do not introduce parallel invalidation systems or additional caching layers to compensate for incorrect dependency boundaries.
+
+Migration-specific verification requirements must not become permanent ordinary application requirements merely because they were necessary during a historical transition.
+
+For vocabulary, the following dependency semantics are permanent:
+
+| Operation | Vocabulary index state |
+|---|---|
+| Open Mosaic | Unchanged |
+| Sort vocabulary alphabetically | Unchanged |
+| Filter existing vocabulary | Unchanged |
+| Regenerate CLIP embeddings | Unchanged |
+| Modify an annotation's vocabulary | Dirty |
+| Add a newly annotated film | Dirty |
+| Remove an annotated film | Dirty |
+| Change vocabulary normalization rules | Dirty |
+| Rebuild the vocabulary index | Clean, after successful publication |
+
+Ordinary reads must not invalidate indexes. Publication invalidates affected
+dependencies, not unrelated resource families; successful index publication
+records current dependency evidence. Apply equivalent reasoning to other indexes:
+full corpus statistics depend on embedding inventory, but text vocabulary does not.
 
 ## Visualizers
+
+Structured vocabulary selection matches whole field-normalized labels, never
+joined list entries or substrings of longer concepts. Reuse shared search's exact
+concept mode and existing normalization. Keep lexical/free-text and embedding
+retrieval distinct; do not impose exact matching on those operations.
 
 Opening a visualizer is a browsing operation, not a corpus-processing operation. Illustration is the reference for indexed facets, bounded pages, asynchronous retrieval, lazy tabs and cancellation of stale requests. Book is another useful reference.
 

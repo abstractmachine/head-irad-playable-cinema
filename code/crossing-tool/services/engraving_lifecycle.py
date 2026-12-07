@@ -6,30 +6,21 @@ that plan, and audit integrity.
 
 Three rules shape this module:
 
-- **Dry-run is the default.**  :func:`plan_removal` never touches the
-  filesystem; only :func:`apply_removal` does, and only from a plan.
+- **Plans are read-only.** Execution uses the existing publication journal and CAS.
 - **Unknown state is conservative.**  Anything that cannot be classified is
   reported as ``blocking`` and suppresses deletion rather than being assumed
   safe.
-- **Removing assets and rebuilding the index are different operations.**
-  Nothing here rebuilds or edits the SQLite index; it only invalidates it, so
-  ``crossing index illustration`` stays the single rebuild mechanism.
+- **Planning and rebuilding the index are different operations.**
+  Nothing here rebuilds or edits the SQLite index.
 """
 
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 
 from services.illustration_index import MEDIA_TYPES
-
-# Files inside a mode directory that are canonical rather than provenance.
-_CANONICAL_NAMES = {"engraving.json", "request.json"}
-
-# Directory names beside the canonical mode directories that hold local
-# generation artifacts rather than published assets.
-PROVENANCE_DIR_NAMES = ("local",)
+from tool.project_access import project_operation
 
 OK = "ok"
 WARNING = "warning"
@@ -41,9 +32,6 @@ def _project(project_path: str | Path) -> Path:
     return Path(project_path)
 
 
-def catalog_root(project_path: str | Path, media_type: str) -> Path:
-    from data.resource_locations_legacy import engraving_catalog_root
-    return engraving_catalog_root(project_path, media_type)
 
 
 # ---------------------------------------------------------------------------
@@ -57,159 +45,35 @@ def _read_json(path: Path) -> dict | None:
         return None
 
 
-def _resolve_output(project: Path, mode_dir: Path, metadata: dict) -> Path | None:
-    from data.resource_locations_legacy import engraving_output
-    return engraving_output(project, mode_dir, metadata, sorted_names=True)
 
 
-def scan_engravings(
-    project_path: str | Path,
-    *,
-    media_type: str | None = None,
-    backend: str | None = None,
-    review_state: str | None = None,
-    label: str | None = None,
-    title: str | None = None,
-    status: str | None = None,
-    mode: str | None = None,
-    registry=None,
-) -> list[dict]:
-    """Enumerate canonical engravings from the filesystem, newest path order.
-
-    Reads the same ``engraving.json`` contract the index reads, so this stays
-    correct whether or not the index is currently built.
-    """
+@project_operation
+def scan_engravings(project_path: str | Path, *, media_type: str | None=None, backend: str | None=None, review_state: str | None=None, label: str | None=None, title: str | None=None, status: str | None=None, mode: str | None=None, registry=None) -> list[dict]:
+    """Enumerate registered engravings independently of the browse index."""
+    if not registry:
+        raise ValueError('Engraving discovery requires a canonical registry')
     project = _project(project_path)
     media_types = (media_type,) if media_type else MEDIA_TYPES
-
     found: list[dict] = []
     for current in media_types:
-        if registry is not None:
-            from services.resource_resolution import indexed_publications
-            for record in indexed_publications(project, "engravings", current, registry=registry):
-                entry = {"media_type": current, "engraving_json": record["path"], "mode_dir": record["path"].parent,
-                         "mode": record["mode"], "instance_id": record["instance_id"], "object_id": record["instance_id"],
-                         "label": record["label"], "title": record.get("filename_stem", ""), "status": record.get("status"),
-                         "review_state": record.get("review_state"), "backend": (record.get("generation") or {}).get("service"),
-                         "output_png": record["output_png"], "source_instance_id": record.get("source_instance_id"),
-                         "field": record["field"], "shot_id": record["shot_id"], "metadata": record,
-                         "resource_registry": registry, "location_revision": record["location_revision"], "unreadable": False}
-                if any(value and entry[key] != value for key, value in (("backend", backend), ("mode", mode), ("review_state", review_state), ("label", label), ("status", status))):
-                    continue
-                if title and title.lower() not in entry["title"].lower():
-                    continue
-                found.append(entry)
-            continue
-        base = catalog_root(project, current)
-        if not base.is_dir():
-            continue
-        from data.resource_locations_legacy import engraving_catalog_paths, engraving_catalog_identity
-        for metadata_path in engraving_catalog_paths(project, current):
-            metadata = _read_json(metadata_path)
-            if metadata is None:
-                found.append({
-                    "media_type": current,
-                    "engraving_json": metadata_path,
-                    "unreadable": True,
-                    "mode_dir": metadata_path.parent,
-                })
+        from services.resource_resolution import indexed_publications
+        for record in indexed_publications(project, 'engravings', current, registry=registry):
+            entry = {'media_type': current, 'engraving_json': record['path'], 'mode_dir': record['path'].parent, 'mode': record['mode'], 'instance_id': record['instance_id'], 'object_id': record['instance_id'], 'label': record['label'], 'title': record.get('filename_stem', ''), 'status': record.get('status'), 'review_state': record.get('review_state'), 'backend': (record.get('generation') or {}).get('service'), 'output_png': record['output_png'], 'source_instance_id': record.get('source_instance_id'), 'field': record['field'], 'shot_id': record['shot_id'], 'metadata': record, 'resource_registry': registry, 'location_revision': record['location_revision'], 'unreadable': False}
+            if any((value and entry[key] != value for key, value in (('backend', backend), ('mode', mode), ('review_state', review_state), ('label', label), ('status', status)))):
                 continue
-
-            mode_dir = metadata_path.parent
-            silhouette = metadata.get("silhouette") or {}
-            legacy_identity = engraving_catalog_identity(metadata_path)
-            entry = {
-                "media_type": current,
-                "engraving_json": metadata_path,
-                "mode_dir": mode_dir,
-                "mode": metadata.get("mode") or mode_dir.name,
-                "object_id": legacy_identity["object_id"],
-                "label": legacy_identity["label"],
-                "title": legacy_identity["filename_stem"],
-                "status": metadata.get("status"),
-                "review_state": metadata.get("review_state"),
-                "backend": (metadata.get("generation") or {}).get("service"),
-                "output_png": _resolve_output(project, mode_dir, metadata),
-                "silhouette_json": (metadata.get("source") or {}).get("silhouette_json"),
-                "field": silhouette.get("field"),
-                "shot_id": silhouette.get("shot_id"),
-                "metadata": metadata,
-                "unreadable": False,
-            }
-            if backend and entry["backend"] != backend:
-                continue
-            if mode and entry["mode"] != mode:
-                continue
-            if review_state and entry["review_state"] != review_state:
-                continue
-            if label and entry["label"] != label:
-                continue
-            if title and title.lower() not in entry["title"].lower():
-                continue
-            if status and entry["status"] != status:
+            if title and title.lower() not in entry['title'].lower():
                 continue
             found.append(entry)
     return found
 
 
 def provenance_dirs_for(entry: dict) -> list[Path]:
-    """Return the local run directories belonging to this ``(object, mode)``.
-
-    Scoped to the entry's own mode, so removing the isolated variant can never
-    take the frame variant's provenance with it.  A legacy unmigrated run is
-    only claimed when it actually belongs to this mode.
-    """
-    if entry.get("resource_registry"):
-        return []
-    from services.engraving_local_paths import legacy_run_mode
-
-    object_dir = entry["mode_dir"].parent
-    mode = entry.get("mode") or entry["mode_dir"].name
-
-    dirs: list[Path] = []
-    for name in PROVENANCE_DIR_NAMES:
-        root = object_dir / name
-        if not root.is_dir():
-            continue
-        scoped = root / mode
-        if scoped.is_dir():
-            dirs.append(scoped)
-            continue
-        legacy_run = root / "run.json"
-        if legacy_run.is_file() and legacy_run_mode(legacy_run) == mode:
-            dirs.append(root)
-    return dirs
+    """Registered generation runs have independent lifecycle ownership."""
+    if not entry.get("resource_registry"):
+        raise ValueError("Engraving lifecycle requires a registered publication")
+    return []
 
 
-def orphan_provenance_dirs(project_path: str | Path, media_type: str | None = None) -> list[Path]:
-    """Return local run directories that have no published engraving beside them."""
-    project = _project(project_path)
-    media_types = (media_type,) if media_type else MEDIA_TYPES
-
-    orphans: list[Path] = []
-    for current in media_types:
-        base = catalog_root(project, current)
-        if not base.is_dir():
-            continue
-        for name in PROVENANCE_DIR_NAMES:
-            for root in sorted(base.glob(f"*/*/*/{name}")):
-                if not root.is_dir():
-                    continue
-                object_dir = root.parent
-                published = [
-                    sibling / "engraving.json"
-                    for sibling in object_dir.iterdir()
-                    if sibling.is_dir() and sibling.name not in PROVENANCE_DIR_NAMES
-                ]
-                if any(path.is_file() for path in published):
-                    continue
-                if (root / "run.json").is_file():
-                    orphans.append(root)
-                orphans.extend(
-                    scoped for scoped in sorted(root.iterdir())
-                    if scoped.is_dir() and (scoped / "run.json").is_file()
-                )
-    return orphans
 
 
 # ---------------------------------------------------------------------------
@@ -279,214 +143,234 @@ def book_references(project_path: str | Path) -> dict:
 
 def book_dependencies_for(project_path: str | Path, targets: list[Path]) -> list[dict]:
     """Return book references that resolve to any of *targets*."""
+    # Books have no reverse-reference index; read manifests, never image payloads.
     wanted = {str(Path(t).resolve()) for t in targets if t}
-    refs = book_references(project_path)
     hits = []
-    for reference in refs["external_references"] + refs["self_contained"]:
-        resolved = reference.get("resolved")
-        if not resolved:
+    root = _project(project_path) / "outputs/books"
+    if not wanted or not root.exists():
+        return hits
+    for directory in sorted(path for path in root.iterdir() if path.is_dir()):
+        manifest = directory / "layers.json"
+        if not manifest.exists():
             continue
-        try:
-            if str(Path(resolved).resolve()) in wanted:
-                hits.append(reference)
-        except OSError:
-            continue
+        layers = json.loads(manifest.read_text(encoding="utf-8"))
+        if not isinstance(layers, list):
+            raise ValueError(f"Invalid Book layer manifest: {manifest}")
+        for layer in layers:
+            if not isinstance(layer, dict):
+                raise ValueError(f"Invalid Book layer in {manifest}")
+            for key in _LAYER_REF_KEYS:
+                value = layer.get(key)
+                if isinstance(value, str) and value:
+                    path = Path(value)
+                    if str((path if path.is_absolute() else directory / path).resolve()) in wanted:
+                        hits.append({"book": directory.name, "layer_id": layer.get("id"), "key": key, "value": value})
     return hits
+
+
+@project_operation
+def plan_resource_removal(project_path, selections, *, registry=None, include_engravings=False, filters=None):
+    """Plan exact identity/kind/mode selections without browsing unrelated resources."""
+    import sqlite3
+    from data import resource_locations as locations
+    from data.resource_storage import registry_lock
+
+    if not selections:
+        raise ValueError("Removal requires an explicit resource selection")
+    project = Path(project_path).resolve()
+    resources = {}
+    blocking = []
+    with registry_lock(project, registry), sqlite3.connect(locations.project_file(project, registry).as_uri() + "?mode=ro", uri=True) as database:
+        database.row_factory = sqlite3.Row
+        for selection in selections:
+            instance, kind, mode = selection["instance_id"], selection["kind"], selection["mode"]
+            if kind not in ("silhouettes", "engravings") or (mode not in ("",) if kind == "silhouettes" else mode not in (None, "frame", "isolated")):
+                raise ValueError("Invalid removal kind/mode")
+            binding = locations.registered_instance(project, registry, instance)
+            rows = [row for row in binding["locations"] if row["kind"] == kind and (mode is None or row["mode"] == mode)]
+            if not rows:
+                raise ValueError("Selected publication is missing or already removed")
+            dependent = [row for row in binding["locations"] if row["kind"] == "engravings"] if kind == "silhouettes" else []
+            if dependent and not include_engravings:
+                blocking.append(f"{instance}: dependent engravings require --include-engravings")
+            for row in rows + (dependent if include_engravings else []):
+                current = locations.current_location(project, binding, row["kind"], row["mode"])
+                if current is None:
+                    raise ValueError("Missing current publication")
+                record = current["record"]
+                attributes = {"media_type": binding["media_type"], "label": row["label"],
+                              "backend": (record.get("generation") or {}).get("service"),
+                              "review_state": record.get("review_state"), "status": record.get("status")}
+                if filters and (any(value is not None and attributes[key] != value for key, value in filters.items() if key != "title")
+                                or filters.get("title") and filters["title"].lower() not in record.get("filename_stem", "").lower()):
+                    continue
+                resources[(instance, row["kind"], row["mode"])] = {
+                    **row, "media_type": binding["media_type"], "instance_id": instance,
+                }
+            if database.execute("SELECT 1 FROM publication_operations WHERE instance_id=? AND state NOT IN ('finished','rolled_back')", (instance,)).fetchone():
+                blocking.append(f"{instance}: pending publication requires recovery")
+            if any(run["state"] in ("reserved", "prepared") and (kind == "silhouettes" or mode is None or run["mode"] == mode) for run in binding.get("runs", [])):
+                blocking.append(f"{instance}: pending generation attempt requires completion or abandonment")
+    values = list(resources.values())
+    images = [project / row["image_path"] for row in values]
+    metadata = [project / row["record_path"] for row in values]
+    hits = book_dependencies_for(project, images + metadata)
+    blocking.extend(f"Book {hit['book']} layer {hit['layer_id']} directly references {hit['value']}" for hit in hits)
+    return {"project": str(project), "registry": str(Path(registry) if Path(registry).is_absolute() else project / registry),
+            "resources": values, "selected": len(values), "media_types": sorted({row["media_type"] for row in values}),
+            "canonical_assets": images, "metadata_files": metadata, "book_dependencies": hits,
+            "blocking": blocking, "safe": not blocking, "warnings": [], "include_provenance": False,
+            "provenance_roots": [], "provenance_files": [],
+            "execution_supported": True, "execution_limitation": None}
+
+
+def resume_removal(project_path, registry, operation_id, *, approved=False, action="complete", interrupt=None):
+    """Resume a forward-only deletion using the existing publication operation states."""
+    import os
+    from data import resource_locations as locations
+    from data.resource_storage import ResourceStore, digest, relative_path, sync_directory
+    from services.illustration_index import invalidate_index
+
+    store = ResourceStore(project_path, registry, approved=approved)
+    with store.transaction() as database:
+        operation = database.execute("SELECT * FROM publication_operations WHERE operation_id=? AND kind='resource-removal'", (operation_id,)).fetchone()
+        if operation is None:
+            raise ValueError("Unknown resource removal operation")
+        state = operation["state"]
+        details = json.loads(operation["details"])
+        if action == "rollback":
+            if state not in ("prepared", "rolled_back"):
+                raise ValueError("Removal after installation begins must be completed, not rolled back")
+            database.execute("UPDATE publication_operations SET state='rolled_back' WHERE operation_id=?", (operation_id,))
+            return {"operation_id": operation_id, "state": "rolled_back"}
+        if action != "complete" or state == "rolled_back":
+            raise ValueError("Invalid removal recovery action/state")
+        if state == "finished":
+            return {"operation_id": operation_id, "state": "finished"}
+        rows = details["resources"]
+        if state != "committed":
+            targets = []
+            for expected in rows:
+                row = database.execute("SELECT * FROM resource_locations WHERE instance_id=? AND kind=? AND mode=?",
+                                       (operation["instance_id"], expected["kind"], expected["mode"])).fetchone()
+                if row is None or any(row[key] != expected[key] for key in row.keys()):
+                    raise ValueError("Removal revision/location conflict")
+                for path_key, hash_key in (("record_path", "record_sha256"), ("image_path", "image_sha256")):
+                    path = store.project / expected[path_key]
+                    relative_path(store.project, path)
+                    if os.path.lexists(path):
+                        if digest(locations.project_file(store.project, path)) != expected[hash_key]:
+                            raise ValueError("Removal target changed after approval")
+                    elif state == "prepared":
+                        raise ValueError("Removal target missing before installation")
+                    targets.append(path)
+            if state == "prepared":
+                hits = book_dependencies_for(store.project, targets)
+                if hits:
+                    raise ValueError("Book dependencies changed after removal approval")
+            database.execute("UPDATE publication_operations SET state='installing' WHERE operation_id=?", (operation_id,))
+            database.commit()
+            if interrupt:
+                interrupt("installing")
+            for index, path in enumerate(targets):
+                path.unlink(missing_ok=True)
+                sync_directory(path.parent)
+                if interrupt:
+                    interrupt(f"file-{index}-removed")
+            if interrupt:
+                interrupt("before-commit")
+            for row in rows:
+                database.execute("DELETE FROM resource_locations WHERE instance_id=? AND kind=? AND mode=?",
+                                 (operation["instance_id"], row["kind"], row["mode"]))
+            if any(row["kind"] == "silhouettes" for row in rows):
+                database.execute("UPDATE instances SET registration_state='retired' WHERE instance_id=?", (operation["instance_id"],))
+            database.execute("UPDATE publication_operations SET state='committed' WHERE operation_id=?", (operation_id,))
+            database.commit()
+            if interrupt:
+                interrupt("committed")
+        for kind, media_type in sorted({(row["kind"], row["media_type"]) for row in rows}):
+            invalidate_index(store.project, kind, media_type)
+        if interrupt:
+            interrupt("invalidated")
+        database.execute("UPDATE publication_operations SET state='finished' WHERE operation_id=?", (operation_id,))
+    return {"operation_id": operation_id, "state": "finished"}
 
 
 # ---------------------------------------------------------------------------
 # Removal planning
 # ---------------------------------------------------------------------------
 
-def plan_removal(
-    project_path: str | Path,
-    entries: list[dict],
-    *,
-    include_provenance: bool = False,
-) -> dict:
-    """Return a removal plan without touching the filesystem.
-
-    The plan lists every file that would be deleted, every index that would be
-    invalidated, and every reason the operation is considered unsafe.
-    """
-    project = _project(project_path)
-
-    canonical_assets: list[Path] = []
-    metadata_files: list[Path] = []
-    provenance_files: list[Path] = []
-    provenance_roots: list[Path] = []
-    blocking: list[str] = []
-    warnings: list[str] = []
-    media_types: set[str] = set()
-
+def plan_removal(project_path, entries, *, include_provenance=False):
+    """Adapt existing engraving selections to shared exact-resource removal."""
+    if not entries:
+        return {"safe": True, "resources": [], "registered_entries": []}
+    registries = {str(entry["resource_registry"]) for entry in entries}
+    if len(registries) != 1:
+        raise ValueError("Removal selections must share one registry")
+    plan = plan_resource_removal(project_path, [
+        {"instance_id": entry["instance_id"], "kind": "engravings", "mode": entry["mode"]}
+        for entry in entries
+    ], registry=registries.pop())
     for entry in entries:
-        if entry.get("unreadable"):
-            blocking.append(
-                f"unreadable engraving.json, cannot classify: {entry['engraving_json']}"
-            )
-            continue
-
-        media_types.add(entry["media_type"])
-        if entry.get("resource_registry"):
-            from services.resource_resolution import resolve_engraving
-            current = resolve_engraving(project, entry["instance_id"], entry["mode"], registry=entry["resource_registry"], active_only=False)
-            if current["revision"] != entry["location_revision"] or current["metadata"] != entry["engraving_json"] or current["image"] != entry["output_png"]:
-                raise ValueError("Registered engraving removal selection is stale")
-            metadata_files.append(current["metadata"])
-            canonical_assets.append(current["image"])
-            if include_provenance:
-                blocking.append("Immutable registered generation evidence cannot be removed with a publication")
-            continue
-        metadata_files.append(entry["engraving_json"])
-
-        output = entry.get("output_png")
-        if output and Path(output).is_file():
-            canonical_assets.append(Path(output))
-        else:
-            warnings.append(
-                f"canonical asset already missing for {entry['label']}/{entry['object_id']}"
-                f"/{entry['mode']}"
-            )
-
-        request = entry["mode_dir"] / "request.json"
-        if request.is_file():
-            metadata_files.append(request)
-        raw = entry["mode_dir"] / "raw.png"
-        if raw.is_file():
-            canonical_assets.append(raw)
-
-        if include_provenance:
-            for run_dir in provenance_dirs_for(entry):
-                provenance_roots.append(run_dir)
-                provenance_files.extend(
-                    sorted(p for p in run_dir.rglob("*") if p.is_file())
-                )
-
-    targets = canonical_assets + metadata_files + provenance_files
-    book_hits = book_dependencies_for(project, targets)
-    for hit in book_hits:
-        blocking.append(
-            f"book {hit['book']!r} layer {hit['layer_id']} references "
-            f"{hit['key']}={hit['value']!r}"
-        )
-
-    index_records = _index_record_counts(project, entries)
-
-    return {
-        "selected": len([e for e in entries if not e.get("unreadable")]),
-        "media_types": sorted(media_types),
-        "canonical_assets": canonical_assets,
-        "metadata_files": metadata_files,
-        "provenance_roots": provenance_roots,
-        "provenance_files": provenance_files,
-        "index_records": index_records,
-        "book_dependencies": book_hits,
-        "warnings": warnings,
-        "blocking": blocking,
-        "safe": not blocking,
-        "include_provenance": include_provenance,
-        "registered_entries": [entry for entry in entries if entry.get("resource_registry")],
-        "execution_supported": not any(entry.get("resource_registry") for entry in entries),
-        "execution_limitation": "Registered retirement requires coordinated journaled location/lifecycle commits; this exact-pair plan never removes immutable runs or identities." if any(entry.get("resource_registry") for entry in entries) else None,
-    }
+        row = next(row for row in plan["resources"] if
+                   row["instance_id"] == entry["instance_id"] and row["mode"] == entry["mode"])
+        if (row["revision"] != entry["location_revision"]
+                or Path(plan["project"]) / row["record_path"] != entry["engraving_json"]
+                or Path(plan["project"]) / row["image_path"] != entry["output_png"]):
+            raise ValueError("Registered engraving removal selection is stale")
+    if include_provenance:
+        plan["blocking"].append("Immutable registered generation evidence is retained")
+        plan["safe"] = False
+    plan["registered_entries"] = entries
+    return plan
 
 
-def _index_record_counts(project: Path, entries: list[dict]) -> dict:
-    """Count index rows that currently represent *entries*.
 
-    Matching uses the record's own ``engraving.json`` path, stored
-    project-relative in the payload.  The indexed ``title`` column holds a
-    display title with the ``{tmdb-…}`` suffix stripped, so it cannot be
-    matched against the catalog directory name.
-    """
-    from services.illustration_index import load_index, query_page
 
-    counts: dict = {"matched": 0, "by_media_type": {}, "index_status": {}}
-    by_media: dict[str, list[dict]] = {}
-    for entry in entries:
-        if entry.get("unreadable"):
-            continue
-        by_media.setdefault(entry["media_type"], []).append(entry)
+def apply_removal(project_path, plan, *, force=False, approved=False, interrupt=None):
+    """Execute a revalidated plan; blockers cannot be bypassed by force."""
+    from uuid import uuid4
+    from data.resource_storage import ResourceStore
 
-    for media_type, group in by_media.items():
-        status = load_index(project, "engravings", media_type)
-        counts["index_status"][media_type] = status.get("status")
-        if not status.get("usable"):
-            continue
-        matched = 0
-        for entry in group:
+    if not plan.get("resources"):
+        if any(plan.get(key) for key in ("canonical_assets", "metadata_files")):
+            raise ValueError("Removal requires exact registered resources")
+        return {"removed_files": 0, "removed_dirs": 0, "errors": [], "invalidated": []}
+    if not plan["safe"]:
+        raise ValueError("Removal blocked: " + "; ".join(plan["blocking"]))
+    store = ResourceStore(project_path, plan["registry"], approved=approved)
+    if str(store.project) != plan["project"]:
+        raise ValueError("Removal plan belongs to another project")
+    operation_ids = []
+    groups = {}
+    for row in plan["resources"]:
+        groups.setdefault(row["instance_id"], []).append(row)
+    for instance_id, rows in groups.items():
+        with store.transaction() as database:
+            fresh = plan_resource_removal(store.project, [
+                {"instance_id": instance_id, "kind": row["kind"], "mode": row["mode"]}
+                for row in rows
+            ], registry=store.registry, include_engravings=any(row["kind"] == "silhouettes" for row in rows))
+            if not fresh["safe"] or fresh["resources"] != rows:
+                raise ValueError("Removal selection or dependencies changed after planning")
+            database.execute("BEGIN IMMEDIATE")
+            store.enable_removal(database)
+            operation_id = uuid4().hex
+            database.execute("INSERT INTO publication_operations VALUES(?,?,?,?,?,?)",
+                             (operation_id, instance_id, "resource-removal", "", "prepared",
+                              json.dumps({"resources": rows})))
+            database.commit()
             try:
-                record_path = str(Path(entry["engraving_json"]).relative_to(project))
-            except ValueError:
-                record_path = str(entry["engraving_json"])
-            page = query_page(
-                project,
-                "engravings",
-                media_type,
-                record_path=record_path,
-                limit=1,
-            )
-            matched += int(page.get("total") or 0)
-        counts["by_media_type"][media_type] = matched
-        counts["matched"] += matched
-    return counts
-
-
-def apply_removal(project_path: str | Path, plan: dict, *, force: bool = False) -> dict:
-    """Execute a plan produced by :func:`plan_removal`.
-
-    Refuses to run an unsafe plan unless *force* is set.  Never rebuilds the
-    index: it only invalidates it, so the index is regenerated by the normal
-    ``crossing index illustration`` rebuild.
-    """
-    from services.illustration_index import invalidate_index
-
-    project = _project(project_path)
-    if plan.get("registered_entries"):
-        raise ValueError("Registered publication retirement requires controlled location commits; physical removal is deferred")
-    if not plan.get("safe") and not force:
-        raise RuntimeError(
-            "Refusing to apply an unsafe removal plan:\n  "
-            + "\n  ".join(plan.get("blocking", []))
-        )
-
-    removed_files = 0
-    removed_dirs = 0
-    errors: list[str] = []
-
-    for path in plan.get("canonical_assets", []) + plan.get("metadata_files", []):
-        try:
-            Path(path).unlink(missing_ok=True)
-            removed_files += 1
-        except OSError as exc:
-            errors.append(f"{path}: {exc}")
-
-    for run_dir in plan.get("provenance_roots", []):
-        try:
-            shutil.rmtree(run_dir, ignore_errors=False)
-            removed_dirs += 1
-        except OSError as exc:
-            errors.append(f"{run_dir}: {exc}")
-
-    # Drop mode directories that are now empty; never touch anything above them.
-    for path in plan.get("metadata_files", []):
-        parent = Path(path).parent
-        try:
-            if parent.is_dir() and not any(parent.iterdir()):
-                parent.rmdir()
-                removed_dirs += 1
-        except OSError:
-            pass
-
-    for media_type in plan.get("media_types", []):
-        invalidate_index(project, "engravings", media_type)
-
-    return {
-        "removed_files": removed_files,
-        "removed_dirs": removed_dirs,
-        "errors": errors,
-        "invalidated": list(plan.get("media_types", [])),
-    }
+                if interrupt:
+                    interrupt("prepared")
+                resume_removal(store.project, store.registry, operation_id, approved=True, interrupt=interrupt)
+            except (OSError, ValueError, KeyboardInterrupt) as error:
+                error.add_note(f"Removal operation {operation_id}; resume through publication recovery or --resume {operation_id} --apply --approved-resource-edit")
+                raise
+        operation_ids.append(operation_id)
+    return {"operation_ids": operation_ids, "removed_files": 2 * len(plan["resources"]),
+            "removed_dirs": 0, "errors": [],
+            "invalidated": sorted({row["kind"] + ":" + row["media_type"] for row in plan["resources"]})}
 
 
 # ---------------------------------------------------------------------------
@@ -671,23 +555,6 @@ def doctor(project_path: str | Path, *, media_type: str | None = None, registry=
                     REPAIRABLE, "indexed_missing_file",
                     f"{current} index record points at a missing file: {output}",
                 ))
-
-    # Local runs that were generated but never published.
-    for run_dir in (orphan_provenance_dirs(project, media_type) if registry is None else []):
-        findings.append(_finding(
-            WARNING, "unpublished_run",
-            f"local run exists but was never published as an Illustration: {run_dir}",
-        ))
-
-    # Provenance still using the pre-mode-aware layout.
-    from services.engraving_local_paths import find_legacy_runs
-
-    for run_json in (find_legacy_runs(project, media_type) if registry is None else []):
-        findings.append(_finding(
-            WARNING, "legacy_provenance_layout",
-            f"local run still uses the pre-mode-aware layout and should be migrated: "
-            f"{run_json.parent}",
-        ))
 
     # Book integrity.
     refs = book_references(project)

@@ -94,6 +94,9 @@ def test_cli_index_stats_stale_cache_reports_stale_without_recomputing(tmp_path,
 
 
 def test_cli_index_stats_force_recomputes_even_with_valid_cache(tmp_path, capsys):
+    from tool.project_access import enroll, canonical_registry
+    enroll(tmp_path, approved=True)
+    registry = canonical_registry(tmp_path)
     cache_path = corpus_stats_cache_path(str(tmp_path))
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     cache_path.write_text(
@@ -108,7 +111,7 @@ def test_cli_index_stats_force_recomputes_even_with_valid_cache(tmp_path, capsys
     ):
         cli._index_stats(Namespace(json=True, verbose=False, force=True))
 
-    get_stats.assert_called_once_with(str(tmp_path))
+    get_stats.assert_called_once_with(str(tmp_path), registry=registry)
     assert json.loads(capsys.readouterr().out) == fresh_stats
     assert json.loads(cache_path.read_text())["stats"] == fresh_stats
 
@@ -117,15 +120,11 @@ def test_cli_index_stats_force_recomputes_even_with_valid_cache(tmp_path, capsys
 def embedding_registry(tmp_path):
     import numpy as np
     from data import resource_locations as locations
-    from data.resource_storage import ResourceStore, adopt_registry, digest
+    from data.resource_storage import ResourceStore, digest
     from services.resource_publication import publish_annotation_collection
-    from services.silhouette_canonical_identity import InstanceRegistry, RESEARCH
-
-    proposal = InstanceRegistry(tmp_path, tmp_path / RESEARCH / "proposal.sqlite3")
-    proposal_path = proposal.path
-    proposal.close()
-    registry = tmp_path / "data/indexes/resources.sqlite3"
-    adopt_registry(tmp_path, proposal_path, registry, exceptions=[], approved=True)
+    from tool.project_access import enroll, canonical_registry
+    enroll(tmp_path, approved=True)
+    registry = canonical_registry(tmp_path)
     metadata = tmp_path / "data/metadata/movie.json"
     metadata.parent.mkdir(parents=True)
     records = [{"filename": name + ".mp4", "media_id": "tmdb_" + str(number)}
@@ -150,7 +149,7 @@ def embedding_registry(tmp_path):
                             "npy": {"filename": target.name, "path": str(target.relative_to(tmp_path)),
                                     "hash": "sha256:" + digest(target), "shape": [1, 2], "dtype": "float32"}}
                 locations.annotation_path(tmp_path, filename, "movie", manifest_suffix).write_text(json.dumps(manifest))
-        store.commit_annotation_layout(record, "movie", "legacy-v1")
+        store.commit_annotation_layout(record, "movie", "media-first-v1")
     commitment = locations.annotation_commitment(tmp_path, "stale.mp4", "movie", registry)
     source = locations.annotation_path(tmp_path, "stale.mp4", "movie")
     content = json.loads(source.read_text())
@@ -287,13 +286,13 @@ def test_embedding_collection_binding_fails_closed(embedding_registry):
         _embedding_inventory_stats(project, registry)
 
 
-def test_embedding_legacy_statistics_compatibility(embedding_registry):
+def test_embedding_statistics_resolve_the_permanent_context(embedding_registry):
     from services.corpus_stats import get_corpus_stats
     project, registry = embedding_registry
     result = get_corpus_stats(project)
-    assert result["embeddings"] == result["frame_embeddings"] == 2
-    assert "annotation_embedding_inventory" not in result
-    assert "frame_embedding_inventory" not in result
+    assert result == get_corpus_stats(project, registry=registry)
+    assert "annotation_embedding_inventory" in result
+    assert "frame_embedding_inventory" in result
 
 
 def test_embedding_cached_cli_consumer_compatibility(embedding_registry, monkeypatch, capsys):

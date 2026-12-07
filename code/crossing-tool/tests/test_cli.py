@@ -10,6 +10,56 @@ import pytest
 import cli
 
 
+@pytest.mark.parametrize("arguments", [
+    ["migration", "status"],
+    ["index", "annotations", "migrate-names"],
+    ["annotate", "migrate"],
+    ["shotlist", "migrate"],
+    ["engraving", "migrate-provenance"],
+])
+def test_retired_migration_commands_are_resource_free_errors(
+    arguments, resource_free_cli, monkeypatch, capsys,
+):
+    monkeypatch.setattr(sys, "argv", ["crossing", *arguments])
+    with pytest.raises(SystemExit) as result:
+        cli.main()
+    assert result.value.code == 2
+    assert "usage: crossing" in capsys.readouterr().err
+    resource_free_cli.assert_not_called()
+
+
+@pytest.mark.parametrize("options, error", [
+    ([], "--provider"),
+    (["--provider", "prepare"], "invalid choice"),
+])
+def test_engraving_generation_requires_explicit_supported_provider(
+    options, error, resource_free_cli, monkeypatch, capsys,
+):
+    monkeypatch.setattr(sys, "argv", ["crossing", "engraving", "generate", "--source", "silhouette.json", *options])
+    with pytest.raises(SystemExit) as result:
+        cli.main()
+    assert result.value.code == 2
+    assert error in capsys.readouterr().err
+    resource_free_cli.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["silhouette", "engraving"])
+@pytest.mark.parametrize("options, error", [
+    (["--instance-id", "bad"], "instance"),
+    (["--resume", "operation"], "--apply"),
+    (["--resume", "operation", "--apply"], "--approved-resource-edit"),
+])
+def test_resource_removal_argument_errors_are_resource_free(
+    kind, options, error, resource_free_cli, monkeypatch, capsys,
+):
+    monkeypatch.setattr(sys, "argv", ["crossing", kind, "remove", *options])
+    with pytest.raises(SystemExit) as result:
+        cli.main()
+    assert result.value.code == 2
+    assert error in capsys.readouterr().err.lower()
+    resource_free_cli.assert_not_called()
+
+
 def _registered_parsers():
     pending = [((), cli.build_parser(read_preferences=False))]
     while pending:
@@ -94,7 +144,6 @@ def test_root_command_displays_help_without_resources(resource_free_cli, monkeyp
 
 @pytest.mark.parametrize("arguments, missing", [
     (["book", "new"], "slug"),
-    (["migration", "status"], "--project"),
     (["tool", "model", "set"], "role, name"),
     (["shotlist", "show", "shot"], "index"),
 ])
@@ -375,7 +424,7 @@ def test_bare_visualizer_dispatches_to_project(monkeypatch):
 def test_top_level_help_lists_commands_alphabetically(capsys):
     commands = [
         "annotate", "backup", "book", "catalog", "engraving", "generate", "index",
-        "media", "migration", "search", "shotlist", "silhouette", "subtitles",
+        "media", "search", "shotlist", "silhouette", "subtitles",
         "sync", "tool", "visualizer",
     ]
     parser = cli.build_parser()

@@ -1,5 +1,7 @@
 import shutil
 import json
+import builtins
+import sqlite3
 import threading
 import inspect
 from argparse import Namespace
@@ -56,8 +58,8 @@ def test_book_operations_refuse_before_io(tmp_path, name, arguments):
 
 @pytest.mark.parametrize("module,names", [
     ("data.metadata", "set_metadata prune_metadata save_json_metadata upsert_json_record migrate_csv_to_json check_metadata_sync"),
-    ("data.shotlist", "list_shotlists write_shotlist annotate_shot annotate_scene migrate_shotlist_fields"),
-    ("data.annotate", "find_latest_prompt load_system_prompt load_user_prompt load_label_list_fields write_annotation_aggregate migrate_annotations_to_stable_ids reindex_annotations_for_merge reindex_annotations_for_split remove_file_annotations"),
+    ("data.shotlist", "list_shotlists write_shotlist annotate_shot annotate_scene"),
+    ("data.annotate", "find_latest_prompt load_system_prompt load_user_prompt load_label_list_fields write_annotation_aggregate reindex_annotations_for_merge reindex_annotations_for_split remove_file_annotations"),
     ("services.illustration_index", "invalidate_index rebuild_all query_facets query_field_counts query_shot_type_counts query_page resolve_record_destination query_untyped_records"),
     ("data.resource_locations", "project_file registered_instance current_location resolve_annotation annotation_context_token annotation_commitment annotation_artifacts"),
     ("generators.composition", "build_tableau"),
@@ -96,8 +98,7 @@ def test_enrollment_and_persistent_inspection_ownership(tmp_path):
     assert access.status(tmp_path)["state"] == "maintenance"
     with pytest.raises(access.MaintenanceError):
         owner.inspect()
-    with pytest.raises(access.MaintenanceError, match="release is unavailable"):
-        access.release_maintenance(tmp_path)
+    assert access.status(tmp_path)["state"] == "maintenance"
 
 
 def test_lazy_enumeration_created_before_closure_cannot_start(tmp_path):
@@ -218,7 +219,7 @@ def test_cli_refuses_before_dispatch(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["crossing", "tool", "version"])
     with pytest.raises(SystemExit, match="Project access refused"):
         cli.main()
-    parser.assert_called_once_with(migration_only=False, read_preferences=False)
+    parser.assert_called_once_with(read_preferences=False)
 
 
 @pytest.mark.parametrize("configured", [False, True])
@@ -264,10 +265,12 @@ def test_cli_path_open_target_is_initialized_normally(tmp_path, monkeypatch, ver
     cli.main()
     assert prefs.get("path") == str(target)
     assert (target / "preferences" / "version.txt").read_text() == (version or cli._TOOL_VERSION) + "\n"
-    assert access.status(target)["state"] == "legacy"
-    with pytest.raises(access.MaintenanceError, match="explicitly enrolled"):
-        with access.maintenance(target, "fixture", approved=True):
-            pytest.fail("ordinary selection must not enroll a project")
+    assert access.status(target)["state"] == "open"
+    assert access.canonical_registry(target) == target / access.CANONICAL_REGISTRY
+    assert not (target / "data/silhouettes/catalog").exists()
+    assert not (target / "data/engravings/catalog").exists()
+    with access.maintenance(target, "fixture", approved=True) as owner:
+        assert owner.inspect()["state"] == "maintenance"
 
 
 @pytest.mark.parametrize("kind", ["missing", "file"])
@@ -329,6 +332,121 @@ def test_cli_path_target_lease_spans_preference_update_and_version_io(tmp_path, 
         pass
 
 
+@pytest.fixture
+def canonical_control(tmp_path):
+    access.enroll(tmp_path, approved=True)
+    return tmp_path
+
+
+@pytest.fixture
+def canonical_project(canonical_control):
+    return canonical_control
+
+
+def _forbid_migration_imports(monkeypatch):
+    original = builtins.__import__
+    forbidden = {
+        "services.resource_integration", "services.resource_graph", "services.resource_rename",
+        "services.resource_migration", "services.migration_authorization", "services.migration_interface",
+    }
+
+    def guarded(name, globals=None, locals=None, fromlist=(), level=0):
+        requested = {name, *(name + "." + item for item in fromlist or ())}
+        assert requested.isdisjoint(forbidden), f"Historical import: {requested & forbidden}"
+        return original(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", guarded)
+
+
+
+
+def test_canonical_admission_needs_no_historical_evidence(canonical_project, monkeypatch):
+    from data import resource_storage
+
+    _forbid_migration_imports(monkeypatch)
+    read = Mock(wraps=access._read)
+    digest = Mock(side_effect=AssertionError("Admission authenticated resource bytes"))
+    monkeypatch.setattr(access, "_read", read)
+    monkeypatch.setattr(resource_storage, "digest", digest)
+    with access.operation(canonical_project):
+        assert access.canonical_registry(canonical_project) == canonical_project / access.CANONICAL_REGISTRY
+    with access.session(canonical_project):
+        assert access.status(canonical_project)["state"] == "open"
+    assert {call.args[1] for call in read.call_args_list} == {
+        access.ANCHOR, "state.json", access.CANONICAL_CONTEXT,
+    }
+    digest.assert_not_called()
+
+
+@pytest.mark.parametrize("damage", [
+    "missing-context", "context-project", "registry-path", "layout", "registry-inode",
+    "registry-project", "storage-schema", "registry-replacement", "missing-registry", "symlink",
+])
+def test_canonical_binding_failures_are_rejected(canonical_project, damage):
+    registry = canonical_project / access.CANONICAL_REGISTRY
+    with access._root(canonical_project) as (_path, root), access._control(root) as control:
+        context = access._read(control, access.CANONICAL_CONTEXT)
+        if damage == "missing-context":
+            (canonical_project / access.CONTROL / access.CANONICAL_CONTEXT).unlink()
+        elif damage in ("context-project", "registry-path", "layout", "registry-inode"):
+            key, value = {
+                "context-project": ("project", str(canonical_project / "different")),
+                "registry-path": ("registry", "data/indexes/different.sqlite3"),
+                "layout": ("layout", "legacy-v1"),
+                "registry-inode": ("registry_inode", context["registry_inode"] + 1),
+            }[damage]
+            access._write(control, access.CANONICAL_CONTEXT, {**context, key: value})
+    if damage in ("registry-project", "storage-schema"):
+        with sqlite3.connect(registry) as database:
+            database.execute("UPDATE meta SET value=? WHERE key=?", (
+                str(canonical_project / "different") if damage == "registry-project" else "0",
+                "project" if damage == "registry-project" else "storage_schema_version",
+            ))
+    elif damage in ("registry-replacement", "symlink"):
+        previous = registry.with_name("previous.sqlite3")
+        registry.rename(previous)
+        if damage == "symlink":
+            registry.symlink_to(previous)
+        else:
+            shutil.copyfile(previous, registry)
+    elif damage == "missing-registry":
+        registry.unlink()
+    with pytest.raises((access.MaintenanceError, ValueError, FileNotFoundError)):
+        access.canonical_registry(canonical_project)
+
+
+def test_canonical_nested_operations_reuse_one_lease(canonical_project, monkeypatch):
+    state = Mock(wraps=access._state)
+    monkeypatch.setattr(access, "_state", state)
+    with access.operation(canonical_project):
+        lease = access._held.get()
+        with access.operation(canonical_project):
+            access.canonical_registry(canonical_project)
+            assert access._held.get() == lease
+    assert state.call_count == 2
+    assert access._held.get() == ()
+
+
+def test_canonical_project_substitution_is_rejected(canonical_project):
+    with access.operation(canonical_project):
+        previous = canonical_project.with_name(canonical_project.name + "-previous")
+        canonical_project.rename(previous)
+        shutil.copytree(previous, canonical_project)
+        with pytest.raises(access.MaintenanceError, match="identity|substituted"):
+            with access.operation(canonical_project):
+                pytest.fail("substituted canonical project reused a lease")
+
+
+
+
+
+
+
+
+
+
+
+
 def _process_fixture(root, pid, arguments, cwd, parent=1):
     directory = root / str(pid)
     directory.mkdir(parents=True)
@@ -339,413 +457,50 @@ def _process_fixture(root, pid, arguments, cwd, parent=1):
     return directory
 
 
-@pytest.fixture
-def preflight_proc(tmp_path, monkeypatch):
-    from services import maintenance_preflight
-
-    root = tmp_path / "proc"
-    root.mkdir()
-    monkeypatch.setattr(maintenance_preflight, "_PROC_ROOT", root)
-    return root
-
-
-def _user_manager_fixture(root, monkeypatch, *, readable=False):
-    from services import maintenance_preflight
-
-    directory = _process_fixture(root, 123, ["/usr/lib/systemd/systemd", "--user"], "/")
-    path = directory / "stat"
-    path.write_text(path.read_text().replace("(fixture)", "(systemd)"))
-    (directory / "cgroup").write_text(
-        f"0::/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/init.scope\n"
-    )
-    readlink = maintenance_preflight.os.readlink
-
-    def inspect_link(path, *args, **kwargs):
-        if Path(path) == directory / "cwd" and not readable:
-            raise PermissionError("fixture daemon is not dumpable")
-        return readlink(path, *args, **kwargs)
-
-    monkeypatch.setattr(maintenance_preflight.os, "readlink", inspect_link)
-    return directory
-
-
-@pytest.mark.parametrize("readable", [False, True])
-def test_preflight_identifies_unrelated_user_manager(preflight_proc, monkeypatch, tmp_path, readable):
-    from services import maintenance_preflight
-
-    _user_manager_fixture(preflight_proc, monkeypatch, readable=readable)
-    result = maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True)
-    assert result["checked_processes"] == 1
-    assert result["mutation_authorized"] is False
-
-
-@pytest.mark.parametrize("changed", ["arguments", "comm", "parent", "cgroup", "missing_cgroup", "unreadable_cgroup"])
-def test_preflight_unreadable_manager_requires_independent_evidence(preflight_proc, monkeypatch, tmp_path, changed):
-    from services import maintenance_preflight
-
-    directory = _user_manager_fixture(preflight_proc, monkeypatch)
-    if changed == "arguments":
-        (directory / "cmdline").write_bytes(b"python3\0cli.py\0index\0")
-    elif changed == "comm":
-        path = directory / "stat"
-        path.write_text(path.read_text().replace("(systemd)", "(python3)"))
-    elif changed == "parent":
-        path = directory / "stat"
-        path.write_text(path.read_text().replace(") S 1 ", ") S 42 "))
-    elif changed == "cgroup":
-        (directory / "cgroup").write_text("0::/user.slice/app.slice\n")
-    elif changed == "missing_cgroup":
-        (directory / "cgroup").unlink()
-    else:
-        read = maintenance_preflight._read
-
-        def denied(path):
-            if path.name == "cgroup":
-                raise PermissionError("unreadable service membership")
-            return read(path)
-
-        monkeypatch.setattr(maintenance_preflight, "_read", denied)
-    with pytest.raises(access.MaintenanceError):
-        maintenance_preflight._snapshot(())
-
-
-@pytest.mark.parametrize("changed", ["pid_reuse", "exec", "comm_change", "service_move", "termination"])
-def test_preflight_unreadable_manager_rechecks_identity(preflight_proc, monkeypatch, tmp_path, changed):
-    from services import maintenance_preflight
-
-    directory = _user_manager_fixture(preflight_proc, monkeypatch)
-    read = maintenance_preflight._read
-    counts = {}
-
-    def changing(path):
-        counts[path.name] = counts.get(path.name, 0) + 1
-        if path.name == "stat" and counts[path.name] == 2:
-            if changed == "termination":
-                for entry in directory.iterdir():
-                    entry.unlink()
-                directory.rmdir()
-                raise FileNotFoundError("process exited")
-            if changed == "pid_reuse":
-                return read(path).rsplit(b" ", 1)[0] + b" 99999"
-            if changed == "comm_change":
-                return read(path).replace(b"(systemd)", b"(python3)")
-        if changed == "exec" and path.name == "cmdline" and counts[path.name] == 2:
-            return b"python3\0cli.py\0index\0"
-        if changed == "service_move" and path.name == "cgroup" and counts[path.name] == 2:
-            return b"0::/other.service\n"
-        return read(path)
-
-    monkeypatch.setattr(maintenance_preflight, "_read", changing)
-    if changed == "termination":
-        assert maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True)["checked_processes"] == 0
-    else:
-        with pytest.raises(access.MaintenanceError, match="identity changed"):
-            maintenance_preflight._snapshot(())
-
-
-def test_preflight_operator_known_manager_still_blocks(preflight_proc, monkeypatch, tmp_path):
-    from services import maintenance_preflight
-
-    _user_manager_fixture(preflight_proc, monkeypatch)
-    with pytest.raises(access.MaintenanceBusy, match="remain: 123"):
-        maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True, known_pids=[123])
-
-
-def test_preflight_unreadable_unknown_process_is_not_certified(preflight_proc, monkeypatch, tmp_path):
-    from services import maintenance_preflight
-
-    directory = _user_manager_fixture(preflight_proc, monkeypatch)
-    (directory / "cmdline").write_bytes(b"/usr/bin/unknown-daemon\0")
-    diagnostics = []
-    processes = maintenance_preflight._snapshot((), diagnostics=diagnostics)
-    assert diagnostics
-    assert not processes[123].get("unrelated_user_manager")
-    assert processes[123]["partial_inspection"]
-
-
-def _sd_pam_fixture(root, monkeypatch):
-    from services import maintenance_preflight
-
-    parent = _user_manager_fixture(root, monkeypatch)
-    child = _process_fixture(root, 124, ["(sd-pam)"], "/", parent=123)
-    path = child / "stat"
-    path.write_text(path.read_text().replace("(fixture)", "((sd-pam))"))
-    (child / "cgroup").write_bytes((parent / "cgroup").read_bytes())
-    readlink = maintenance_preflight.os.readlink
-
-    def inspect_link(path, *args, **kwargs):
-        if Path(path) == child / "cwd":
-            raise PermissionError("fixture PAM helper is not dumpable")
-        return readlink(path, *args, **kwargs)
-
-    monkeypatch.setattr(maintenance_preflight.os, "readlink", inspect_link)
-    return parent, child
-
-
-def test_preflight_accepts_parent_verified_sd_pam(tmp_path, preflight_proc, monkeypatch):
-    from services import maintenance_preflight
-
-    _sd_pam_fixture(preflight_proc, monkeypatch)
-    result = maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True)
-    assert result["checked_processes"] == 2
-    assert result["mutation_authorized"] is False
-
-
-@pytest.mark.parametrize("changed", ["parent_argv", "parent_comm", "parent_group", "parent_missing",
-                                     "parent_newer", "parent_uid", "child_uid", "child_argv", "child_comm", "child_group"])
-def test_preflight_sd_pam_requires_verified_relationship(tmp_path, preflight_proc, monkeypatch, changed):
-    from services import maintenance_preflight
-
-    parent, child = _sd_pam_fixture(preflight_proc, monkeypatch)
-    if changed == "parent_missing":
-        for path in parent.iterdir():
-            path.unlink()
-        parent.rmdir()
-    elif changed in ("parent_uid", "child_uid"):
-        original = Path.stat
-        target = parent if changed == "parent_uid" else child
-
-        def changed_stat(path, *args, **kwargs):
-            result = original(path, *args, **kwargs)
-            if path == target:
-                from types import SimpleNamespace
-                return SimpleNamespace(st_uid=os.getuid() + 1)
-            return result
-
-        monkeypatch.setattr(Path, "stat", changed_stat)
-    else:
-        target = parent if changed.startswith("parent_") else child
-        if changed.endswith("argv"):
-            (target / "cmdline").write_bytes(b"python3\0cli.py\0index\0")
-        elif changed.endswith("comm"):
-            path = target / "stat"
-            path.write_text(path.read_text().replace("(systemd)", "(python3)").replace("((sd-pam))", "(python3)"))
-        elif changed.endswith("group"):
-            (target / "cgroup").write_text("0::/other.service\n")
-        else:
-            path = parent / "stat"
-            path.write_text(path.read_text().rsplit(" ", 1)[0] + " 99999")
-    with pytest.raises(access.MaintenanceError):
-        maintenance_preflight._snapshot((124,))
-
-
-@pytest.mark.parametrize("target", ["parent", "child"])
-@pytest.mark.parametrize("record", ["stat", "cmdline", "cgroup"])
-@pytest.mark.parametrize("failure", ["missing", "unreadable"])
-def test_preflight_sd_pam_rejects_missing_or_unreadable_evidence(tmp_path, preflight_proc, monkeypatch, target, record, failure):
-    from services import maintenance_preflight
-
-    parent, child = _sd_pam_fixture(preflight_proc, monkeypatch)
-    path = (parent if target == "parent" else child) / record
-    read = maintenance_preflight._read
-
-    def denied(source):
-        if source == path:
-            if failure == "missing":
-                raise FileNotFoundError("required evidence missing")
-            raise PermissionError("required evidence denied")
-        return read(source)
-
-    monkeypatch.setattr(maintenance_preflight, "_read", denied)
-    with pytest.raises(access.MaintenanceError):
-        maintenance_preflight._snapshot(())
-
-
-@pytest.mark.parametrize("target", ["parent", "child"])
-@pytest.mark.parametrize("record", ["stat", "cmdline", "cgroup"])
-def test_preflight_sd_pam_rechecks_parent_and_child(tmp_path, preflight_proc, monkeypatch, target, record):
-    from services import maintenance_preflight
-
-    parent, child = _sd_pam_fixture(preflight_proc, monkeypatch)
-    read = maintenance_preflight._read
-    calls = []
-    path = (parent if target == "parent" else child) / record
-
-    def changing(source):
-        value = read(source)
-        if source == path:
-            calls.append(source)
-            if len(calls) >= 2:
-                if record == "stat":
-                    return value.rsplit(b" ", 1)[0] + b" 99999"
-                if record == "cmdline":
-                    return b"python3\0cli.py\0index\0"
-                return b"0::/other.service\n"
-        return value
-
-    monkeypatch.setattr(maintenance_preflight, "_read", changing)
-    with pytest.raises(access.MaintenanceError):
-        maintenance_preflight._snapshot(())
-
-
-def test_preflight_operator_known_sd_pam_still_blocks(tmp_path, preflight_proc, monkeypatch):
-    from services import maintenance_preflight
-
-    _sd_pam_fixture(preflight_proc, monkeypatch)
-    with pytest.raises(access.MaintenanceBusy, match="124"):
-        maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True, known_pids=[124])
-
-
-@pytest.mark.parametrize("crossing_active", [False, True])
-def test_single_operator_unreadable_infrastructure_is_diagnostic(
-    tmp_path, preflight_proc, monkeypatch, crossing_active,
-):
-    from services import maintenance_preflight
-
-    infrastructure = _process_fixture(preflight_proc, 120, ["/usr/bin/ssh-agent", "-D"], "/")
-    readlink = maintenance_preflight.os.readlink
-
-    def denied(path, *args, **kwargs):
-        if Path(path) == infrastructure / "cwd":
-            raise PermissionError("ordinary SSH infrastructure")
-        return readlink(path, *args, **kwargs)
-
-    monkeypatch.setattr(maintenance_preflight.os, "readlink", denied)
-    if crossing_active:
-        _process_fixture(preflight_proc, 124, ["crossing", "index", "illustration"], tmp_path)
-        with pytest.raises(access.MaintenanceBusy, match="124"):
-            maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True)
-    else:
-        result = maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True)
-        assert result["survey_complete"] is False
-        assert result["diagnostics"]
-        assert result["mutation_authorized"] is False
-
-
-def test_single_operator_missing_survey_is_diagnostic(tmp_path, preflight_proc):
-    from services import maintenance_preflight
-
-    preflight_proc.rmdir()
-    result = maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True)
-    assert result["survey_complete"] is False
-    assert result["diagnostics"]
-    assert result["mutation_authorized"] is False
-
-
-@pytest.mark.parametrize("known_job", [False, True])
-def test_single_operator_unreadable_command_information(tmp_path, preflight_proc, monkeypatch, known_job):
-    from services import maintenance_preflight
-
-    _process_fixture(preflight_proc, 123, ["unknown"], "/")
-    read = maintenance_preflight._read
-
-    def denied(path):
-        if path.name == "cmdline":
-            raise PermissionError("command is unavailable")
-        return read(path)
-
-    monkeypatch.setattr(maintenance_preflight, "_read", denied)
-    if known_job:
-        with pytest.raises(access.MaintenanceBusy, match="123"):
-            maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True, known_pids=[123])
-    else:
-        assert maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True)["diagnostics"]
-
-
-def test_single_operator_known_command_blocks_with_unreadable_cwd(tmp_path, preflight_proc, monkeypatch):
-    from services import maintenance_preflight
-
-    process = _process_fixture(preflight_proc, 123, ["crossing", "engraving", "local-batch"], tmp_path)
-    readlink = maintenance_preflight.os.readlink
-
-    def denied(path, *args, **kwargs):
-        if Path(path) == process / "cwd":
-            raise PermissionError("cwd is unavailable")
-        return readlink(path, *args, **kwargs)
-
-    monkeypatch.setattr(maintenance_preflight.os, "readlink", denied)
-    with pytest.raises(access.MaintenanceBusy, match="123"):
-        maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True)
-
-
-@pytest.mark.parametrize("job_present", [False, True])
-def test_single_operator_explicit_job_after_truncated_survey(
-    tmp_path, preflight_proc, monkeypatch, job_present,
-):
-    from services import maintenance_preflight
-
-    _process_fixture(preflight_proc, 120, ["unrelated"], "/")
-    _process_fixture(preflight_proc, 121, ["unrelated"], "/")
-    if job_present:
-        _process_fixture(preflight_proc, 123, ["custom-job"], "/")
-    monkeypatch.setattr(maintenance_preflight, "_MAX_PROCESSES", 1)
-    if job_present:
-        with pytest.raises(access.MaintenanceBusy, match="123"):
-            maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True, known_pids=[123])
-    else:
-        result = maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True, known_pids=[123])
-        assert result["diagnostics"]
-        assert result["mutation_authorized"] is False
-
-
-def test_single_operator_diagnostics_do_not_supply_exclusive_owner(preflight_proc):
-    from services import maintenance_preflight
-
-    preflight_proc.rmdir()
-    with pytest.raises(access.MaintenanceError, match="exclusive inspection ownership"):
-        maintenance_preflight.check_quiescence(None, clients_stopped=True)
-
-
-def test_preflight_clean_shutdown_is_inspection_only(tmp_path, preflight_proc):
-    from services.maintenance_preflight import check_quiescence
-
-    access.enroll(tmp_path, approved=True)
-    with access.maintenance(tmp_path, "fixture", approved=True) as owner:
-        result = check_quiescence(owner, clients_stopped=True)
-        assert result["checked_processes"] == 0
-        assert result["mutation_authorized"] is False
-        with pytest.raises(access.IncompleteCoverage):
-            owner.require_resource_mutation()
-        with pytest.raises(access.MaintenanceClosed):
-            with access.operation(tmp_path):
-                pytest.fail("preflight reopened ordinary access")
-    with pytest.raises(access.MaintenanceError, match="release is unavailable"):
-        access.release_maintenance(tmp_path)
-    with pytest.raises(access.MaintenanceError, match="no longer owned"):
-        check_quiescence(owner, clients_stopped=True)
-
-
-@pytest.mark.parametrize("acknowledgement", [False, None, 1, "yes"])
-def test_preflight_requires_explicit_acknowledgement(tmp_path, preflight_proc, acknowledgement):
-    from services.maintenance_preflight import check_quiescence
-
-    access.enroll(tmp_path, approved=True)
-    with access.maintenance(tmp_path, "fixture", approved=True) as owner:
-        with pytest.raises(access.MaintenanceError, match="acknowledgement"):
-            check_quiescence(owner, clients_stopped=acknowledgement)
-
-
-@pytest.mark.parametrize("arguments", [
-    ["crossing", "annotate"],
-    ["crossing", "index", "illustration"],
-    ["crossing", "engraving", "local-batch"],
-    ["python3", "/old/crossing/mcp_server.py"],
-    ["python3", "-m", "mcp_server.mcp_server"],
-    ["python3", "/old/shot_visualizer.py"],
-    ["python3", "worker.py"],
-    ["ffmpeg", "-i", "fixture.mp4"],
-])
-def test_preflight_incomplete_shutdown_refuses_known_clients(tmp_path, preflight_proc, arguments):
-    from services.maintenance_preflight import check_quiescence
-
-    _process_fixture(preflight_proc, 123, arguments, tmp_path)
-    access.enroll(tmp_path, approved=True)
-    with access.maintenance(tmp_path, "fixture", approved=True) as owner:
-        with pytest.raises(access.MaintenanceBusy, match="remain: 123"):
-            check_quiescence(owner, clients_stopped=True)
-        with pytest.raises(access.IncompleteCoverage):
-            owner.require_resource_mutation()
-
-
-def test_preflight_operator_known_jobs_and_descendants(tmp_path, preflight_proc):
-    from services.maintenance_preflight import check_quiescence
-
-    _process_fixture(preflight_proc, 123, ["custom-job"], "/")
-    _process_fixture(preflight_proc, 124, ["decoder"], "/", parent=123)
-    access.enroll(tmp_path, approved=True)
-    with access.maintenance(tmp_path, "fixture", approved=True) as owner:
-        with pytest.raises(access.MaintenanceBusy, match="123, 124"):
-            check_quiescence(owner, clients_stopped=True, known_pids=[123])
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 @pytest.fixture(params=["entrypoint", "script"])
@@ -753,12 +508,6 @@ def launcher_form(request):
     return request.param
 
 
-def test_preflight_current_uv_launcher_is_not_an_independent_client(tmp_path, preflight_proc, launcher_form):
-    from services import maintenance_preflight
-
-    _uv_controller_fixture(preflight_proc, tmp_path, launcher_form)
-    result = maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True)
-    assert result["mutation_authorized"] is False
 
 
 def _uv_controller_fixture(root, project, launcher_form):
@@ -773,279 +522,30 @@ def _uv_controller_fixture(root, project, launcher_form):
     return parent, controller
 
 
-@pytest.mark.parametrize("arguments,parent", [
-    (["crossing", "index", "illustration"], 1),
-    (["uv", "run", "crossing", "migration", "start"], 1),
-    (["python3", "-m", "mcp_server.mcp_server"], 1),
-    (["python3", "worker.py"], os.getpid()),
-    (["crossing", "engraving", "local-batch"], 123),
-])
-def test_preflight_current_uv_launcher_preserves_independent_jobs(tmp_path, preflight_proc, arguments, parent, launcher_form):
-    from services import maintenance_preflight
-
-    _uv_controller_fixture(preflight_proc, tmp_path, launcher_form)
-    _process_fixture(preflight_proc, 124, arguments, tmp_path, parent=parent)
-    with pytest.raises(access.MaintenanceBusy, match="remain: 124"):
-        maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True)
 
 
-def test_preflight_current_uv_launcher_explicit_operator_pid_still_blocks(tmp_path, preflight_proc, launcher_form):
-    from services import maintenance_preflight
-
-    _uv_controller_fixture(preflight_proc, tmp_path, launcher_form)
-    with pytest.raises(access.MaintenanceBusy, match="remain: 123"):
-        maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True, known_pids=[123])
 
 
-@pytest.mark.parametrize("changed", ["shell", "arguments", "target", "started", "relationship", "python"])
-def test_preflight_current_uv_launcher_requires_exact_invocation(tmp_path, preflight_proc, changed, launcher_form):
-    from services import maintenance_preflight
-
-    parent, controller = _uv_controller_fixture(preflight_proc, tmp_path, launcher_form)
-    if changed == "started":
-        path = parent / "stat"
-        path.write_text(path.read_text().rsplit(" ", 1)[0] + " " + str(os.getpid() * 10 + 1))
-    elif changed == "arguments":
-        (controller / "cmdline").write_bytes(b"python3\0/fixture/bin/crossing\0migration\0resume\0")
-    elif changed == "target":
-        target = b"crossing\0" if launcher_form == "entrypoint" else b"cli.py\0"
-        (parent / "cmdline").write_bytes((parent / "cmdline").read_bytes().replace(target, b"/other/bin/" + target))
-    elif changed == "relationship":
-        path = controller / "stat"
-        path.write_text(path.read_text().replace(") S 123 ", ") S 1 "))
-    elif changed == "python":
-        (controller / "cmdline").write_bytes((controller / "cmdline").read_bytes().replace(b"python3\0", b"unrelated\0"))
-    else:
-        (parent / "cmdline").write_bytes(b"bash\0-c\0exec /fixture/bin/crossing\0")
-    with pytest.raises(access.MaintenanceBusy, match="remain: 123"):
-        maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True)
 
 
-@pytest.mark.parametrize("target", ["parent", "controller"])
-@pytest.mark.parametrize("changed", ["pid_reuse", "exec", "unreadable"])
-def test_preflight_current_uv_launcher_rechecks_both_identities(tmp_path, preflight_proc, monkeypatch, target, changed, launcher_form):
-    from services import maintenance_preflight
-
-    parent, controller = _uv_controller_fixture(preflight_proc, tmp_path, launcher_form)
-    directory = parent if target == "parent" else controller
-    process = maintenance_preflight._process
-    calls = 0
-
-    def changing(source):
-        nonlocal calls
-        if source == directory:
-            calls += 1
-            if calls == 2:
-                if changed == "unreadable":
-                    raise PermissionError("launcher identity unavailable")
-                if changed == "pid_reuse":
-                    path = source / "stat"
-                    path.write_text(path.read_text().rsplit(" ", 1)[0] + " 99999999")
-                else:
-                    (source / "cmdline").write_bytes(b"python3\0cli.py\0index\0")
-        return process(source)
-
-    monkeypatch.setattr(maintenance_preflight, "_process", changing)
-    with pytest.raises(access.MaintenanceBusy, match="remain: 123"):
-        maintenance_preflight.check_known_clients(tmp_path, clients_stopped=True)
 
 
-def test_preflight_current_uv_launcher_real_subprocess(tmp_path):
-    source = Path(__file__).resolve().parents[1]
-    script = tmp_path / "crossing"
-    script.write_text(f"#!{sys.executable}\n" + """
-import json
-import os
-from pathlib import Path
-from services import maintenance_preflight as preflight
-
-controller = preflight._process(Path('/proc') / str(os.getpid()))
-parent = preflight._process(Path('/proc') / str(os.getppid()))
-preflight._snapshot = lambda known_pids, diagnostics=None: {item['pid']: item for item in (controller, parent)}
-result = preflight.check_known_clients(Path.cwd(), clients_stopped=True)
-print(json.dumps({'parent': parent, 'classified': preflight._known_client(parent, Path.cwd()), 'result': result}))
-""")
-    script.chmod(0o700)
-    environment = {**os.environ, "PYTHONPATH": str(source), "HOME": str(tmp_path)}
-    environment.pop("CROSSING_PROJECT", None)
-    result = subprocess.run([shutil.which("uv"), "run", str(script), "migration", "start", "--project", str(tmp_path)],
-                            cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=30, check=True)
-    observed = json.loads(result.stdout)
-    assert Path(observed["parent"]["arguments"][0]).name == "uv"
-    assert observed["classified"] is True
-    assert observed["result"]["checked_processes"] == 2
-    assert observed["result"]["mutation_authorized"] is False
 
 
-@pytest.mark.parametrize("case", ["clean", "explicit", "independent"])
-def test_preflight_current_uv_launcher_actual_wrapper(tmp_path, case):
-    source = Path(__file__).resolve().parents[1]
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
-    wrapper = scripts / "crossing"
-    shutil.copy2(source / "scripts/crossing", wrapper)
-    probe = tmp_path / "cli.py"
-    probe.write_text("case = " + repr(case) + "\n" + """
-import json
-import os
-from pathlib import Path
-import subprocess
-import sys
-from services import maintenance_preflight as preflight
-from tool.project_access import MaintenanceBusy
-
-controller = preflight._process(Path('/proc') / str(os.getpid()))
-parent = preflight._process(Path('/proc') / str(os.getppid()))
-processes = {item['pid']: item for item in (controller, parent)}
-worker = None
-if case == 'independent':
-    worker = subprocess.Popen([sys.executable, '-c', "import sys; print('ready', flush=True); sys.stdin.read()"],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    assert worker.stdout.readline().strip() == 'ready'
-    processes[worker.pid] = preflight._process(Path('/proc') / str(worker.pid))
-preflight._snapshot = lambda known_pids, diagnostics=None: processes
-observed = {'parent': parent, 'controller': controller, 'error': None}
-known_pids = [parent['pid']] if case == 'explicit' else []
-try:
-    observed['result'] = preflight.check_known_clients(Path.cwd(), clients_stopped=True, known_pids=known_pids)
-except MaintenanceBusy as error:
-    observed['error'] = str(error)
-finally:
-    if worker is not None:
-        observed['independent_pid'] = worker.pid
-        worker.stdin.close()
-        worker.wait(timeout=10)
-        worker.stdout.close()
-print(json.dumps(observed))
-""")
-    environment = {**os.environ, "HOME": str(tmp_path), "PYTHONPATH": str(source)}
-    environment.pop("CROSSING_PROJECT", None)
-    result = subprocess.run([str(wrapper), "migration", "prepare", "--project", str(tmp_path)],
-                            cwd=tmp_path, env=environment, capture_output=True, text=True, timeout=30, check=True)
-    observed = json.loads(result.stdout)
-    print(result.stdout)
-    assert observed["parent"]["arguments"][1:4] == ["run", "python", "cli.py"]
-    assert observed["controller"]["arguments"][1] == "cli.py"
-    assert observed["controller"]["parent"] == observed["parent"]["pid"]
-    assert observed["parent"]["started"] <= observed["controller"]["started"]
-    if case == "clean":
-        assert observed["error"] is None
-        assert observed["result"]["mutation_authorized"] is False
-    else:
-        blocked = observed["parent"]["pid"] if case == "explicit" else observed["independent_pid"]
-        assert observed["error"] == f"Known Crossing clients or descendants remain: {blocked}"
 
 
-@pytest.mark.parametrize("script", ["services/engraving_local_pipeline.py", "scripts/fixture_job.py"])
-def test_preflight_recognizes_checkout_python_jobs_from_other_cwds(tmp_path, preflight_proc, script):
-    from services.maintenance_preflight import check_quiescence
-
-    source = Path(__file__).resolve().parents[1] / script
-    _process_fixture(preflight_proc, 123, ["python3", str(source)], "/")
-    access.enroll(tmp_path, approved=True)
-    with access.maintenance(tmp_path, "fixture", approved=True) as owner:
-        with pytest.raises(access.MaintenanceBusy, match="remain: 123"):
-            check_quiescence(owner, clients_stopped=True)
 
 
-def test_preflight_unavailable_operator_job_inspection_refuses(tmp_path, preflight_proc, monkeypatch):
-    from services import maintenance_preflight
-
-    _process_fixture(preflight_proc, 123, ["crossing"], tmp_path)
-    original = maintenance_preflight._read
-
-    def denied(path):
-        if path.name == "cmdline":
-            raise PermissionError("fixture inspection denied")
-        return original(path)
-
-    monkeypatch.setattr(maintenance_preflight, "_read", denied)
-    access.enroll(tmp_path, approved=True)
-    with access.maintenance(tmp_path, "fixture", approved=True) as owner:
-        with pytest.raises(access.MaintenanceBusy, match="123"):
-            maintenance_preflight.check_quiescence(owner, clients_stopped=True, known_pids=[123])
 
 
-def test_preflight_missing_proc_is_diagnostic_under_exclusive_owner(tmp_path, preflight_proc):
-    from services.maintenance_preflight import check_quiescence
-
-    preflight_proc.rmdir()
-    access.enroll(tmp_path, approved=True)
-    with access.maintenance(tmp_path, "fixture", approved=True) as owner:
-        result = check_quiescence(owner, clients_stopped=True)
-        assert result["diagnostics"]
-        assert result["mutation_authorized"] is False
-        assert owner.inspect()["state"] == "maintenance"
 
 
-def test_preflight_requires_live_exclusive_owner(preflight_proc):
-    from services.maintenance_preflight import check_quiescence
-
-    with pytest.raises(access.MaintenanceError, match="exclusive inspection ownership"):
-        check_quiescence(None, clients_stopped=True)
 
 
-@pytest.mark.parametrize("identity_changed", [False, True])
-def test_preflight_distinguishes_counters_from_process_identity(tmp_path, preflight_proc, monkeypatch, identity_changed):
-    from services import maintenance_preflight
-
-    _process_fixture(preflight_proc, 123, ["unrelated"], "/")
-    original = maintenance_preflight._read
-    reads = []
-
-    def changing(path):
-        value = original(path)
-        if path.name == "stat":
-            reads.append(path)
-            if len(reads) == 2:
-                prefix, _, suffix = value.rpartition(b")")
-                fields = suffix.split()
-                fields[19 if identity_changed else 11] = b"99999"
-                return prefix + b") " + b" ".join(fields)
-        return value
-
-    monkeypatch.setattr(maintenance_preflight, "_read", changing)
-    access.enroll(tmp_path, approved=True)
-    with access.maintenance(tmp_path, "fixture", approved=True) as owner:
-        if identity_changed:
-            result = maintenance_preflight.check_quiescence(owner, clients_stopped=True)
-            assert any("identity changed" in item["message"] for item in result["diagnostics"])
-        else:
-            assert maintenance_preflight.check_quiescence(owner, clients_stopped=True)["checked_processes"] == 1
 
 
-def test_preflight_bound_reports_incomplete_survey(tmp_path, preflight_proc, monkeypatch):
-    from services import maintenance_preflight
-
-    _process_fixture(preflight_proc, 123, ["unrelated"], "/")
-    _process_fixture(preflight_proc, 124, ["unrelated"], "/")
-    monkeypatch.setattr(maintenance_preflight, "_MAX_PROCESSES", 1)
-    access.enroll(tmp_path, approved=True)
-    with access.maintenance(tmp_path, "fixture", approved=True) as owner:
-        result = maintenance_preflight.check_quiescence(owner, clients_stopped=True)
-        assert result["survey_complete"] is False
-        assert any("exceeded its bound" in item["message"] for item in result["diagnostics"])
 
 
-def test_preflight_real_process_shutdown_and_recheck(tmp_path):
-    from services.maintenance_preflight import check_quiescence
-
-    access.enroll(tmp_path, approved=True)
-    worker = subprocess.Popen([sys.executable, "-c", "import sys; print('ready', flush=True); sys.stdin.read()", "crossing"],
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    try:
-        assert worker.stdout.readline().strip() == "ready"
-        with access.maintenance(tmp_path, "fixture", approved=True) as owner:
-            with pytest.raises(access.MaintenanceBusy, match="remain"):
-                check_quiescence(owner, clients_stopped=True)
-            worker.communicate("", timeout=10)
-            assert worker.returncode == 0
-            result = check_quiescence(owner, clients_stopped=True)
-            assert result["mutation_authorized"] is False
-    finally:
-        if worker.poll() is None:
-            worker.kill()
-        worker.communicate(timeout=10)
 
 
 @pytest.mark.parametrize("media_type", ["movie", "gameplay"])

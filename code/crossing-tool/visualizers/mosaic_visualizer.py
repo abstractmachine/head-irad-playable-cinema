@@ -409,9 +409,11 @@ class SearchWorker(QThread):
         parent=None,
         shot_type: Optional[str] = None,
         registry=None,
+        exact_concept: bool = False,
     ):
         super().__init__(parent)
         self.query           = query
+        self.exact_concept   = exact_concept
         self.scope           = scope
         self.field           = field
         self.limit           = limit
@@ -458,6 +460,7 @@ class SearchWorker(QThread):
             for media_type in media_types:
                 result = search_shots(
                     query          = self.query,
+                    exact_concept  = self.exact_concept,
                     scopes         = scopes,
                     field          = field,
                     limit          = total_limit,
@@ -1439,6 +1442,8 @@ class MosaicVisualizer(WindowVisualizer):
         self.query_input.setPlaceholderText("e.g. gun,  sunset,  rain…")
         self.query_input.returnPressed.connect(self._on_search)
         self.query_input.textChanged.connect(self._update_search_button)
+        self.query_input.textChanged.connect(lambda: self.query_input.setProperty("vocabulary_concept", None))
+        self.field_combo.currentIndexChanged.connect(lambda: self.query_input.setProperty("vocabulary_concept", None))
         query_layout.addWidget(self.query_input)
 
         btn_grid = QGridLayout()
@@ -2035,6 +2040,7 @@ class MosaicVisualizer(WindowVisualizer):
 
         self._worker = SearchWorker(
             query          = query,
+            exact_concept  = self.query_input.property("vocabulary_concept") == (query, field),
             scope          = scope,
             field          = field,
             limit          = limit,
@@ -2372,6 +2378,9 @@ class MosaicVisualizer(WindowVisualizer):
     def _on_vocab_item_clicked(self, value: str) -> None:
         if value:
             self.query_input.setText(value)
+            field = self.field_combo.currentData()
+            if field not in ("description", "text", "derived"):
+                self.query_input.setProperty("vocabulary_concept", (value, None if field == "--all" else field))
 
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802

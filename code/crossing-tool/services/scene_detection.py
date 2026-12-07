@@ -38,8 +38,8 @@ def _load_annotations(project_path: str, filename: str, media_type: str, *, regi
         from data.resource_locations import resolve_annotation
         ann_path = resolve_annotation(project_path, filename, media_type, registry=registry)
     else:
-        from data.resource_locations_legacy import annotation_v0_json_path
-        ann_path = annotation_v0_json_path(project_path, filename, media_type)
+        from data.resource_locations import annotation_path
+        ann_path = annotation_path(project_path, filename, media_type)
     if not ann_path.exists():
         return []
     try:

@@ -322,9 +322,10 @@ def cmd_path(args):
             print("(not set)")
         return
     from pathlib import Path
-    from tool.project_access import operation
+    from tool.project_access import enroll, operation
 
     p = Path(args.folder).resolve()
+    enroll(p, approved=True)
     with operation(p):
         prefs.set("path", str(p))
 
@@ -1630,8 +1631,6 @@ def cmd_shotlist(args):
         sub2 = args.scene_subcommand
         if sub2 == "detect":
             _scene_detect(args)
-    elif sub == "migrate":
-        _shotlist_migrate(args)
     elif sub == "context":
         _shotlist_context(args)
     elif sub == "context-frames":
@@ -1792,44 +1791,6 @@ def _scene_detect(args):
         sys.exit(1)
 
 
-def _shotlist_migrate(args):
-    """Rewrite all shotlist CSVs that still use legacy temporal field names."""
-    from data.shotlist import migrate_shotlist_fields
-    project_path = prefs.get("path")
-    media_type = getattr(args, "media", None)
-    dry_run = getattr(args, "dry_run", False)
-
-    results = migrate_shotlist_fields(project_path, media_type=media_type, dry_run=dry_run)
-
-    if not results:
-        print("No shotlist CSVs found.")
-        return
-
-    migrated = [r for r in results if r["status"] in ("migrated", "would_migrate")]
-    current  = [r for r in results if r["status"] == "already_current"]
-
-    if dry_run:
-        print("Dry run — no files written.")
-
-    for r in migrated:
-        label = "Would migrate" if dry_run else "Migrated"
-        old = ", ".join(r["old_headers"]) if r["old_headers"] else "none"
-        dropped = ", ".join(r.get("dropped_columns", []))
-        print(f"  {label}: {r['path']}")
-        if r["old_headers"]:
-            print(f"    Renamed:  {old}")
-        if dropped:
-            print(f"    Dropped:  {dropped}")
-        if r.get("added_shot_id"):
-            print(f"    Added:    shot_id")
-        print(f"    Shots: {r['shot_count']}")
-
-    for r in current:
-        print(f"  Already current: {r['path']}")
-
-    print()
-    action = "to migrate" if dry_run else "migrated"
-    print(f"Total: {len(migrated)} {action}, {len(current)} already current.")
 
 
 def _shotlist_list(args):
@@ -2026,6 +1987,8 @@ def _registered_annotate(args):
         return summaries
     filename = resolve_filename(project_path, args.tmdb, args.filename, args.media)
     commitment = annotation_commitment(project_path, filename, args.media, registry)
+    if commitment is None:
+        commitment = {"revision": 0, "artifacts": {}}
     context = {"registry": registry, "approved": approved, "expected_revision": commitment["revision"], "expected_hashes": commitment["artifacts"]}
     manual_text = getattr(args, "manual", None) or getattr(args, "caption", None)
     if manual_text is not None:
@@ -3254,50 +3217,6 @@ def _annotate_best(args):
         return
 
 
-def _annotate_migrate(args):
-    """Migrate annotation JSON files from legacy integer shot_ids to stable IDs.
-
-    The stable format is ``<media_id>@fSTART-fEND`` (e.g.
-    ``tmdb_39435@f000234-f000398``).  Files that already use stable IDs are
-    left untouched.
-    """
-    from data.annotate import migrate_annotations_to_stable_ids
-    from data.shotlist import resolve_filename
-
-    _require_path()
-    project_path = prefs.get("path")
-    media_type   = normalize_media_type(getattr(args, "media", "movie"))
-
-    if getattr(args, "all", False):
-        from data.metadata import get_metadata
-        entries   = get_metadata(project_path, media_type=media_type)
-        filenames = [e["filename"] for e in entries if e.get("filename")]
-    else:
-        try:
-            filenames = [resolve_filename(project_path, getattr(args, "tmdb", None), args.filename, media_type)]
-        except ValueError as exc:
-            print(f"✗ {exc}", file=sys.stderr)
-            sys.exit(1)
-
-    migrated = 0
-    skipped  = 0
-    errors   = 0
-    for fn in filenames:
-        try:
-            changed = migrate_annotations_to_stable_ids(project_path, fn, media_type)
-            if changed:
-                print(f"✓ Migrated  {fn}")
-                migrated += 1
-            else:
-                print(f"  (already stable or no annotations)  {fn}")
-                skipped += 1
-        except Exception as exc:
-            print(f"✗ Error migrating {fn}: {exc}", file=sys.stderr)
-            errors += 1
-
-    print(f"\nMigrated {migrated}  |  already stable/absent {skipped}  |  errors {errors}")
-    if errors:
-        sys.exit(1)
 
 
 def _annotate_validate(args):
@@ -4439,8 +4358,6 @@ def cmd_index(args):
         _index_update(args)
     elif sub == "frame-embeddings":
         _index_frame_embeddings(args)
-    elif sub == "annotations":
-        _index_annotations(args)
     elif sub == "audit":
         _index_audit(args)
     elif sub == "vocabulary":
@@ -5138,126 +5055,8 @@ def _index_vocabulary(args):
             print(f"Saved: data/vocabulary/vocabulary-{mt}-derived.json")
 
 
-def _index_annotations(args):
-    """Dispatch ``crossing index annotations <subcommand>``."""
-    action = getattr(args, "annotations_action", None)
-    if action == "migrate-names":
-        _index_annotations_migrate_names(args)
 
 
-def _index_annotations_migrate_names(args):
-    """Rename old ambiguous annotation artifact files to explicit .annotations.* names."""
-    project_path = prefs.get("path")
-    media_type = normalize_media_type(getattr(args, "media", "movie"))
-    do_all = getattr(args, "all", False)
-    dry_run = getattr(args, "dry_run", False)
-    verbose = getattr(args, "verbose", False)
-    query_str = getattr(args, "movie", None)
-    tmdb = getattr(args, "tmdb", None)
-
-    # Each annotation file stem may produce up to 4 renames:
-    _RENAMES = [
-        (".json",          ".annotations.json"),
-        (".txt",           ".annotations.txt"),
-        (".npy",           ".annotations.npy"),
-        (".manifest.json", ".annotations.manifest.json"),
-    ]
-
-    def _migrate_stem(base_dir: "Path", stem: str) -> dict:
-        """Attempt renames for one file stem. Returns counts."""
-        nonlocal dry_run, verbose
-        counts = {"renamed": 0, "already": 0, "conflict": 0, "missing": 0}
-        conflicts: list[str] = []
-
-        for old_suffix, new_suffix in _RENAMES:
-            src = base_dir / f"{stem}{old_suffix}"
-            dst = base_dir / f"{stem}{new_suffix}"
-
-            src_exists = src.exists()
-            dst_exists = dst.exists()
-
-            if src_exists and not dst_exists:
-                if dry_run:
-                    print(f"  [dry-run] {src.name}  →  {dst.name}")
-                else:
-                    src.rename(dst)
-                    if verbose:
-                        print(f"  ✓ {src.name}  →  {dst.name}")
-                counts["renamed"] += 1
-            elif not src_exists and dst_exists:
-                # Already migrated
-                if verbose:
-                    print(f"  — {dst.name}  (already migrated)")
-                counts["already"] += 1
-            elif src_exists and dst_exists:
-                print(
-                    f"  ✗ conflict: both exist — {src.name} and {dst.name}",
-                    file=sys.stderr,
-                )
-                conflicts.append(src.name)
-                counts["conflict"] += 1
-            else:
-                # Neither exists — skip silently unless verbose
-                if verbose:
-                    print(f"  ? {src.name}  (not found)")
-                counts["missing"] += 1
-
-        return counts, conflicts
-
-    from pathlib import Path as _Path
-
-    if do_all:
-        filenames = _resolve_all_annotation_filenames(project_path, media_type)
-        if not filenames:
-            print(f"No annotation files found under {media_type}.", file=sys.stderr)
-            sys.exit(1)
-
-        total_renamed = total_already = total_conflict = total_missing = 0
-        all_conflicts: list[str] = []
-
-        base_dir = _Path(project_path) / "data" / "annotations" / "shots" / media_type
-
-        for fn in filenames:
-            stem = _Path(fn).stem
-            counts, conflicts = _migrate_stem(base_dir, stem)
-            if not dry_run or verbose:
-                if counts["renamed"] or conflicts:
-                    prefix = "[dry-run] " if dry_run else ""
-                    miss = f"  missing={counts['missing']}" if verbose and counts["missing"] else ""
-                    print(f"  {prefix}{stem}  renamed={counts['renamed']} already={counts['already']} conflict={counts['conflict']}{miss}")
-            total_renamed += counts["renamed"]
-            total_already += counts["already"]
-            total_conflict += counts["conflict"]
-            total_missing += counts["missing"]
-            all_conflicts.extend(conflicts)
-
-        prefix = "[dry-run] " if dry_run else ""
-        print(
-            f"\n{prefix}renamed={total_renamed}  already={total_already}  "
-            f"conflict={total_conflict}  missing={total_missing}  "
-            f"—  {len(filenames)} files"
-        )
-        if all_conflicts:
-            sys.exit(1)
-    else:
-        from data.shotlist import resolve_filename
-        try:
-            filename = resolve_filename(project_path, tmdb, query_str, media_type)
-        except ValueError as exc:
-            print(f"✗ {exc}", file=sys.stderr)
-            sys.exit(1)
-
-        from pathlib import Path as _Path
-        base_dir = _Path(project_path) / "data" / "annotations" / "shots" / media_type
-        stem = _Path(filename).stem
-        counts, conflicts = _migrate_stem(base_dir, stem)
-        prefix = "[dry-run] " if dry_run else ""
-        print(
-            f"\n{prefix}{stem}  renamed={counts['renamed']}  "
-            f"already={counts['already']}  conflict={counts['conflict']}"
-        )
-        if conflicts:
-            sys.exit(1)
 
 
 def _index_frame_embeddings(args):
@@ -7523,8 +7322,6 @@ def cmd_engraving(args):
         _engraving_remove(args)
     elif sub == "doctor":
         _engraving_doctor(args)
-    elif sub == "migrate-provenance":
-        _engraving_migrate_provenance(args)
     elif sub == "benchmark":
         benchmark_sub = getattr(args, "benchmark_subcommand", None)
         if benchmark_sub == "propose":
@@ -7547,7 +7344,7 @@ def _engraving_generate(args):
     """Prepare or generate the canonical engraving folder."""
     _require_path()
     project_path = prefs.get("path")
-    provider = getattr(args, "provider", "prepare") or "prepare"
+    provider = getattr(args, "provider", None)
     force = getattr(args, "force", False)
     mode = getattr(args, "mode", "isolated") or "isolated"
 
@@ -7557,31 +7354,7 @@ def _engraving_generate(args):
         except (ValueError, TypeError):
             return str(p)
 
-    if provider == "prepare":
-        if getattr(args, "resource_registry", None):
-            raise ValueError("Registered preparation never publishes a pending engraving; generate an explicit run instead")
-        from services.engraving_smoke import prepare_engraving_from_source
-        from services.engraving_prompt import EngravingPromptError
-        try:
-            result = prepare_engraving_from_source(
-                project_path, args.source, mode=mode, force=force
-            )
-        except FileNotFoundError as exc:
-            print(f"✗ {exc}", file=sys.stderr)
-            sys.exit(1)
-        except FileExistsError as exc:
-            print(f"✗ {exc}", file=sys.stderr)
-            sys.exit(1)
-        except EngravingPromptError as exc:
-            print(f"✗ {exc}", file=sys.stderr)
-            sys.exit(1)
-        project = result["project"]
-        print(f"✓ Engraving prepared  (mode={mode})")
-        print(f"  Source:   {_rel(result['source_json'], project)}")
-        print(f"  Folder:   {_rel(result['dir'], project)}")
-        print(f"  Metadata: {_rel(result['metadata'], project)}")
-
-    elif provider == "openai":
+    if provider == "openai":
         from services.engraving_generate_openai import generate_engraving_openai
         from services.keys import MissingKeyError
         model = getattr(args, "model", None) or "gpt-image-2"
@@ -7628,7 +7401,7 @@ def _engraving_generate(args):
             print(f"  Model:        {result['model']}  size={result['size']}")
 
     else:
-        print(f"✗ Unknown provider: {provider!r}  (choose: prepare, openai)", file=sys.stderr)
+        print(f"✗ Explicit provider required: --provider openai (got {provider!r})", file=sys.stderr)
         sys.exit(1)
 
 
@@ -8046,18 +7819,16 @@ def _print_removal_plan(plan, project_path):
         except (ValueError, TypeError):
             return str(value)
 
-    print(f"Engravings selected: {plan['selected']}")
+    print(f"Generated publications selected: {plan['selected']}")
     print()
     print("Canonical assets:")
     print(f"  {len(plan['canonical_assets'])} image files")
     print("  metadata:")
-    print(f"    {len(plan['metadata_files'])} engraving.json/request.json files")
+    print(f"    {len(plan['metadata_files'])} committed JSON files")
     print()
     print("Illustration index:")
-    matched = plan["index_records"]
-    print(f"  {matched['matched']} records")
-    for media_type, status in matched["index_status"].items():
-        print(f"    {media_type}: index {status}")
+    for kind, media_type in sorted({(row["kind"], row["media_type"]) for row in plan["resources"]}):
+        print(f"  {kind}/{media_type}: invalidate only; no rebuild")
     print()
     print("Generation artifacts:")
     if plan["include_provenance"]:
@@ -8066,7 +7837,7 @@ def _print_removal_plan(plan, project_path):
             print(f"    {_rel(run_dir)}")
         print(f"  {len(plan['provenance_files'])} provenance files")
     else:
-        print("  retained (use --include-provenance to remove run directories)")
+        print("  immutable generation runs retained")
     print()
     print("Book:")
     print(f"  {len(plan['book_dependencies'])} book reference(s) resolve to these files")
@@ -8087,21 +7858,38 @@ def _print_removal_plan(plan, project_path):
 
 
 def _engraving_remove(args):
-    """Reference-aware engraving removal; dry-run unless --apply is given."""
+    return _resource_remove(args, "engravings")
+
+
+def _silhouette_remove(args):
+    return _resource_remove(args, "silhouettes")
+
+
+def _resource_remove(args, kind):
+    """Exact identity removal shared by both generated-resource commands."""
     _require_path()
-    project_path, entries = _engraving_selection(args)
-
-    from services.engraving_lifecycle import apply_removal, plan_removal
-
-    if not entries:
-        print("No engravings matched; nothing to do.")
+    project_path = prefs.get("path")
+    from services.engraving_lifecycle import apply_removal, plan_resource_removal
+    from services.resource_publication import recover_publication
+    from tool.project_access import canonical_registry
+    registry = getattr(args, "resource_registry", None) or canonical_registry(project_path)
+    if args.resume:
+        if not args.apply:
+            raise ValueError("Removal recovery requires --apply")
+        result = recover_publication(project_path, registry, args.resume, approved=args.approved_resource_edit)
+        print(f"Removal {result['operation_id']}: {result['state']}")
         return
-
-    plan = plan_removal(
-        project_path,
-        entries,
-        include_provenance=getattr(args, "include_provenance", False),
-    )
+    plan = plan_resource_removal(project_path, [
+        {"instance_id": instance, "kind": kind, "mode": "" if kind == "silhouettes" else args.mode}
+        for instance in args.instance_id
+    ], registry=registry, include_engravings=getattr(args, "include_engravings", False),
+        filters={"media_type": normalize_media_type(args.media) if getattr(args, "media", None) else None,
+                 "label": getattr(args, "label", None), "title": getattr(args, "title", None),
+                 "backend": getattr(args, "backend_filter", None), "review_state": getattr(args, "review_state", None),
+                 "status": getattr(args, "status", None)} if kind == "engravings" else None)
+    if not plan["resources"]:
+        print("No selected publications matched; nothing removed.")
+        return
     _print_removal_plan(plan, project_path)
 
     if not getattr(args, "apply", False):
@@ -8110,13 +7898,12 @@ def _engraving_remove(args):
         print("Re-run with --apply to perform this operation.")
         return
 
-    if not plan["safe"] and not getattr(args, "force", False):
+    if not plan["safe"]:
         print()
         print("✗ Refusing to apply: unresolved blocking issues above.", file=sys.stderr)
-        print("  Re-run with --force only if you accept the dangling references.", file=sys.stderr)
         sys.exit(1)
 
-    result = apply_removal(project_path, plan, force=getattr(args, "force", False))
+    result = apply_removal(project_path, plan, approved=args.approved_resource_edit)
     print()
     print(
         f"✓ Removed {result['removed_files']} file(s), "
@@ -8170,44 +7957,6 @@ def _engraving_doctor(args):
         sys.exit(1)
 
 
-def _engraving_migrate_provenance(args):
-    """Move pre-mode-aware local runs into their mode-aware subdirectory."""
-    _require_path()
-    project_path = prefs.get("path")
-
-    from services.engraving_local_paths import find_legacy_runs, migrate_legacy_run
-
-    media = getattr(args, "media", None)
-    legacy = find_legacy_runs(
-        project_path, normalize_media_type(media) if media else None
-    )
-    if not legacy:
-        print("No legacy local provenance directories found.")
-        return
-
-    apply = getattr(args, "apply", False)
-    migrated = 0
-    for run_json in legacy:
-        result = migrate_legacy_run(run_json, apply=apply)
-        try:
-            shown = str(Path(result["legacy_dir"]).relative_to(project_path))
-        except (ValueError, TypeError):
-            shown = result["legacy_dir"]
-        if result["migrated"]:
-            migrated += 1
-            print(f"  ✓ {shown} → {result['mode']}/")
-        elif result.get("reason") == "dry-run":
-            print(f"  · {shown} → {result['mode']}/  (would migrate)")
-        else:
-            print(f"  ✗ {shown}: {result.get('reason')}", file=sys.stderr)
-
-    if not apply:
-        print()
-        print(f"{len(legacy)} legacy run(s). Nothing moved.")
-        print("Re-run with --apply to migrate.")
-        return
-    print()
-    print(f"✓ Migrated {migrated}/{len(legacy)} run(s)")
 
 
 def _benchmark_root(project_path):
@@ -9265,6 +9014,19 @@ def _validate_silhouette_extract_args(args):
         return f"--start-from-field '{args.start_from_field}' is not in the --fields list ({', '.join(args.fields)})"
 
 
+def _validate_removal_args(args):
+    if args.resume and not args.apply:
+        return "--resume requires --apply"
+    if args.apply and not args.approved_resource_edit:
+        return "--apply requires --approved-resource-edit"
+    from data.media_id import parse_instance_id
+    for instance in args.instance_id or []:
+        try:
+            parse_instance_id(instance)
+        except ValueError as error:
+            return str(error)
+
+
 def _validate_context_json(args):
     if args.context_json:
         try:
@@ -9761,6 +9523,8 @@ def cmd_silhouette_reference(args):
     project_path = args.project or prefs.get("path")
     if not project_path:
         raise SystemExit("A project is required: --project PATH")
+    if args.lineage and not args.include_archive:
+        raise SystemExit("Lineage requires explicit --include-archive")
     try:
         if args.lineage:
             result = inspect_historical_lineage(project_path, args.reference, lookup=args.lookup)
@@ -9771,40 +9535,6 @@ def cmd_silhouette_reference(args):
     print(json.dumps(result, default=str, indent=2))
 
 
-def cmd_migration(args):
-    import sqlite3
-    from services.migration_interface import dispatch
-
-    def progress(value):
-        print(json.dumps({"progress_update": value}, default=str) if args.json else
-              " | ".join(f"{key.replace('_', ' ').title()}: {item}" for key, item in value.items()),
-              file=sys.stderr if args.json else sys.stdout, flush=True)
-
-    if args.migration_action not in ("status", "prepare"):
-        print({
-            "approve": "Approval records only the reviewed identity. It does not start migration or enter maintenance.",
-            "cancel": "Cancellation permanently retires an unused approval. It does not rollback a consumed migration.",
-            "start": "Starting closes Crossing, moves mapped files and installs approved metadata, registry and indexes.",
-            "resume": "Resuming reconciles retained journals and continues only verified work.",
-            "rollback": "Rollback reverses verified graph changes before file moves. It never overwrites or restores automatically.",
-            "validate": "Validation checks the installed graph; it does not repair, rebuild or reopen Crossing.",
-            "accept": "Acceptance validates the graph and records your acceptance. Crossing stays closed.",
-            "release": "Release rechecks durable acceptance and reopens Crossing. This requires separate confirmation.",
-        }[args.migration_action], file=sys.stderr)
-    try:
-        result = dispatch(args, emit=progress)
-    except KeyboardInterrupt as error:
-        raise SystemExit("Migration interrupted. Recovery evidence retained. Run migration status before resume or rollback.") from error
-    except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
-        raise SystemExit("Migration stopped: " + str(error)) from error
-    if result.get("outcome") == "restore-required":
-        raise SystemExit("Migration stopped for manual review: " + result.get("reason", "Recovery evidence is incomplete") +
-                         ". No restoration performed. Preserve journals and run migration status.")
-    if args.json:
-        print(json.dumps(result, indent=2, default=str))
-    else:
-        for field, value in result.items():
-            print(f"{field.replace('_', ' ').title():<20} | {value}")
 
 
 def _sort_subcommands(parser):
@@ -9819,7 +9549,7 @@ def _sort_subcommands(parser):
                 pending_parsers.extend(action.choices.values())
 
 
-def build_parser(*, migration_only=False, read_preferences=True):
+def build_parser(*, read_preferences=True):
     def preference_default(key, default):
         return prefs.get(key, default) if read_preferences else default
 
@@ -9843,7 +9573,6 @@ def build_parser(*, migration_only=False, read_preferences=True):
         help="Manage content: videos, subtitles, posters, and thumbnails",
     )
     p_catalog = sub.add_parser("catalog", help="Manage the media catalog")
-    p_migration = sub.add_parser("migration", help="Inspect and operate the frozen media-first migration (production execution disabled)")
     p_search = sub.add_parser(
         "search",
         help="Search shot annotations",
@@ -9869,40 +9598,8 @@ def build_parser(*, migration_only=False, read_preferences=True):
         help="Open a visualizer GUI (project, shotlist, mosaic, cloud, illustration, sync)",
     )
 
-    from services.migration_interface import PLAN, PLAN_DIGEST
 
-    migration_sub = p_migration.add_subparsers(dest="migration_action", required=True)
-    for action in ("status", "prepare", "approve", "cancel", "start", "resume", "rollback", "validate", "accept", "release"):
-        command = migration_sub.add_parser(action, help={
-            "status": "Read durable migration state without changing files",
-            "prepare": "Check bounded readiness without entering maintenance",
-            "approve": "Record a reviewed exact approval without starting migration",
-            "cancel": "Permanently retire an unused exact approval",
-            "start": "Close Crossing and install the approved layout",
-            "resume": "Reconcile journals and continue an interrupted installation",
-            "rollback": "Reverse only verified changes; never restore automatically",
-            "validate": "Check the installed graph without rebuilding",
-            "accept": "Record human acceptance after canonical validation",
-            "release": "Separately confirm reopening after durable acceptance",
-        }[action])
-        command.add_argument("--project", required=True, metavar="PATH")
-        command.add_argument("--plan", default=PLAN, metavar="PATH")
-        command.add_argument("--plan-sha256", default=PLAN_DIGEST)
-        command.add_argument("--operation-id", default="media-first-stage-2b3d")
-        command.add_argument("--json", action="store_true", help="Print structured results")
-        if action not in ("status", "prepare"):
-            command.add_argument("--confirm", action="store_true", help="Explicitly confirm this action after reviewing its effects")
-        if action in ("approve", "cancel"):
-            command.add_argument("--reviewed-identity-sha256", required=True, help="Exact proposed identity seal independently reviewed by the operator")
-        if action == "approve":
-            command.add_argument("--operator", required=True, help="Name of the accountable approving operator")
-        if action not in ("status", "prepare", "approve", "cancel"):
-            command.add_argument("--clients-stopped", action="store_true", help="Confirm all Crossing windows and project-writing jobs are stopped")
-        command.set_defaults(func=cmd_migration)
 
-    if migration_only:
-        _sort_subcommands(parser)
-        return parser
 
     silhouette_sub = p_silhouette.add_subparsers(dest="silhouette_subcommand", required=True)
     p_archive = silhouette_sub.add_parser("archive", help="Plan or explicitly execute journaled superseded archival")
@@ -9922,6 +9619,19 @@ def build_parser(*, migration_only=False, read_preferences=True):
     p_reference.add_argument("--lookup", default=None, metavar="DATABASE", help="Preserved archive plan database")
     p_reference.add_argument("--lineage", action="store_true", help="Inspect immediate predecessors and replacements without mutation")
     p_reference.set_defaults(func=cmd_silhouette_reference)
+
+    def _add_removal_args(parser):
+        selection = parser.add_mutually_exclusive_group(required=True)
+        selection.add_argument("--instance-id", action="append", help="Exact immutable instance ID; repeat to select multiple resources")
+        selection.add_argument("--resume", metavar="OPERATION_ID", help="Complete an interrupted removal through publication recovery")
+        parser.add_argument("--apply", action="store_true", help="Execute removal; default is a read-only plan")
+        parser.add_argument("--approved-resource-edit", action="store_true", help="Approve controlled generated-resource removal")
+        parser.add_validation(_validate_removal_args)
+
+    p_sil_remove = silhouette_sub.add_parser("remove", help="Remove exact silhouette publications; dry-run by default")
+    _add_removal_args(p_sil_remove)
+    p_sil_remove.add_argument("--include-engravings", action="store_true", help="Explicitly include dependent engraving publications")
+    p_sil_remove.set_defaults(func=_silhouette_remove)
 
     # annotate command: annotate shots or scenes (LLM)
     p_annotate.set_defaults(func=_shotlist_annotate)
@@ -10109,21 +9819,6 @@ def build_parser(*, migration_only=False, read_preferences=True):
     )
     _add_dry_run_arg(p_annotate_validate, help="Report issues without writing any changes")
 
-    p_annotate_migrate = annotate_sub.add_parser(
-        "migrate",
-        help="Migrate annotation JSON files from legacy integer shot_ids to stable <media_id>@fSTART-fEND IDs",
-    )
-    p_annotate_migrate.set_defaults(func=_annotate_migrate)
-    p_annotate_migrate.add_argument(
-        "filename", nargs="?", default=None,
-        help="Fuzzy keyword to match a movie or game title (or use --tmdb / --all)",
-    )
-    _add_tmdb_arg(p_annotate_migrate)
-    _add_media_arg(p_annotate_migrate)
-    p_annotate_migrate.add_argument(
-        "--all", action="store_true",
-        help="Migrate all annotation files in the project",
-    )
 
     # (moved under 'crossing tool model' — see tool_sub below)
 
@@ -11725,54 +11420,7 @@ def build_parser(*, migration_only=False, read_preferences=True):
     _add_verbose_arg(p_index_motif_audit, help="Print the first missing shot_ids per file")
 
     # index annotations
-    p_index_annotations = index_sub.add_parser(
-        "annotations",
-        help="Manage annotation artifact files (migration, naming)",
-        epilog=(
-            "Examples:\n"
-            "  crossing index annotations migrate-names --media movie --all --dry-run\n"
-            "  crossing index annotations migrate-names --media movie --all\n"
-            "  crossing index annotations migrate-names --media gameplay --all"
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p_index_annotations.set_defaults(func=cmd_index)
-    ann_sub = p_index_annotations.add_subparsers(dest="annotations_action", required=True)
 
-    p_ann_migrate = ann_sub.add_parser(
-        "migrate-names",
-        help=(
-            "Rename legacy annotation artifacts to explicit .annotations.* names. "
-            "Renames: .json → .annotations.json, .txt → .annotations.txt, "
-            ".npy → .annotations.npy, .manifest.json → .annotations.manifest.json. "
-            "Never renames .frames.* files."
-        ),
-        epilog=(
-            "Examples:\n"
-            "  crossing index annotations migrate-names --media movie --all --dry-run\n"
-            "  crossing index annotations migrate-names --media movie --all\n"
-            "  crossing index annotations migrate-names --media gameplay --all --dry-run\n"
-            "  crossing index annotations migrate-names --media gameplay --all\n"
-            "  crossing index annotations migrate-names --media movie --title '3 10 To Yuma'"
-        ),
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p_ann_migrate.set_defaults(func=cmd_index)
-    p_ann_migrate.add_argument(
-        "--title", dest="movie", default=None, metavar="TITLE",
-        help="Title, slug, or partial ID to migrate a single film",
-    )
-    _add_tmdb_arg(p_ann_migrate, help="TMDb ID of the film")
-    _add_media_arg(p_ann_migrate)
-    p_ann_migrate.add_argument(
-        "--all", action="store_true",
-        help="Migrate all films that have annotation files",
-    )
-    p_ann_migrate.add_argument(
-        "--dry-run", action="store_true",
-        help="Print what would be renamed without modifying any files",
-    )
-    _add_verbose_arg(p_ann_migrate, help="Print each file action (rename / already / missing)")
 
     # media command group
     p_media.set_defaults(func=cmd_media)
@@ -12110,12 +11758,6 @@ def build_parser(*, migration_only=False, read_preferences=True):
         help="Process all available shotlists",
     )
 
-    p_sl_migrate = shotlist_sub.add_parser(
-        "migrate",
-        help="Rewrite shotlist CSVs with legacy column names to the canonical naming scheme",
-    )
-    _add_media_arg(p_sl_migrate, default=None)
-    _add_dry_run_arg(p_sl_migrate, help="Report what would change without writing any files")
 
     p_sl_context = shotlist_sub.add_parser("context", help="Show neighboring shots around a given shot_id")
     p_sl_context.add_argument("film", help="Film title substring, filename, or TMDb ID")
@@ -12456,21 +12098,21 @@ def build_parser(*, migration_only=False, read_preferences=True):
 
     p_eng_generate = engraving_sub.add_parser(
         "generate",
-        help="Prepare or generate an engraving from a silhouette object JSON",
+        help="Generate a registered engraving run from a silhouette",
     )
     p_eng_generate.add_argument(
         "--source",
         dest="source",
         required=True,
         metavar="OBJECT_JSON",
-        help="Path to the silhouette object_NNNN.json to engrave",
+        help="Path to the committed silhouette JSON to engrave",
     )
     p_eng_generate.add_argument(
         "--provider",
         dest="provider",
-        choices=["prepare", "openai"],
-        default="prepare",
-        help="Generation provider: 'prepare' (default, no API calls) or 'openai'",
+        choices=["openai"],
+        required=True,
+        help="Explicit generation provider",
     )
     p_eng_generate.add_argument(
         "--mode",
@@ -12809,27 +12451,7 @@ def build_parser(*, migration_only=False, read_preferences=True):
         help="Remove engravings (dry-run unless --apply is given)",
     )
     _add_selection_args(p_eng_remove)
-    p_eng_remove.add_argument(
-        "--include-provenance",
-        dest="include_provenance",
-        action="store_true",
-        default=False,
-        help="Also remove local run directories (generation artifacts)",
-    )
-    p_eng_remove.add_argument(
-        "--apply",
-        dest="apply",
-        action="store_true",
-        default=False,
-        help="Perform the removal (default is a dry-run report)",
-    )
-    p_eng_remove.add_argument(
-        "--force",
-        dest="force",
-        action="store_true",
-        default=False,
-        help="Apply even when blocking issues were reported",
-    )
+    _add_removal_args(p_eng_remove)
     p_eng_remove.set_defaults(func=cmd_engraving)
 
     p_eng_doctor = engraving_sub.add_parser(
@@ -12845,25 +12467,6 @@ def build_parser(*, migration_only=False, read_preferences=True):
     )
     p_eng_doctor.set_defaults(func=cmd_engraving)
 
-    p_eng_migrate = engraving_sub.add_parser(
-        "migrate-provenance",
-        help="Move pre-mode-aware local runs into their mode subdirectory",
-    )
-    p_eng_migrate.add_argument(
-        "--media",
-        dest="media",
-        default=None,
-        metavar="MEDIA_TYPE",
-        help="Restrict to one media type (default: all)",
-    )
-    p_eng_migrate.add_argument(
-        "--apply",
-        dest="apply",
-        action="store_true",
-        default=False,
-        help="Perform the migration (default is a dry-run report)",
-    )
-    p_eng_migrate.set_defaults(func=cmd_engraving)
 
     # ── engraving benchmark (candidate selection, no generation) ────────
     p_eng_bench = engraving_sub.add_parser(
@@ -13052,7 +12655,7 @@ def build_parser(*, migration_only=False, read_preferences=True):
         annotation_parser.add_argument("--approved-resource-edit", action="store_true", help="Approve controlled registered annotation publication")
     p_catalog_set.add_argument("--approved-resource-edit", action="store_true", help="Approve descriptive edits while preserving registered media identity and filename")
     p_index_frame_embed.add_argument("--approved-resource-edit", action="store_true", help="Approve controlled registered frame artifact publication")
-    for context_parser in (p_cloud, p_flipbook, p_index_vocabulary, p_index_stats, p_eng_list, p_eng_remove, p_eng_doctor, p_sync_fm, p_sil_clear, p_sil_deassign, p_annotate_remove, p_annotate_validate, p_sl_scene_detect, p_eng_review, p_catalog, p_index_frame_embed):
+    for context_parser in (p_cloud, p_flipbook, p_index_vocabulary, p_index_stats, p_eng_list, p_eng_remove, p_sil_remove, p_eng_doctor, p_sync_fm, p_sil_clear, p_sil_deassign, p_annotate_remove, p_annotate_validate, p_sl_scene_detect, p_eng_review, p_catalog, p_index_frame_embed):
         context_parser.add_argument("--resource-registry", default=None, metavar="PATH", help="Explicit committed resource registry (legacy defaults remain unchanged)")
     for retirement_parser in (p_sil_clear, p_sil_deassign, p_annotate_remove):
         retirement_parser.add_argument("--apply", action="store_true", help="Request controlled registered execution (currently explicitly deferred)")
@@ -13071,8 +12674,7 @@ def build_parser(*, migration_only=False, read_preferences=True):
 
     for target_parser in (p_shotlist_get, p_show_shot, p_show_scene):
         target_parser.require_any("filename", "tmdb", message="Must provide either --tmdb or filename")
-    for target_parser in (p_annotate_shot, p_annotate_scene, p_annotate_remove,
-                          p_annotate_validate, p_annotate_migrate):
+    for target_parser in (p_annotate_shot, p_annotate_scene, p_annotate_remove, p_annotate_validate):
         target_parser.require_any("filename", "tmdb", "all",
                                   message="Provide a filename, --tmdb, or --all")
     for annotation_parser in (p_annotate_shot, p_annotate_scene):
@@ -13106,8 +12708,7 @@ def build_parser(*, migration_only=False, read_preferences=True):
         if args.thumbnail and args.shot is not None else None)
     p_sync_fm.require_any("frame", "vector_json", message="Provide --frame <path> or --vector-json <path>")
     p_index_embed.require_any("query", "tmdb", message="Provide a title query or --tmdb <id>")
-    for target_parser in (p_index_update, p_index_annot_embed, p_ann_migrate,
-                          p_index_frame_embed, p_frame_embed_audit, p_index_motif_audit):
+    for target_parser in (p_index_update, p_index_annot_embed, p_index_frame_embed, p_frame_embed_audit, p_index_motif_audit):
         target_parser.require_any("query", "movie", "tmdb", "all",
                                   message="Provide a title query, --tmdb <id>, or --all")
     p_reference.add_validation(
@@ -13133,17 +12734,22 @@ def main():
     from tool.project_access import MaintenanceError, operation
 
     try:
-        parser = build_parser(
-            migration_only=len(sys.argv) > 1 and sys.argv[1] == "migration",
-            read_preferences=False,
-        )
+        parser = build_parser(read_preferences=False)
         argcomplete.autocomplete(parser)
         if len(sys.argv) == 1:
             parser.print_help()
             return
-        _parse_cli_args(parser)
+        args = _parse_cli_args(parser)
+        projects = (prefs.get("path"), os.environ.get("CROSSING_PROJECT"))
+        initializing = (getattr(args, "folder", None)
+                        if getattr(args, "tool_subcommand", None) == "path"
+                        else prefs.get("path") if getattr(args, "tool_subcommand", None) == "version"
+                        and getattr(args, "init", False) else None)
+        if initializing and any(project and Path(project).resolve() == Path(initializing).resolve()
+                                for project in projects):
+            from tool.project_access import enroll
+            enroll(initializing, approved=True)
         with ExitStack() as leases:
-            projects = () if len(sys.argv) > 1 and sys.argv[1] == "migration" else (prefs.get("path"), os.environ.get("CROSSING_PROJECT"))
             for project in projects:
                 if project:
                     leases.enter_context(operation(project))
@@ -13155,13 +12761,10 @@ def main():
 def _main_with_project_access(leases):
     from tool.project_access import operation
 
-    if len(sys.argv) > 1 and sys.argv[1] == "migration":
-        parser = build_parser(migration_only=True)
-    else:
-        parser = build_parser()
+    parser = build_parser()
     args = _parse_cli_args(parser)
     explicit_project = getattr(args, "project", None) or getattr(args, "project_path", None)
-    if explicit_project and getattr(args, "command", None) != "migration":
+    if explicit_project:
         leases.enter_context(operation(explicit_project))
     args.func(args)
 

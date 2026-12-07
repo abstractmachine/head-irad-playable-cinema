@@ -1428,31 +1428,13 @@ def _build_prompt(
 # ---------------------------------------------------------------------------
 
 @project_operation
-def write_annotation_aggregate(project_path, filename, media_type, entries, *, registry=None, approved=False,
-                               expected_revision=None, expected_hashes=None, operation_id=None, interrupt=None):
-    """Validate declared classifications before the existing atomic legacy write."""
-    from data.index import annotation_artifacts_for_file
-    from services.resource_validation import validate_annotation_classifications
-    if registry is not None:
-        from services.resource_publication import publish_annotation_collection
-        publish_annotation_collection(project_path, registry, filename, media_type,
-                                      {".annotations.json": json.dumps(entries, indent=2, ensure_ascii=False, allow_nan=False).encode()},
-                                      expected_revision=expected_revision, expected_hashes=expected_hashes,
-                                      approved=approved, operation_id=operation_id, interrupt=interrupt)
-        return get_annotation_json_path(project_path, filename, media_type, registry=registry)
-    findings = []
-    for entry in entries:
-        shot = entry.get("shot", {}) if isinstance(entry, dict) else {}
-        annotation = shot.get("annotation", {}) if isinstance(shot, dict) else {}
-        if isinstance(annotation, dict):
-            findings.extend({"shot_id": shot.get("shot_id"), **finding} for finding in validate_annotation_classifications(annotation))
-    if findings:
-        raise ValueError("Annotation classification validation failed: " + json.dumps(findings))
-    artifacts = annotation_artifacts_for_file(project_path, filename, media_type, required=())
-    path = artifacts["expected"][".annotations.json"]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps(entries, indent=2, ensure_ascii=False))
-    return path
+def write_annotation_aggregate(project_path, filename, media_type, entries, *, registry=None, approved=False, expected_revision=None, expected_hashes=None, operation_id=None, interrupt=None):
+    """Publish validated annotations through the canonical collection journal."""
+    if not registry:
+        raise ValueError('Annotation publication requires a canonical registry')
+    from services.resource_publication import publish_annotation_collection
+    publish_annotation_collection(project_path, registry, filename, media_type, {'.annotations.json': json.dumps(entries, indent=2, ensure_ascii=False, allow_nan=False).encode()}, expected_revision=expected_revision, expected_hashes=expected_hashes, approved=approved, operation_id=operation_id, interrupt=interrupt)
+    return get_annotation_json_path(project_path, filename, media_type, registry=registry)
 
 
 @project_operation
@@ -1465,8 +1447,11 @@ def annotate_manual(project_path, filename, media_type, shot_ids, caption, *, re
     media = find_media(project_path, media_type, filename=filename)
     if any(parse_shot_id(shot_id)[0] != media["media_id"] for shot_id in shot_ids):
         raise ValueError("Manual annotation shot identity differs from registered media")
-    path = resolve_annotation(project_path, filename, media_type, registry=registry)
-    entries = json.loads(path.read_text(encoding="utf-8"))
+    commitment = annotation_commitment(project_path, filename, media_type, registry)
+    if (commitment["revision"] if commitment else 0) != expected_revision or (commitment["artifacts"] if commitment else {}) != expected_hashes:
+        raise ValueError("Manual annotation revision/hash conflict")
+    path = resolve_annotation(project_path, filename, media_type, registry=registry, required=commitment is not None)
+    entries = json.loads(path.read_text(encoding="utf-8")) if commitment else []
     by_id = {entry["shot"]["shot_id"]: entry for entry in entries}
     for shot_id in shot_ids:
         entry = by_id.get(shot_id)
@@ -1573,46 +1558,6 @@ def _migrate_legacy_shot_ids(
     return result
 
 
-@project_operation
-def migrate_annotations_to_stable_ids(
-    project_path: str,
-    filename: str,
-    media_type: str = "movie",
-) -> bool:
-    """Migrate an annotation JSON file from legacy integer shot_ids to stable IDs.
-
-    Reads the shotlist to resolve the index-to-frame mapping, then rewrites the
-    annotation JSON in-place with new shot_ids of the form
-    ``<media_id>@fSTART-fEND``.
-
-    Returns True if the file was migrated, False if it did not exist or was
-    already using stable IDs.  Raises ValueError if any shot_id is out of range.
-    """
-    from data.shotlist import read_shotlist
-    from data.metadata import get_metadata
-    from data.media_id import compute_media_id
-
-    agg_path = get_annotation_json_path(project_path, filename, media_type)
-    if not agg_path.exists():
-        return False
-
-    existing_agg = _load_existing_agg(project_path, filename, media_type)
-    if not _needs_migration(existing_agg):
-        return False
-
-    shots = read_shotlist(project_path, filename, media_type)
-    entries_raw = get_metadata(project_path, media_type=media_type)
-    meta = next((e for e in entries_raw if e.get("filename") == filename), {})
-    media_id = compute_media_id(meta, media_type)
-
-    try:
-        raw = json.loads(agg_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise ValueError(f"Cannot parse annotation JSON for migration: {exc}") from exc
-
-    migrated = _migrate_legacy_shot_ids(raw, shots, media_id)
-    atomic_write_text(agg_path, json.dumps(migrated, indent=2, ensure_ascii=False))
-    return True
 
 
 def _count_pending_shots(
@@ -1739,9 +1684,9 @@ def annotate_file_shots(
         from data.resource_locations import annotation_commitment, resolve_annotation
         ResourceStore(project_path, registry, approved=approved)
         commitment = annotation_commitment(project_path, filename, media_type, registry)
-        if commitment is None or commitment["revision"] != expected_revision or commitment["artifacts"] != expected_hashes:
+        if (commitment["revision"] if commitment else 0) != expected_revision or (commitment["artifacts"] if commitment else {}) != expected_hashes:
             raise ValueError("Annotation generation revision/hash conflict")
-        resolve_annotation(project_path, filename, media_type, registry=registry)
+        resolve_annotation(project_path, filename, media_type, registry=registry, required=commitment is not None)
         if write_log:
             raise ValueError("Registered diagnostic append logging is unsupported; committed logs remain unchanged")
     shots = read_shotlist(project_path, filename, media_type)
@@ -1862,7 +1807,7 @@ def annotate_file_shots(
             raise ValueError("Registered annotation generation requires a collection revision/hashes and no append-only debug log")
         from data.resource_locations import annotation_commitment
         commitment = annotation_commitment(project_path, filename, media_type, registry)
-        if commitment is None or commitment["revision"] != expected_revision or commitment["artifacts"] != expected_hashes:
+        if (commitment["revision"] if commitment else 0) != expected_revision or (commitment["artifacts"] if commitment else {}) != expected_hashes:
             raise ValueError("Annotation generation revision/hash conflict")
         from data.media_id import parse_shot_id
         if any(parse_shot_id(shot.get("shot_id"))[0] != media_id or shot["shot_id"] != build_shot_id(media_id, int(shot.get("start_frame") or 0), int(shot.get("end_frame") or 0)) for shot in shots):
@@ -2407,14 +2352,14 @@ def annotate_all_files(
         ResourceStore(project_path, registry, approved=approved)
         if write_log:
             raise ValueError("Registered diagnostic append logging is unsupported")
-        entries = [record for record, collection in annotation_collections(project_path, media_type, registry=registry)]
         commitments = expected_commitments if expected_commitments is not None else {
-            entry["filename"]: annotation_commitment(project_path, entry["filename"], media_type, registry) for entry in entries}
+            entry["filename"]: annotation_commitment(project_path, entry["filename"], media_type, registry)
+            or {"revision": 0, "artifacts": {}} for entry in entries}
         for entry in entries:
             current = annotation_commitment(project_path, entry["filename"], media_type, registry)
-            if current != commitments.get(entry["filename"]):
+            if (current or {"revision": 0, "artifacts": {}}) != commitments.get(entry["filename"]):
                 raise ValueError("Batch annotation revision/hash conflict")
-            resolve_annotation(project_path, entry["filename"], media_type, registry=registry)
+            resolve_annotation(project_path, entry["filename"], media_type, registry=registry, required=current is not None)
 
     # Pre-compute pending shot counts so we can project corpus-level ETA from
     # the very first annotation.  Failures are silently treated as 0.

@@ -53,9 +53,10 @@ Canonicalization policy
 
 Cache invalidation
 ------------------
-``source_hash`` is an MD5 of the mtime+size of every annotation JSON file in
-sorted order.  ``vocabulary_cache_is_stale`` recomputes this cheaply (no file
-reads) and returns True when anything has changed since the cache was built.
+Registered ``source_hash`` uses active media identity and committed annotation
+JSON hashes, not collection revisions or unrelated embedding artifacts. Ordinary
+reads consult registry metadata without opening or statting source payloads.
+Legacy unregistered projects retain sorted annotation mtime/size fingerprints.
 
 The ``canonicalization`` meta key acts as a version marker: a change to the
 lemmatization logic increments the version string and forces a rebuild.
@@ -71,6 +72,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List
+from tool.project_access import project_operation
 
 
 # ---------------------------------------------------------------------------
@@ -215,57 +217,28 @@ def _ann_dir(project_path: str, media_type: str) -> Path:
 # when the file is updated on disk (e.g. after ``crossing index vocabulary``).
 _vocab_index_cache: dict[tuple, dict] = {}
 
-# Source-hash results, keyed by (project_path, media_type).  Refreshed at most
-# once every _SOURCE_HASH_TTL seconds so switching annotation fields within a
-# session does not re-scan the annotation directory every time.
-_source_hash_cache: dict[tuple, tuple] = {}  # key → (hash_str, monotonic_ts)
-_SOURCE_HASH_TTL: float = 10.0  # seconds
 
 
 # ---------------------------------------------------------------------------
-# Source hash (cheap staleness check — no file content reads)
+# Source hash (committed dependencies)
 # ---------------------------------------------------------------------------
 
 def _compute_source_hash(project_path: str, media_type: str, *, registry=None) -> str:
-    """Return an MD5 hex digest based on the mtime+size of every annotation JSON.
-
-    The result is cached for up to ``_SOURCE_HASH_TTL`` seconds so that
-    switching between annotation fields in a running visualizer does not
-    re-scan the annotation directory on every field change.
-    """
-    from data.resource_locations import annotation_context_token, annotation_files
-    token = annotation_context_token(project_path, registry, media_type)
-    files = list(annotation_files(project_path, media_type, registry=registry)) if registry is not None else None
-    key = (project_path, media_type) if registry is None else (project_path, media_type, token)
-    cached = _source_hash_cache.get(key)
-    if cached is not None:
-        result, ts = cached
-        if time.monotonic() - ts < _SOURCE_HASH_TTL:
-            return result
-
-    ann = _ann_dir(project_path, media_type)
-    if not ann.exists():
-        _source_hash_cache[key] = ("", time.monotonic())
-        return ""
-    h = hashlib.md5()
-    if token is not None:
-        h.update(token.encode())
-    from data.resource_locations import annotation_files
-    for p in files if files is not None else annotation_files(project_path, media_type):
-        if p.name.endswith(".manifest.json"):
-            continue
-        st = p.stat()
-        h.update(f"{p.name}:{st.st_mtime_ns}:{st.st_size}\n".encode())
-    digest = h.hexdigest()
-    _source_hash_cache[key] = (digest, time.monotonic())
-    return digest
+    """Use only committed annotation dependencies for persisted-index freshness."""
+    from tool.project_access import canonical_registry
+    from data.resource_locations import annotation_context_token
+    registry = canonical_registry(project_path) if registry is None else registry
+    if registry is None:
+        raise ValueError("Vocabulary freshness requires a canonical registry")
+    return annotation_context_token(project_path, registry, media_type, suffixes=(".annotations.json",))
 
 
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
 
-def vocabulary_cache_is_stale(project_path: str, media_type: str = "movie", *, registry=None) -> bool:
+@project_operation
+def vocabulary_cache_is_stale(project_path: str, media_type: str = "movie", *, registry=None, _index=None, _source_hash=None) -> bool:
     """Return True when the cache is missing or the annotation files have changed.
 
     Also returns True when the cache was built with an older canonicalization
@@ -278,23 +251,22 @@ def vocabulary_cache_is_stale(project_path: str, media_type: str = "movie", *, r
     path = _readable_vocab_path(project_path, media_type)
     if not path.exists():
         return True
+    if registry is not None and _source_hash is None:
+        _source_hash = _compute_source_hash(project_path, media_type, registry=registry)
     try:
-        index = load_vocabulary_index(project_path, media_type, registry=registry)
+        index = _index if _index is not None else load_vocabulary_index(project_path, media_type, registry=registry, _source_hash=_source_hash)
         meta = index.get("meta", {})
-    except (OSError, json.JSONDecodeError, FileNotFoundError):
+    except (OSError, json.JSONDecodeError, ValueError):
         return True
     if meta.get("canonicalization") != CANONICALIZATION_VERSION:
         return True
     stored_hash = meta.get("source_hash", "")
-    return stored_hash != _compute_source_hash(project_path, media_type, registry=registry)
+    source_hash = _source_hash if _source_hash is not None else _compute_source_hash(project_path, media_type, registry=registry)
+    return stored_hash != source_hash
 
 
-def build_vocabulary_index(
-    project_path: str,
-    media_type: str = "movie",
-    force: bool = False,
-    *, registry=None, destination=None, write=True,
-) -> dict:
+@project_operation
+def build_vocabulary_index(project_path: str, media_type: str='movie', force: bool=False, *, registry=None) -> dict:
     """Scan annotation JSON files and build a vocabulary index.
 
     Fields listed under the ``vocabulary`` key and configured atomic-label
@@ -305,33 +277,18 @@ def build_vocabulary_index(
     Skips an up-to-date cache unless *force* is True.
     """
     out_path = _vocab_path(project_path, media_type)
-    if destination is not None:
-        from data.resource_storage import relative_path
-        candidate = Path(project_path).resolve() / relative_path(project_path, destination)
-        if candidate not in (out_path.resolve(), _legacy_vocab_path(project_path, media_type).resolve()):
-            from data.resource_storage import unpublished_destination
-            candidate = unpublished_destination(project_path, destination)
-        out_path = candidate
-
     source_hash = _compute_source_hash(project_path, media_type, registry=registry)
-
     if not force and out_path.exists():
         try:
-            cached = json.loads(out_path.read_text(encoding="utf-8"))
-            cached_meta = cached.get("meta", {})
-            if (
-                cached_meta.get("source_hash") == source_hash
-                and cached_meta.get("canonicalization") == CANONICALIZATION_VERSION
-            ):
+            cached = json.loads(out_path.read_text(encoding='utf-8'))
+            cached_meta = cached.get('meta', {})
+            if cached_meta.get('source_hash') == source_hash and cached_meta.get('canonicalization') == CANONICALIZATION_VERSION:
                 return cached
         except (OSError, json.JSONDecodeError):
             pass
-
     ann_dir_path = _ann_dir(project_path, media_type)
     if not ann_dir_path.exists():
-        raise FileNotFoundError(f"Annotation directory not found: {ann_dir_path}")
-
-    # --- load project configuration ---
+        raise FileNotFoundError(f'Annotation directory not found: {ann_dir_path}')
     try:
         from data.index import load_vocabulary_fields, load_atomic_fields
         vocab_fields: List[str] = load_vocabulary_fields(project_path)
@@ -339,72 +296,46 @@ def build_vocabulary_index(
     except FileNotFoundError:
         vocab_fields = []
         atomic_fields = []
-
     atomic_set = frozenset(atomic_fields)
     indexed_fields = list(dict.fromkeys([*vocab_fields, *atomic_fields]))
     vocab_set = frozenset(indexed_fields)
-
     if not vocab_set:
-        # No allowlist configured — index nothing and return an empty cache.
-        index = {
-            "meta": {
-                "built_at": datetime.now(timezone.utc).isoformat(),
-                "media_type": media_type,
-                "vocabulary_fields": [],
-                "canonicalization": CANONICALIZATION_VERSION,
-                "files_processed": 0,
-                "total_tokens": 0,
-                "source_hash": source_hash,
-            },
-            "fields": {},
-        }
-        if write:
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            from data.annotate import atomic_write_text
-            atomic_write_text(out_path, json.dumps(index, indent=2, ensure_ascii=False) + "\n")
+        index = {'meta': {'built_at': datetime.now(timezone.utc).isoformat(), 'media_type': media_type, 'vocabulary_fields': [], 'canonicalization': CANONICALIZATION_VERSION, 'files_processed': 0, 'total_tokens': 0, 'source_hash': source_hash}, 'fields': {}}
+        if registry is not None and source_hash != _compute_source_hash(project_path, media_type, registry=registry):
+            raise ValueError('Annotation dependencies changed while building vocabulary')
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        from data.annotate import atomic_write_text
+        atomic_write_text(out_path, json.dumps(index, indent=2, ensure_ascii=False) + '\n')
         return index
-
-    # For atomic fields we reuse the existing normalization logic.
     from data.annotate import normalize_label_list
-
-    # field → canonical_token → {"count": int, "aliases": set[str]}  (single pass)
-    # Using a plain dict so we can merge plural/singular variants under one key.
     canonical_counts: Dict[str, Dict[str, dict]] = {f: {} for f in indexed_fields}
-
     from data.resource_locations import annotation_files
     json_files = list(annotation_files(project_path, media_type, registry=registry))
     files_processed = 0
-
     for json_path in json_files:
-        if json_path.name.endswith(".manifest.json"):
+        if json_path.name.endswith('.manifest.json'):
             continue
         try:
-            data = json.loads(json_path.read_text(encoding="utf-8"))
+            data = json.loads(json_path.read_text(encoding='utf-8'))
         except (json.JSONDecodeError, OSError) as exc:
-            print(f"  ⚠  skipping {json_path.name}: {exc}", file=sys.stderr)
+            print(f'  ⚠  skipping {json_path.name}: {exc}', file=sys.stderr)
             continue
-
         if not isinstance(data, list):
             continue
-
         files_processed += 1
-
         for entry in data:
             if not isinstance(entry, dict):
                 continue
-            shot_block = entry.get("shot")
+            shot_block = entry.get('shot')
             if not isinstance(shot_block, dict):
                 continue
-            ann = shot_block.get("annotation")
+            ann = shot_block.get('annotation')
             if not isinstance(ann, dict):
                 continue
-
             for field in indexed_fields:
                 value = ann.get(field)
                 if value is None:
                     continue
-
-                # Normalise into a list of raw tokens
                 if isinstance(value, list):
                     raw_tokens = [str(v).strip() for v in value if v is not None and str(v).strip()]
                 elif isinstance(value, str):
@@ -412,16 +343,10 @@ def build_vocabulary_index(
                     raw_tokens = [stripped] if stripped else []
                 else:
                     continue
-
                 if not raw_tokens:
                     continue
-
-                # For atomic fields, apply comma-split + dedup normalization.
                 if field in atomic_set:
                     raw_tokens = normalize_label_list(raw_tokens, field, label_fields=atomic_set)
-
-                # Count each unique *canonical* token once per shot.
-                # dict.fromkeys preserves order and deduplicates raw tokens.
                 field_counts = canonical_counts[field]
                 seen_canonicals: set[str] = set()
                 for raw_token in dict.fromkeys(raw_tokens):
@@ -430,57 +355,28 @@ def build_vocabulary_index(
                     canonical = canonicalize_vocabulary_value(field, raw_token)
                     if not canonical:
                         continue
-                    # Each canonical form is counted at most once per shot.
                     if canonical in seen_canonicals:
-                        # Still record the alias surface form.
                         if canonical in field_counts:
-                            field_counts[canonical]["aliases"].add(raw_token)
+                            field_counts[canonical]['aliases'].add(raw_token)
                         continue
                     seen_canonicals.add(canonical)
                     if canonical not in field_counts:
-                        field_counts[canonical] = {"count": 0, "aliases": set()}
-                    field_counts[canonical]["count"] += 1
-                    field_counts[canonical]["aliases"].add(raw_token)
-
-    # Sort each field by descending count; convert aliases sets to sorted lists.
-    fields_sorted = {
-        field: {
-            canonical: {
-                "count": entry["count"],
-                "aliases": sorted(entry["aliases"]),
-            }
-            for canonical, entry in sorted(
-                field_counts.items(), key=lambda kv: -kv[1]["count"]
-            )
-        }
-        for field, field_counts in canonical_counts.items()
-        if field_counts
-    }
-
-    total_tokens = sum(len(tokens) for tokens in fields_sorted.values())
-
-    index = {
-        "meta": {
-            "built_at": datetime.now(timezone.utc).isoformat(),
-            "media_type": media_type,
-                "vocabulary_fields": indexed_fields,
-            "canonicalization": CANONICALIZATION_VERSION,
-            "files_processed": files_processed,
-            "total_tokens": total_tokens,
-            "source_hash": source_hash,
-        },
-        "fields": fields_sorted,
-    }
-
-    if write:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        from data.annotate import atomic_write_text
-        atomic_write_text(out_path, json.dumps(index, indent=2, ensure_ascii=False) + "\n")
-
+                        field_counts[canonical] = {'count': 0, 'aliases': set()}
+                    field_counts[canonical]['count'] += 1
+                    field_counts[canonical]['aliases'].add(raw_token)
+    fields_sorted = {field: {canonical: {'count': entry['count'], 'aliases': sorted(entry['aliases'])} for canonical, entry in sorted(field_counts.items(), key=lambda kv: -kv[1]['count'])} for field, field_counts in canonical_counts.items() if field_counts}
+    total_tokens = sum((len(tokens) for tokens in fields_sorted.values()))
+    index = {'meta': {'built_at': datetime.now(timezone.utc).isoformat(), 'media_type': media_type, 'vocabulary_fields': indexed_fields, 'canonicalization': CANONICALIZATION_VERSION, 'files_processed': files_processed, 'total_tokens': total_tokens, 'source_hash': source_hash}, 'fields': fields_sorted}
+    if registry is not None and source_hash != _compute_source_hash(project_path, media_type, registry=registry):
+        raise ValueError('Annotation dependencies changed while building vocabulary')
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    from data.annotate import atomic_write_text
+    atomic_write_text(out_path, json.dumps(index, indent=2, ensure_ascii=False) + '\n')
     return index
 
 
-def load_vocabulary_index(project_path: str, media_type: str = "movie", *, registry=None) -> dict:
+@project_operation
+def load_vocabulary_index(project_path: str, media_type: str = "movie", *, registry=None, _source_hash=None) -> dict:
     """Load the vocabulary index from cache.
 
     Raises FileNotFoundError if the cache file is missing (stale is allowed —
@@ -500,10 +396,20 @@ def load_vocabulary_index(project_path: str, media_type: str = "movie", *, regis
     cache_key = (str(path), st.st_mtime_ns, st.st_size)
     cached = _vocab_index_cache.get(cache_key)
     data = cached if cached is not None else json.loads(path.read_text(encoding="utf-8"))
-    if registry is not None and data.get("meta", {}).get("source_hash") != _compute_source_hash(project_path, media_type, registry=registry):
-        raise ValueError("Vocabulary cache differs from committed annotation context")
+    if not isinstance(data, dict) or not isinstance(data.get("meta"), dict) or not isinstance(data.get("fields"), dict):
+        raise ValueError("Invalid vocabulary index structure")
+    if registry is not None:
+        source_hash = _source_hash if _source_hash is not None else _compute_source_hash(project_path, media_type, registry=registry)
+        if data.get("meta", {}).get("source_hash") != source_hash:
+            raise ValueError("Vocabulary cache differs from committed annotation context")
+        if data["meta"].get("canonicalization") != CANONICALIZATION_VERSION:
+            raise ValueError("Vocabulary normalization changed; explicit rebuild required")
     _vocab_index_cache[cache_key] = data
     return data
+
+
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -553,6 +459,11 @@ def get_vocabulary(
         If *field* is not present in the cached index.
     """
     index = load_vocabulary_index(project_path, media_type, **({"registry": registry} if registry is not None else {}))
+    return _vocabulary_items(index, field, sort)
+
+
+def _vocabulary_items(index: dict, field: str, sort: str) -> List[dict]:
+    """Select entries from an already-loaded index without I/O or validation."""
     field_data = index.get("fields", {}).get(field)
     if field_data is None:
         available = sorted(index.get("fields", {}).keys())

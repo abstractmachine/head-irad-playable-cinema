@@ -38,13 +38,36 @@ def _write_candidate(
     confidence: float = 0.5,
     mask_area: int = 100,
 ) -> Path:
-    directory = project / "data" / "silhouettes" / "catalog" / "movie" / "film" / "gun"
-    directory.mkdir(parents=True, exist_ok=True)
-    png_path = directory / f"object_{index:04d}.png"
-    json_path = directory / f"object_{index:04d}.json"
+    from tool.project_access import enroll, canonical_registry
+    from data.resource_storage import ResourceStore
+    from data.resource_locations import annotation_destination, annotation_commitment
+    from services.resource_publication import publish_resource
+    from services.resource_resolution import resolve_silhouette
+
+    enroll(project, approved=True)
+    registry = canonical_registry(project)
+    media = {"filename": "film.mp4", "media_id": _MEDIA_ID}
+    metadata_path = project / "data/metadata/movie.json"
+    metadata_path.parent.mkdir(parents=True, exist_ok=True)
+    metadata_path.write_text(json.dumps({"media": [media]}))
+    store = ResourceStore(project, registry, approved=True)
+    if annotation_commitment(project, "film.mp4", "movie", registry) is None:
+        annotation = annotation_destination(project, media, "movie")
+        annotation.parent.mkdir(parents=True)
+        annotation.write_text(json.dumps([{"shot": {"shot_id": _SHOT_ID, "annotation": {"objects": ["gun"]}}}]))
+        store.commit_annotation_layout(media, "movie", "media-first-v1")
+    binding = {**media, "media_type": "movie", "filename_stem": "film", "shot_id": _SHOT_ID,
+               "field": "objects", "label": "gun", "frame": frame_index}
+    instance = store.register_extractions([{**binding, "registration_key": f"{index:064x}"}])[0][1]
+    png_path = project / f"candidate-{index}.png"
     Image.new("RGBA", (12, 10), (index * 20, 30, 40, 200)).save(png_path)
-    json_path.write_text(json.dumps({
-        "schema_version": "1",
+    record = {
+        "instance_id": instance,
+        "publication_contract": "media-first-v1",
+        "resource_kind": "silhouettes",
+        "sam_model": "fixture",
+        "frame_match_model": "fixture",
+        "source_frame": f"frame:{frame_index}",
         "media_type": "movie",
         "filename": "film.mp4",
         "filename_stem": "film",
@@ -58,7 +81,7 @@ def _write_candidate(
         "mask_area": mask_area,
         "frame_size": [100, 100],
         "png": png_path.name,
-        "assignment": {"state": assignment_state},
+        "assignment": {"state": "active"},
         "viewpoint": "side",
         "completeness": "full",
         "occlusion": "none",
@@ -67,8 +90,14 @@ def _write_candidate(
         "isolation_score": 1.0,
         "completeness_score": 1.0,
         "occlusion_score": 1.0,
-    }), encoding="utf-8")
-    return json_path
+    }
+    publish_resource(project, registry, instance, "silhouettes", record, png_path, approved=True)
+    if assignment_state != "active":
+        current = resolve_silhouette(project, instance, registry=registry)
+        publish_resource(project, registry, instance, "silhouettes",
+                         {**current["record"], "assignment": {"state": assignment_state}}, current["image"],
+                         approved=True, expected_revision=1, _assignment_only=True)
+    return resolve_silhouette(project, instance, registry=registry, active_only=False)["metadata"]
 
 
 @pytest.fixture
@@ -90,50 +119,6 @@ def _filters():
     return {"word": "gun", "field": "objects", "media_type": "movie"}
 
 
-def test_post_archive_active_query_and_allocator_rebuild_are_independent(lifecycle_catalog):
-    import hashlib
-    import sqlite3
-    from services.silhouette_archive_reference import inspect_historical_lineage
-    from services.silhouette_catalog import _next_object_index
-    from services.silhouette_legacy_allocation import MARKER, initialize_namespace
-    from services.engraving_batch import scan_best_silhouettes
-
-    project = lifecycle_catalog["project"]
-    active = lifecycle_catalog["active"]
-    predecessor = lifecycle_catalog["superseded"]
-    record = json.loads(active.read_text())
-    record["assignment"]["supersedes"] = {"media_type": "movie", "filename_stem": "film", "label": "gun", "object_id": predecessor.stem}
-    record["human_best"] = True
-    active.write_text(json.dumps(record))
-    active_bytes = active.read_bytes()
-    initialize_namespace(active.parent, 50)
-    marker_bytes = (active.parent / MARKER).read_bytes()
-    lookup = project / "lookup.sqlite3"
-    connection = sqlite3.connect(lookup)
-    connection.execute("CREATE TABLE assets(path TEXT,destination TEXT,sha256 TEXT)")
-    for source in (predecessor, predecessor.with_suffix(".png")):
-        original = source.relative_to(project).as_posix()
-        destination = original.replace("data/", "archive/", 1)
-        archived = project / destination
-        archived.parent.mkdir(parents=True, exist_ok=True)
-        archived.write_bytes(source.read_bytes())
-        connection.execute("INSERT INTO assets VALUES(?,?,?)", (original, destination, hashlib.sha256(source.read_bytes()).hexdigest()))
-        source.unlink()
-    connection.commit()
-    connection.close()
-    assert active_candidate_page(project, **_filters())["total"] == 1
-    lineage = inspect_historical_lineage(project, active, lookup=lookup)
-    assert lineage["predecessors"][0]["status"] == "archived"
-    rebuild_index(project, "silhouettes", "movie")
-    assert active_candidate_page(project, **_filters())["total"] == 1
-    assert load_index(project, "silhouettes", "movie")["count"] == 1
-    assert [item["path"] for item in scan_best_silhouettes(str(project))] == [active]
-    assert active.with_suffix(".png").is_file()
-    assert (active.parent / MARKER).read_bytes() == marker_bytes
-    assert _next_object_index(active.parent) == 51
-    assert active.read_bytes() == active_bytes
-
-
 def test_active_page_uses_index_not_raw_catalog_and_excludes_history(lifecycle_catalog, monkeypatch):
     project = lifecycle_catalog["project"]
     monkeypatch.setattr(
@@ -148,9 +133,9 @@ def test_active_page_uses_index_not_raw_catalog_and_excludes_history(lifecycle_c
     )
 
     assert page["total"] == 1
-    assert [record["path"].name for record in page["records"]] == ["object_0001.json"]
-    assert load_index(project, "silhouettes", "movie")["count"] == 1
-    assert physical["total"] == 1
+    assert [record["instance_id"] for record in page["records"]] == [_SHOT_ID + "#0001"]
+    assert load_index(project, "silhouettes", "movie")["count"] == 3
+    assert physical["total"] == 3
 
 
 def test_active_summary_ranking_and_clustering_exclude_same_shot_history(lifecycle_catalog):
@@ -167,12 +152,12 @@ def test_active_summary_ranking_and_clustering_exclude_same_shot_history(lifecyc
         "min": 100.0, "max": 100.0, "mean": 100.0,
         "p25": 100.0, "p50": 100.0, "p75": 100.0,
     }
-    assert [candidate["object_id"] for candidate in summary["top_candidates"]] == ["object_0001"]
-    assert [candidate["object_id"] for candidate in ranked["candidates"]] == ["object_0001"]
+    assert [candidate["object_id"] for candidate in summary["top_candidates"]] == [_SHOT_ID + "#0001"]
+    assert [candidate["object_id"] for candidate in ranked["candidates"]] == [_SHOT_ID + "#0001"]
     assert clusters["cluster_count"] == 1
     assert clusters["clusters"][0]["active_candidate_count"] == 1
-    assert clusters["clusters"][0]["representative"]["object_id"] == "object_0001"
-    assert [candidate["object_id"] for candidate in clusters["clusters"][0]["candidates"]] == ["object_0001"]
+    assert clusters["clusters"][0]["representative"]["object_id"] == _SHOT_ID + "#0001"
+    assert [candidate["object_id"] for candidate in clusters["clusters"][0]["candidates"]] == [_SHOT_ID + "#0001"]
 
 
 def test_exact_resolution_requires_an_active_index_record(lifecycle_catalog):
@@ -190,7 +175,8 @@ def test_exact_resolution_requires_an_active_index_record(lifecycle_catalog):
         media_type="movie",
         candidate_id=active_id,
     )
-    assert active["path"].name == "object_0001.json"
+    assert active["path"].name == "silhouette.json"
+    assert active["instance_id"] == _SHOT_ID + "#0001"
 
     with pytest.raises(ActiveSilhouetteIndexError) as caught:
         resolve_exact_active_candidate(
@@ -225,15 +211,15 @@ def test_active_pagination_is_deterministic_after_filtering(tmp_path):
         min_pixel_area=50, min_score=0.6, limit=10,
     )
 
-    assert [record["path"].name for record in first["records"]] == [
-        "object_0003.json", "object_0004.json",
+    assert [record["instance_id"] for record in first["records"]] == [
+        _SHOT_ID + "#0003", _SHOT_ID + "#0004",
     ]
     assert first["next_cursor"] == "2"
-    assert [record["path"].name for record in second["records"]] == [
-        "object_0001.json",
+    assert [record["instance_id"] for record in second["records"]] == [
+        _SHOT_ID + "#0001",
     ]
-    assert [record["path"].name for record in filtered["records"]] == [
-        "object_0004.json", "object_0003.json",
+    assert [record["instance_id"] for record in filtered["records"]] == [
+        _SHOT_ID + "#0004", _SHOT_ID + "#0003",
     ]
     assert filtered["total"] == 2
 

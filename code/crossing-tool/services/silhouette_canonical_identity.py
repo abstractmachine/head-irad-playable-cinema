@@ -111,15 +111,10 @@ def prepare_extraction_registration(record, project, registration_key):
             "legacy_png": origin + ".png", "frame": record["frame"], "ordinal": 0, "field": record["field"], "label": record["label"]}
 
 
-class InstanceRegistry:
-    """Persist immutable record bindings and non-recycling shot high-water marks."""
-
-    def __init__(self, project, path):
-        self.path = research_path(project, path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.database = sqlite3.connect(self.path, timeout=300)
-        self.database.execute("PRAGMA synchronous=FULL")
-        self.database.executescript("""
+def initialize_schema(database, project):
+    """Install the existing immutable allocator schema in an empty registry."""
+    database.execute("PRAGMA synchronous=FULL")
+    database.executescript("""
         CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS shots(shot_id TEXT PRIMARY KEY,high_water INTEGER NOT NULL CHECK(high_water>=0));
         CREATE TABLE IF NOT EXISTS instances(
@@ -139,14 +134,27 @@ class InstanceRegistry:
         CREATE TRIGGER IF NOT EXISTS preserve_high_water BEFORE UPDATE OF high_water ON shots
           WHEN NEW.high_water<OLD.high_water BEGIN SELECT RAISE(ABORT,'Ordinals cannot be recycled'); END;
         """)
-        self.database.execute("PRAGMA foreign_keys=ON")
-        existing = dict(self.database.execute("SELECT key,value FROM meta"))
-        expected = {"schema_version": "1", "policy": POLICY, "project": str(Path(project).resolve())}
-        if existing and existing != expected:
+    database.execute("PRAGMA foreign_keys=ON")
+    existing = dict(database.execute("SELECT key,value FROM meta"))
+    expected = {"schema_version": "1", "policy": POLICY, "project": str(Path(project).resolve())}
+    if existing and existing != expected:
+        raise ValueError("Registry version, policy or project mismatch")
+    database.executemany("INSERT OR IGNORE INTO meta VALUES(?,?)", expected.items())
+    database.commit()
+
+
+class InstanceRegistry:
+    """Persist immutable record bindings and non-recycling shot high-water marks."""
+
+    def __init__(self, project, path):
+        self.path = research_path(project, path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.database = sqlite3.connect(self.path, timeout=300)
+        try:
+            initialize_schema(self.database, project)
+        except BaseException:
             self.database.close()
-            raise ValueError("Registry version, policy or project mismatch")
-        self.database.executemany("INSERT OR IGNORE INTO meta VALUES(?,?)", expected.items())
-        self.database.commit()
+            raise
         self.transactions = 0
 
     def close(self):

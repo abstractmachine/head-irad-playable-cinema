@@ -7,7 +7,6 @@ from unittest.mock import patch
 import pytest
 
 import cli
-from services.silhouette_catalog import catalog_item_dir
 from services.silhouette_canonical_search_provenance import (
     CANONICAL_SEARCH_PROVENANCE_AUDIT_VERSION,
     default_migration_report_dir,
@@ -35,7 +34,7 @@ def _write_catalog(
 ) -> tuple[Path, Path, dict]:
     filename_stem = "film" if media_type == "movie" else "gameplay"
     media_id = "tmdb_1" if media_type == "movie" else "game_1"
-    directory = catalog_item_dir(str(project), media_type, filename_stem, label)
+    directory = project / "data/silhouettes/catalog" / media_type / filename_stem / label
     directory.mkdir(parents=True, exist_ok=True)
     json_path = directory / f"object_{index:04d}.json"
     png_path = directory / f"object_{index:04d}.png"

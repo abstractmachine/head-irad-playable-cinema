@@ -16,43 +16,23 @@ their specific errors without automatic help. Explicit help exits successfully;
 bare `crossing` displays help, while `crossing visualizer` opens Project.
 Intentional default actions and supported `--visualizer` shortcuts are unchanged.
 
-## Frozen Media-First Migration
+## Permanent Media-First Architecture
 
-Frozen historical silhouettes with independently authenticated canonical-search
-`questionable` provenance are imported as inactive, not relabeled or declared
-valid. The importer verifies the approved plan, immutable binding, retained
-before-image and exact provenance context; only the semantic association failure
-is excepted. Source-shot identity, schema, geometry, mappings, hashes and PNG
-integrity remain required. Unverifiable or missing provenance grants no exception.
+The media-first migration and R2a/R2b control-metadata conversions are completed.
+R2c retires their executable command family and conversion APIs, without aliases.
+Historical implementations and procedures remain available in Git.
 
-The existing assignment dictionary is committed atomically in the registry's
-import publication journal, bound to the exact location revision and hashes.
-Shared registered resolution exposes that effective assignment while preserving
-frozen JSON/PNG bytes and curation history. Raw historical JSON is not the
-authority for effective registered activity. Ordinary discovery and selection
-exclude inactive resources; explicit `active_only=False` inspection preserves
-curatorial access. Missing or contradictory import-assignment evidence fails
-closed. No recheck, deduplication, deletion, or change of production authority is
-implied. New silhouette publication retains ordinary validation.
+Select a new project with `crossing tool path /absolute/project`. Existing
+enrollment initializes its canonical registry/context without migration artifacts
+or corpus scanning. First annotation publication uses revision zero through the
+ordinary journal; subsequent writes retain revision/hash concurrency checks.
+Resource reads use registered current locations, not obsolete catalog layouts.
 
-`crossing migration status --project /absolute/project` reads maintenance state,
-the integrated commitment, durable journal counters and recovery guidance.
-`crossing migration prepare --project /absolute/project` authenticates the fixed
-plan and identity allocation, checks available storage and the bounded recovery
-evidence, without entering maintenance or traversing backup payloads.
-
-The other actions are `start`, `resume`, `rollback`, `validate`, `accept`, and
-`release`. Each requires `--confirm --clients-stopped`. Installation, human
-acceptance and reopening are separate actions. Validation never rebuilds to pass;
-rollback never overwrites unexpected bytes or restores a backup automatically.
-`--plan`, `--plan-sha256` and `--operation-id` must remain consistent on recovery.
-
-**Production execution remains disabled.** Readiness output and confirmation flags
-do not grant production authority. Mutation qualification uses only allocated
-temporary projects and the existing maintenance/rename/graph/integration owners.
-There is no enablement, force or unsafe flag. `--json` sends one final JSON result
-to stdout; effect notices and periodic JSON progress records go to stderr. A
-recovery conflict exits unsuccessfully and retains evidence for manual review.
+Effective historical assignment and exclusion commitments remain authoritative:
+ordinary discovery excludes inactive resources, while explicit history access
+preserves curatorial inspection. Registry publication, resource integrity,
+locking and interrupted-publication recovery remain permanent contracts.
+Engine retirement does not authorize resource or historical-evidence deletion.
 
 ## Explicit Resource Context
 
@@ -120,6 +100,8 @@ Registered vocabulary expansion and `.scanned` publication are disabled.
 `engraving generate --provider openai`, `engraving local-generate`, and their batch
 commands accept `--resource-registry PATH --approved-resource-edit`. Each attempt
 reserves a provider run number; failures retain it, and completed runs are immutable.
+The obsolete unregistered `prepare` provider is removed. `engraving generate`
+requires an explicit `--provider openai`; omission does not start an API call.
 Completion alone never changes a current engraving. `--publish-selected` explicitly
 selects the result, with `--expected-publication-revision N` for replacement CAS.
 `engraving publish-run --instance-id ID --provider local|openai --run-number N`
@@ -211,10 +193,10 @@ preview/Confirm workflow with separate deletion authorization. These GUI refinem
 do not change the CLI's default-No confirmation behavior.
 
 `backup verify --offline --destination ...`
-checks retained recovery evidence without requiring the primary project. **Keep a
-verified pre-migration mirror frozen until migration succeeds.** Running mirror
-after migration replaces that snapshot with the new source state; a successful
-synchronization is not proof of recovery from the pre-migration snapshot.
+checks retained recovery evidence without requiring the primary project. Preserve
+verified historical snapshots and sealed evidence. Updating a mirror replaces its
+snapshot with the current source state; successful synchronization is not proof
+of recovery from the earlier snapshot. The completed migration is not reopened.
 
 Offline verification uses the mirror marker's last-verified metadata-plan digest
 and sealed checksum journal without requiring the primary project to survive.
@@ -491,11 +473,6 @@ crossing shotlist shot detect --all --notify-each    # notify after every film i
 crossing visualizer shotlist
   --media {movies,gameplay}                     # media type (default: movies)
 
-# Migrate shotlist CSVs from legacy column names to the canonical naming scheme
-crossing shotlist migrate
-  --media {movies,gameplay}         # limit to one media type (default: both)
-  --dry-run                         # report changes without writing files
-
 # Detect scene boundaries automatically from shot embeddings
 crossing shotlist scene detect <filename_substring>
 crossing shotlist scene detect --tmdb 391
@@ -618,12 +595,6 @@ crossing annotate validate --tmdb 391
 crossing annotate validate --all
   --media {movies,gameplay}
   --dry-run                         # report issues without writing any changes
-
-# Migrate annotation JSON from legacy integer shot_ids to stable <media_id>@fSTART-fEND IDs
-crossing annotate migrate <filename_substring>
-crossing annotate migrate --tmdb 391
-crossing annotate migrate --all
-  --media {movies,gameplay}
 
 # Find the best matching frame per shot using CLIP
 # Reads the 'description' field from each shot's existing annotation and selects the
@@ -809,52 +780,41 @@ that owns the feature you want to refresh:
 | Structured and derived vocabulary | `crossing index vocabulary --all --force` |
 | Project Silhouettes/Engravings field distributions | `crossing index illustration --media both` |
 
-`crossing index stats --force` is sufficient when the goal is to refresh the
-Project browser after editing an annotation field such as `type`. It does not
-re-serialize or re-embed semantic-search data.
+`crossing index stats --force` reconstructs the cached summary without serializing
+or re-embedding semantic-search data. Canonical statistics construction also needs
+a current movie vocabulary index: rebuild affected vocabulary first if a committed
+JSON edit has made it stale, including conservative invalidation after `type` edits.
+
+Canonical vocabulary/statistics browsing consumes persisted indexes without
+opening or hashing annotation/embedding source payloads. Sorting, filtering and
+opening Mosaic do not dirty vocabulary; CLIP-only publication leaves it unchanged.
+Committed annotation JSON edits and annotated-media membership changes stale the
+dependent indexes. Full statistics also depend on embedding inventory.
+Publication and actual source retrieval retain their integrity checks.
+
+The [R2b metadata conversion](index-freshness-refresh.md) is operator-confirmed
+completed; its executable helpers are retired. Ordinary reads neither convert
+freshness evidence nor rebuild contents.
 
 ## Engravings
 
-An engraving becomes an Illustration by publishing two files into the canonical
-mode directory:
+An engraving becomes an Illustration through the registered pair publication
+transaction:
 
 ```
-data/engravings/catalog/<media_type>/<filename_stem>/<label>/<object_id>/<mode>/
-    engraving.json                                    # the index contract
-    <title_stub>-<frame_id>-<object_id>-<mode>.png    # the canonical asset
+data/engravings/<media_type>/<media-folder>/<field>/<label-slug>/<instance_id>/
+    engraving-<mode>.json
+    engraving-<mode>.png
+    runs/<provider>/run-NNN/       # independently owned generation artifacts
 ```
 
-`crossing index illustration` indexes every `engraving.json` whose `status` is
-`generated`. Everything else in the object directory — evidence, repair image,
-raw engraving, `run.json` — is a **generation artifact**: it has no
-`engraving.json` beside it, so it never becomes an Illustration of its own.
+`crossing index illustration` consumes committed registered publications.
+Generation artifacts retain their own reservation/run identity and do not become
+Illustrations merely by directory discovery. Movie media folders use the
+canonical filename stem; gameplay folders use stable media identity.
 
-Local runs keep those artifacts under `local/<mode>/`, mirroring the canonical
-mode axis so `isolated` and `frame` never share a provenance namespace:
-
-```
-…/<object_id>/
-    isolated/   engraving.json + canonical PNG      # published Illustration
-    frame/      engraving.json + canonical PNG      # published Illustration
-    local/
-        isolated/   run.json, 01-repair.png, …     # generation artifacts
-        frame/      run.json, 01-repair.png, …
-```
-
-Runs created before this layout live directly in `local/`. They stay readable
-— a legacy run is only ever adopted by the mode it actually belongs to — and
-`crossing engraving doctor` reports them as a warning until migrated:
-
-```sh
-crossing engraving migrate-provenance           # dry-run
-crossing engraving migrate-provenance --apply   # rename into <mode>/
-```
-
-Migration renames rather than copies, so bytes, timestamps and every
-`*_sha256` already recorded in `run.json` stay valid; only stored paths are
-rewritten, and an existing mode directory is never overwritten.
-
-Illustration identity is `(media_type, filename_stem, label, object_id, mode)`.
+The retired catalog and pre-mode-aware local-run layouts are not discovered or
+converted. Illustration variants use immutable instance identity plus mode.
 `mode` is `isolated` (silhouette only) or `frame` (silhouette plus the source
 frame). **The generation backend is provenance, not identity** — it is recorded
 in `generation.service` and mirrored to the scalar `generation_service` so the
@@ -886,20 +846,44 @@ crossing index illustration --media movie
 crossing engraving doctor
 
 # Remove engravings — DRY RUN by default, nothing is deleted
-crossing engraving remove --backend openai
-crossing engraving remove --backend openai --apply
-crossing engraving remove --label bird --include-provenance --apply
+crossing engraving remove --instance-id 'tmdb_1@f000010-f000020#0001' --mode frame
+crossing engraving remove --instance-id 'tmdb_1@f000010-f000020#0001' --mode frame --apply --approved-resource-edit
+
+# Remove a silhouette; dependent engraving publications require explicit inclusion
+crossing silhouette remove --instance-id 'tmdb_1@f000010-f000020#0001'
+crossing silhouette remove --instance-id 'tmdb_1@f000010-f000020#0001' --include-engravings --apply --approved-resource-edit
+
+# Complete an interrupted removal, without reselecting or regenerating anything
+crossing silhouette remove --resume OPERATION_ID --apply --approved-resource-edit
 ```
 
-`remove` is reference-aware. It reports the canonical assets, metadata files,
-matching Illustration index records, generation artifacts and any Book layer
-that resolves to the selected files, then stops. Only `--apply` deletes, and it
-refuses to run while blocking issues remain unless `--force` is also given.
-Generation artifacts are retained unless `--include-provenance` is passed.
+Replace the example identity with a real registered instance ID. Repeat
+`--instance-id` for multiple exact identities; omission never selects the corpus.
+Engraving's existing media/label/title/backend/review/status filters further narrow
+these selected identities. Omit its `--mode` to remove both published modes.
+`--resource-registry PATH` is optional when canonical project context supplies it.
 
-Provenance selection follows the mode being removed: `remove --mode isolated
---include-provenance` takes `local/isolated/` and leaves `local/frame/` alone.
-Omit `--mode` to select every variant of the object.
+Both commands share exact-pair lifecycle planning and execution. They delete only
+selected committed JSON/image payloads and their current publication rows.
+Silhouette identity becomes retired; engraving-only removal leaves its silhouette
+and other modes intact. Removal is terminal for a selected identity/publication
+pair: future generation uses a fresh extraction identity, never recycled ordinals.
+Immutable identities, allocation high-water marks, generation runs, source
+annotations/frames and independent Book assets remain.
+
+Direct Book references, selected pending operations and unresolved dependencies
+block removal. Book checks read layer manifests, not image payloads. There is no
+`--force` bypass or `--include-provenance` deletion of immutable run evidence.
+Plans are rechecked under existing registry ownership and revision/hash CAS before
+execution. Batches commit per identity; an interrupted identity resumes through the
+existing publication journal using the reported operation ID (either command's
+`--resume`). Before deletion starts, API recovery may cancel a prepared operation;
+once installation starts it must complete forward, not reconstruct removed images.
+
+Only touched source/media Illustration indexes become stale. Silhouette changes
+also stale dependent cached statistics; text vocabulary stays unchanged.
+No rebuild is implicit. Use `crossing index illustration` and, when needed,
+`crossing index stats` explicitly.
 
 `doctor` grades findings so it stays useful in automation:
 

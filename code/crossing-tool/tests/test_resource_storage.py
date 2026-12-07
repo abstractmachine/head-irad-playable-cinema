@@ -3,8 +3,8 @@ import sqlite3
 
 import pytest
 
-from services.engraving_paths import read_engraving_meta, repair_engraving_meta
-from data.resource_storage import ResourceStore, adopt_registry
+from services.engraving_paths import read_engraving_meta
+from data.resource_storage import ResourceStore
 from services.silhouette_canonical_identity import InstanceRegistry, RESEARCH, prepare_registration
 from data import resource_locations as locations
 from data.resource_storage import digest
@@ -14,115 +14,44 @@ from services.resource_resolution import resolve_silhouette, resolve_engraving
 from services.resource_corrections import propose_missing_field, apply_missing_field, correction_status
 
 
+
+
+
+
+
+
+
+
+
+
+
+
 @pytest.fixture
-def proposal(tmp_path):
-    record = {"media_type": "movie", "media_id": "tmdb_1", "filename": "film.mp4", "filename_stem": "film",
-              "shot_id": "tmdb_1@f000010-f000020", "frame": 12, "field": "objects", "label": "field"}
-    source = tmp_path / "data/silhouettes/catalog/movie/film/field/object_0001.json"
-    source.parent.mkdir(parents=True)
-    source.write_text(json.dumps(record))
-    source.with_suffix(".png").write_bytes(b"legacy fixture")
-    registry = InstanceRegistry(tmp_path, tmp_path / RESEARCH / "proposal.sqlite3")
-    instance = registry.register([prepare_registration({**record, "path": source}, tmp_path)])[0][1]
-    path = registry.path
-    registry.close()
+def writable(tmp_path):
+    from PIL import Image
+    from tool.project_access import enroll, canonical_registry
+    from services.resource_publication import publish_annotation_collection
+    enroll(tmp_path, approved=True)
+    registry = canonical_registry(tmp_path)
+    media = {"filename": "film.mp4", "media_id": "tmdb_1"}
     metadata = tmp_path / "data/metadata/movie.json"
     metadata.parent.mkdir(parents=True)
-    metadata.write_text(json.dumps({"media": [{"filename": "film.mp4", "media_id": "tmdb_1"}]}))
-    return tmp_path, path, tmp_path / "data/indexes/resources.sqlite3", instance, source, record
-
-
-def test_explicit_adoption_and_idempotency(proposal):
-    project, source, target, instance, path, metadata = proposal
-    before = source.read_bytes()
-    with pytest.raises(ValueError, match="approval"):
-        adopt_registry(project, source, target, exceptions=[])
-    result = adopt_registry(project, source, target, exceptions=[], approved=True)
-    assert result["adopted"] and result["instances"] == 1
-    assert not adopt_registry(project, source, target, exceptions=[], approved=True)["adopted"]
-    assert source.read_bytes() == before
-    with sqlite3.connect(target) as database:
-        assert database.execute("SELECT instance_id FROM instances").fetchone()[0] == instance
-        with pytest.raises(sqlite3.IntegrityError):
-            database.execute("UPDATE instances SET instance_id='replacement'")
-
-
-@pytest.mark.parametrize("stage", ["validated", "copied"])
-def test_interrupted_adoption_retries(proposal, stage):
-    project, source, target, instance, path, metadata = proposal
-    def interrupt(current):
-        if current == stage:
-            raise RuntimeError("interrupted")
-    with pytest.raises(RuntimeError):
-        adopt_registry(project, source, target, exceptions=[], approved=True, interrupt=interrupt)
-    assert not target.exists()
-    assert adopt_registry(project, source, target, exceptions=[], approved=True)["adopted"]
-
-
-@pytest.mark.parametrize("boundary", ["directory", "schema", "install"])
-@pytest.mark.parametrize("failure", ["enospc", "permission"])
-def test_adoption_filesystem_failure_remains_unpublished(proposal, monkeypatch, boundary, failure):
-    import errno
-    from data import resource_storage
-    project, source, target, instance, path, metadata = proposal
-    before = digest(source)
-    def fail(*args, **kwargs):
-        raise OSError(errno.ENOSPC if failure == "enospc" else errno.EACCES, "qualification adoption fault")
-    with monkeypatch.context() as patch:
-        if boundary == "directory":
-            patch.setattr(resource_storage, "create_storage_directory", fail)
-        elif boundary == "schema":
-            patch.setattr(resource_storage, "_install_schema", fail)
-        else:
-            patch.setattr(resource_storage.os, "link", fail)
-        with pytest.raises(OSError) as error:
-            adopt_registry(project, source, target, exceptions=[], approved=True)
-        assert error.value.errno == (errno.ENOSPC if failure == "enospc" else errno.EACCES)
-    assert not target.exists() and digest(source) == before
-    if target.parent.exists():
-        assert not list(target.parent.glob(".*-adopting-*"))
-    assert adopt_registry(project, source, target, exceptions=[], approved=True)["adopted"]
-    with sqlite3.connect(target) as database:
-        assert database.execute("SELECT instance_id FROM instances").fetchall() == [(instance,)]
-        assert database.execute("SELECT count(*) FROM resource_locations").fetchone()[0] == 0
-
-
-def test_missing_classification_blocks_adoption(proposal):
-    project, source, target, instance, path, metadata = proposal
-    metadata.pop("field")
-    path.write_text(json.dumps(metadata))
-    with pytest.raises(ValueError):
-        adopt_registry(project, source, target, exceptions=[], approved=True)
-    assert not target.exists()
-
-
-def test_explicit_unresolved_exceptions(proposal):
-    project, source, target, instance, path, metadata = proposal
-    exceptions = [{"reference": "data/silhouettes/catalog/movie/other/bird/object_0001.json", "reason": "missing field"}]
-    exception_path = project / exceptions[0]["reference"]
-    exception_path.parent.mkdir(parents=True)
-    exception_path.write_text(json.dumps({"label": "bird", "media_type": "movie", "filename": "film.mp4", "shot_id": metadata["shot_id"]}))
-    adopt_registry(project, source, target, exceptions=exceptions, approved=True)
-    with sqlite3.connect(target) as database:
-        assert database.execute("SELECT count(*) FROM adoption_exceptions").fetchone()[0] == 1
-    with pytest.raises(ValueError, match="Conflicting"):
-        adopt_registry(project, source, target, exceptions=[], approved=True)
-
-
-@pytest.fixture
-def writable(proposal):
-    from PIL import Image
-    project, source, registry, instance, path, metadata = proposal
-    adopt_registry(project, source, registry, exceptions=[], approved=True)
-    annotation = locations.annotation_path(project, "film.mp4", "movie")
+    metadata.write_text(json.dumps({"media": [media]}))
+    record = {**media, "media_type": "movie", "filename_stem": "film",
+              "shot_id": "tmdb_1@f000010-f000020", "frame": 12, "field": "objects", "label": "field"}
+    annotation = locations.annotation_destination(tmp_path, media, "movie")
     annotation.parent.mkdir(parents=True)
-    annotation.write_text(json.dumps([{"shot": {"shot_id": metadata["shot_id"], "annotation": {"objects": ["field"]}}}]))
-    image = project / "input.png"
+    annotation.write_text(json.dumps([{"shot": {"shot_id": record["shot_id"], "annotation": {"objects": ["field"]},
+                                                 "best_frame": {"frame": 12, "score": 0.8, "method": "semantic"}}}]))
+    store = ResourceStore(tmp_path, registry, approved=True)
+    store.commit_annotation_layout(media, "movie", "media-first-v1")
+    instance = store.register_extractions([{**record, "registration_key": "1" * 64}])[0][1]
+    image = tmp_path / "input.png"
     Image.new("RGBA", (2, 2), (20, 30, 40, 255)).save(image)
-    content = {**metadata, "publication_contract": "media-first-v1", "resource_kind": "silhouettes", "instance_id": instance,
+    content = {**record, "publication_contract": "media-first-v1", "resource_kind": "silhouettes", "instance_id": instance,
                "bbox": [0, 0, 2, 2], "frame_size": [2, 2], "mask_area": 4, "sam_model": "fixture-sam",
                "frame_match_model": "fixture-clip", "source_frame": "frame:12"}
-    return project, registry, instance, content, image
+    return tmp_path, registry, instance, content, image
 
 
 def pending_id(registry):
@@ -130,13 +59,163 @@ def pending_id(registry):
         return database.execute("SELECT operation_id FROM publication_operations WHERE state NOT IN ('finished','rolled_back')").fetchone()[0]
 
 
+@pytest.mark.parametrize("values,valid", [
+    (["fur hat"], True), (["fur", "hat"], False), (["fur"], False),
+    (["hat"], False), (["large fur hat"], False), ([" Fur  Hat "], True),
+])
+def test_registered_extraction_plan_requires_exact_source_concept(writable, values, valid):
+    from services.silhouette_catalog import extract_registered_plan
+    project, registry, instance, content, image = writable
+    entries = [{"shot": {"shot_id": content["shot_id"], "annotation": {"objects": values}}}]
+    publish_fixture_collection(project, registry, {".annotations.json": json.dumps(entries).encode()})
+    call = lambda: extract_registered_plan(
+        project, {content["shot_id"]: {"registration_keys": ["2" * 64]}},
+        "fur hat", "objects", registry=registry, dry_run=True,
+    )
+    if valid:
+        assert call()["total_shots"] == 1
+    else:
+        with pytest.raises(ValueError, match="classification invalid"):
+            call()
+
+
+def test_engraving_best_source_selection_preserves_complete_concept(writable):
+    from services.engraving_batch import scan_best_silhouettes
+    project, registry, instance, content, image = writable
+    labels = ["fur hat", "fur", "hat", "large fur hat"]
+    entries = [{"shot": {"shot_id": content["shot_id"], "annotation": {"objects": labels}}}]
+    publish_fixture_collection(project, registry, {".annotations.json": json.dumps(entries).encode()})
+    for number, label in enumerate(labels, 2):
+        record = {**content, "label": label, "human_best": True}
+        identity = ResourceStore(project, registry, approved=True).register_extractions(
+            [{**record, "registration_key": str(number) * 64}])[0][1]
+        publish_resource(project, registry, identity, "silhouettes", {**record, "instance_id": identity}, image, approved=True)
+    selected = scan_best_silhouettes(project, label="fur hat", registry=registry)
+    assert [item["label"] for item in selected] == ["fur hat"]
+
+
+def test_classification_association_cannot_authorize_substring_label(writable):
+    from services.resource_validation import validate_source_classification, validate_annotation_classifications
+    project, registry, instance, content, image = writable
+    entries = [{"shot": {"shot_id": content["shot_id"], "annotation": {"objects": ["large fur hat"]}}}]
+    publish_fixture_collection(project, registry, {".annotations.json": json.dumps(entries).encode()})
+    findings = validate_source_classification(project, {
+        **content, "label": "fur hat", "source_annotation_value": "large fur hat",
+    })
+    assert findings["state"] == "invalid"
+    assert validate_annotation_classifications({
+        "objects": ["large fur hat"], "classification": {"field": "objects", "label": "fur hat"},
+    }) == [{"path": "annotation.classification", "state": "invalid",
+            "message": "classification differs from source field vocabulary"}]
+
+
+def publish_fixture_collection(project, registry, changes):
+    from services.resource_publication import publish_annotation_collection
+    commitment = locations.annotation_commitment(project, "film.mp4", "movie", registry)
+    publish_annotation_collection(project, registry, "film.mp4", "movie", changes,
+                                  expected_revision=commitment["revision"],
+                                  expected_hashes=commitment["artifacts"], approved=True)
+    return locations.annotation_commitment(project, "film.mp4", "movie", registry)
+
+
+@pytest.mark.parametrize("media_type,media_id", [("movie", "tmdb_1"), ("gameplay", "game_fixture")])
+@pytest.mark.parametrize("boundary", [None, "prepared", ".annotations.json-installed", "before-commit"])
+def test_first_annotation_publication_uses_canonical_journal(tmp_path, media_type, media_id, boundary):
+    from tool.project_access import enroll, canonical_registry
+    from services.resource_publication import publish_annotation_collection
+
+    enroll(tmp_path, approved=True)
+    registry = canonical_registry(tmp_path)
+    metadata = tmp_path / "data/metadata" / f"{media_type}.json"
+    metadata.parent.mkdir(parents=True)
+    media = {"filename": "film.mp4", "media_id": media_id}
+    metadata.write_text(json.dumps({"media": [media]}))
+    entries = [{"shot": {"shot_id": f"{media_id}@f000010-f000020", "annotation": {"objects": ["wagon"]}}}]
+    payload = {".annotations.json": json.dumps(entries).encode()}
+
+    def interrupt(state):
+        if state == boundary:
+            raise RuntimeError("first publication interrupted")
+
+    if boundary:
+        with pytest.raises(RuntimeError, match="first publication interrupted"):
+            publish_annotation_collection(tmp_path, registry, "film.mp4", media_type, payload,
+                                          expected_revision=0, expected_hashes={}, approved=True, interrupt=interrupt)
+        recover_publication(tmp_path, registry, pending_id(registry), approved=True)
+    else:
+        publish_annotation_collection(tmp_path, registry, "film.mp4", media_type, payload,
+                                      expected_revision=0, expected_hashes={}, approved=True)
+    commitment = locations.annotation_commitment(tmp_path, "film.mp4", media_type, registry)
+    assert commitment["revision"] == 1
+    assert json.loads(locations.resolve_annotation(tmp_path, "film.mp4", media_type, registry=registry).read_text()) == entries
+    with pytest.raises(ValueError, match="conflict"):
+        publish_annotation_collection(tmp_path, registry, "film.mp4", media_type, payload,
+                                      expected_revision=0, expected_hashes={}, approved=True)
+    assert not (tmp_path / "data/silhouettes/catalog").exists()
+    assert not (tmp_path / "data/engravings/catalog").exists()
+
+
+def test_embedding_only_publication_keeps_text_indexes_and_resources_clean(writable, monkeypatch):
+    import io
+    import numpy as np
+    from unittest.mock import Mock
+    from services import resource_publication, illustration_index, vocabulary_index, derived_vocabulary
+
+    project, registry, instance, content, image = writable
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    vocabulary_index.build_vocabulary_index(project, registry=registry, force=True)
+    derived_vocabulary.build_derived_vocabulary(project, registry=registry, force=True)
+    invalidation = Mock(wraps=illustration_index.invalidate_index)
+    dirtying = Mock(wraps=resource_publication.mark_media_resources_dirty)
+    monkeypatch.setattr(illustration_index, "invalidate_index", invalidation)
+    monkeypatch.setattr(resource_publication, "mark_media_resources_dirty", dirtying)
+    commitment = locations.annotation_commitment(project, "film.mp4", "movie", registry)
+    buffer = io.BytesIO()
+    np.save(buffer, np.ones((1, 2), dtype=np.float32))
+    resource_publication.publish_annotation_collection(
+        project, registry, "film.mp4", "movie", {".annotations.npy": buffer.getvalue()},
+        expected_revision=commitment["revision"], expected_hashes=commitment["artifacts"], approved=True,
+    )
+    invalidation.assert_not_called()
+    dirtying.assert_not_called()
+    assert not vocabulary_index.vocabulary_cache_is_stale(project, registry=registry)
+    assert not derived_vocabulary.derived_vocabulary_is_stale(project, registry=registry)
+    assert resolve_silhouette(project, instance, registry=registry)["revision"] == 1
+
+
+def test_initial_collection_without_annotation_json_is_rejected(writable):
+    from services.resource_publication import publish_annotation_collection
+
+    project, registry, *_ = writable
+    metadata = project / "data/metadata/gameplay.json"
+    metadata.write_text(json.dumps({"media": [{"filename": "game.mp4", "media_id": "game_fixture"}]}))
+    with pytest.raises(ValueError, match="requires annotation JSON"):
+        publish_annotation_collection(project, registry, "game.mp4", "gameplay", {".annotations.npy": b"invalid"},
+                                      expected_revision=0, expected_hashes={}, approved=True)
+    assert locations.annotation_commitment(project, "game.mp4", "gameplay", registry) is None
+
+
+def test_first_manual_annotation_uses_existing_publication_service(writable):
+    from data.annotate import annotate_manual
+
+    project, registry, *_ = writable
+    metadata = project / "data/metadata/gameplay.json"
+    metadata.write_text(json.dumps({"media": [{"filename": "game.mp4", "media_id": "game_fixture"}]}))
+    shot_id = "game_fixture@f000010-f000020"
+    result = annotate_manual(project, "game.mp4", "gameplay", [shot_id], "A wagon waits.",
+                             registry=registry, approved=True, expected_revision=0, expected_hashes={})
+    assert result["revision"] == 1
+    entries = json.loads(locations.resolve_annotation(project, "game.mp4", "gameplay", registry=registry).read_text())
+    assert entries[0]["shot"]["annotation"]["description"] == "A wagon waits."
+
+
 @pytest.mark.parametrize("boundary", ["prepared", "image-installed", "metadata-installed", "before-commit", "committed"])
 def test_publication_process_exit_recovers_from_durable_journal(writable, boundary):
     import subprocess
     import sys
     project, registry, instance, content, image = writable
-    legacy = project / "data/silhouettes/catalog/movie/film/field/object_0001.json"
-    before = legacy.read_bytes(), legacy.with_suffix(".png").read_bytes()
+    annotation = locations.annotation_path(project, "film.mp4", "movie")
+    before = annotation.read_bytes(), image.read_bytes()
     child = '''
 import json
 import os
@@ -165,7 +244,7 @@ raise RuntimeError("fault boundary was not reached")
     current = resolve_silhouette(project, instance, registry=registry)
     assert current["record"]["instance_id"] == instance and current["revision"] == 1
     assert current["image"].read_bytes() == image.read_bytes()
-    assert before == (legacy.read_bytes(), legacy.with_suffix(".png").read_bytes())
+    assert before == (annotation.read_bytes(), image.read_bytes())
 
 
 @pytest.mark.parametrize("boundary", ["prepared", "image-installed"])
@@ -234,35 +313,34 @@ def test_committed_publication_explicitly_blocks_pair_rollback(writable):
     assert recover_publication(project, registry, operation, approved=True)["state"] == "finished"
 
 
-@pytest.mark.parametrize("boundary", ["schema", "install"])
-@pytest.mark.parametrize("failure", ["enospc", "permission"])
-def test_unpublished_index_failure_preserves_active_index(writable, monkeypatch, boundary, failure):
-    import errno
-    from services import illustration_index as indexes
+@pytest.mark.parametrize("action", ["complete", "rollback"])
+def test_canonical_admission_preserves_ordinary_publication_recovery(writable, action):
+    from tool import project_access as access
+
     project, registry, instance, content, image = writable
     publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
-    active = indexes.rebuild_index(project, "silhouettes", "movie", registry=registry)["path"]
-    before = digest(active), digest(registry)
-    staged = project / "outputs/maintenance/qualification/replacement.sqlite3"
-    def fail(*args, **kwargs):
-        raise OSError(errno.ENOSPC if failure == "enospc" else errno.EACCES, "qualification index fault")
-    with monkeypatch.context() as patch:
-        if boundary == "schema":
-            patch.setattr(indexes, "_create_schema", fail)
-        else:
-            patch.setattr(indexes.os, "replace", fail)
-        with pytest.raises(OSError) as error:
-            indexes.rebuild_index(project, "silhouettes", "movie", registry=registry, destination=staged)
-        assert error.value.errno == (errno.ENOSPC if failure == "enospc" else errno.EACCES)
-    assert not staged.exists()
-    assert not list(staged.parent.glob(".*.tmp"))
-    assert (digest(active), digest(registry)) == before
-    assert indexes.query_page(project, "silhouettes", "movie")["records"][0]["instance_id"] == instance
-    assert indexes.rebuild_index(project, "silhouettes", "movie", registry=registry, destination=staged)["status"] == "ready"
-    with sqlite3.connect(staged) as database:
-        assert database.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        assert json.loads(database.execute("SELECT payload FROM records").fetchone()[0])["instance_id"] == instance
-    assert (digest(active), digest(registry)) == before
+    with sqlite3.connect(registry) as database:
+        identities = database.execute("SELECT instance_id,registration_key FROM instances").fetchall()
+
+    def interrupt(state):
+        if state == "image-installed":
+            raise RuntimeError("ordinary publication interrupted")
+
+    with pytest.raises(RuntimeError, match="ordinary publication interrupted"):
+        publish_resource(project, registry, instance, "silhouettes", {**content, "confidence": 0.8}, image,
+                         expected_revision=1, approved=True, interrupt=interrupt)
+    with pytest.raises(ValueError, match="publication recovery"):
+        access.canonical_registry(project)
+    operation = pending_id(registry)
+    result = recover_publication(project, registry, operation, approved=True, action=action)
+    assert result["state"] == ("finished" if action == "complete" else "rolled_back")
+    assert access.canonical_registry(project) == registry
+    resolved = resolve_silhouette(project, instance, registry=registry)
+    assert resolved["revision"] == (2 if action == "complete" else 1)
+    with sqlite3.connect(registry) as database:
+        assert database.execute("SELECT instance_id,registration_key FROM instances").fetchall() == identities
+
+
 
 
 @pytest.mark.parametrize("fault", ["directory", "metadata", "stage_copy", "install_copy", "registry_commit", "invalidation", "cleanup", "journal_prepare", "journal_install", "journal_finish"])
@@ -277,8 +355,8 @@ def test_publication_filesystem_fault_is_durable_and_retryable(writable, monkeyp
     publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
     original = resolve_silhouette(project, instance, registry=registry)
     before = original["metadata"].read_bytes(), original["image"].read_bytes()
-    legacy = project / "data/silhouettes/catalog/movie/film/field/object_0001.json"
-    legacy_bytes = legacy.read_bytes(), legacy.with_suffix(".png").read_bytes()
+    legacy = project / "data/silhouettes/catalog"
+    assert not legacy.exists()
     with sqlite3.connect(registry) as database:
         identities = database.execute("SELECT * FROM instances").fetchall()
         reservations = database.execute("SELECT * FROM shots").fetchall()
@@ -351,7 +429,7 @@ def test_publication_filesystem_fault_is_durable_and_retryable(writable, monkeyp
     current = resolve_silhouette(project, instance, registry=registry)
     assert current["record"]["confidence"] == 0.75 and current["revision"] == 2
     assert current["image"].read_bytes() == before[1]
-    assert (legacy.read_bytes(), legacy.with_suffix(".png").read_bytes()) == legacy_bytes
+    assert not legacy.exists()
     with sqlite3.connect(registry) as database:
         assert database.execute("SELECT * FROM instances").fetchall() == identities
         assert database.execute("SELECT * FROM shots").fetchall() == reservations
@@ -393,18 +471,18 @@ def test_registered_layout_cannot_bypass_publication(writable):
     project, registry, instance, content, image = writable
     store = ResourceStore(project, registry, approved=True)
     media = locations.find_media(project, "movie", filename="film.mp4")
-    store.commit_annotation_layout(media, "movie", "legacy-v1")
+    locations.annotation_commitment(project, media['filename'], 'movie', registry)
     with pytest.raises(ValueError, match="controlled artifact publication"):
-        store.commit_annotation_layout(media, "movie", "legacy-v1", expected_revision=1)
+        store.commit_annotation_layout(media, "movie", "media-first-v1", expected_revision=1)
     locations.annotation_path(project, "film.mp4", "movie").write_text("[]")
     with pytest.raises(ValueError, match="controlled artifact publication"):
-        store.commit_annotation_layout(media, "movie", "legacy-v1", expected_revision=1)
+        store.commit_annotation_layout(media, "movie", "media-first-v1", expected_revision=1)
 
 
 def test_registered_annotation_worker_passes_loaded_commitment(writable, monkeypatch, resource_app):
     from visualizers.shot_visualizer import AnnotateWorker
     project, registry, instance, content, image = writable
-    commitment = ResourceStore(project, registry, approved=True).commit_annotation_layout(locations.find_media(project, "movie", filename="film.mp4"), "movie", "legacy-v1")
+    commitment = locations.annotation_commitment(project, locations.find_media(project, 'movie', filename='film.mp4')['filename'], 'movie', registry)
     received = []
     monkeypatch.setattr("data.annotate.annotate_file_shots", lambda **kwargs: received.append(kwargs) or {"updated": 1})
     worker = AnnotateWorker(project, "film.mp4", "movie", "fixture", 1, registry=registry, approved=True, commitment=commitment)
@@ -425,7 +503,7 @@ def test_actual_cli_registered_descriptive_metadata(writable, monkeypatch):
     monkeypatch.setattr(cli.prefs, "set", lambda *args, **kwargs: None)
     record = {field: "descriptive" for field in MOVIE_REQUIRED}
     record.update(filename="film.mp4", media_id="tmdb_1", title="Edited title", year=1970, runtime=90)
-    arguments = ["metadata", "--resource-registry", str(registry), "set", json.dumps(record)]
+    arguments = ["catalog", "--resource-registry", str(registry), "set", json.dumps(record)]
     with pytest.raises(ValueError, match="approval"):
         parsed = cli.build_parser().parse_args(arguments)
         parsed.func(parsed)
@@ -434,7 +512,7 @@ def test_actual_cli_registered_descriptive_metadata(writable, monkeypatch):
     assert locations.find_media(project, "movie", media_id="tmdb_1")["title"] == "Edited title"
     before = (project / "data/metadata/movie.json").read_bytes()
     record["media_id"] = "tmdb_2"
-    parsed = cli.build_parser().parse_args(["metadata", "--resource-registry", str(registry), "set", json.dumps(record), "--approved-resource-edit"])
+    parsed = cli.build_parser().parse_args(["catalog", "--resource-registry", str(registry), "set", json.dumps(record), "--approved-resource-edit"])
     with pytest.raises(ValueError, match="association"):
         parsed.func(parsed)
     assert (project / "data/metadata/movie.json").read_bytes() == before
@@ -446,7 +524,7 @@ def test_actual_cli_registered_frame_publication(writable, monkeypatch):
     from services.frame_embeddings import commit_frame_artifacts
     project, registry, instance, content, image = writable
     media = locations.find_media(project, "movie", filename="film.mp4")
-    commitment = ResourceStore(project, registry, approved=True).commit_annotation_layout(media, "movie", "legacy-v1")
+    commitment = locations.annotation_commitment(project, media["filename"], "movie", registry)
     video = project / "media/videos/movie/film.mp4"
     video.parent.mkdir(parents=True)
     video.write_bytes(b"inert resolver fixture")
@@ -471,7 +549,7 @@ def test_simultaneous_registered_annotation_writers_conflict(writable):
     from threading import Barrier
     from data.annotate import write_annotation_aggregate
     project, registry, instance, content, image = writable
-    commitment = ResourceStore(project, registry, approved=True).commit_annotation_layout(locations.find_media(project, "movie", filename="film.mp4"), "movie", "legacy-v1")
+    commitment = locations.annotation_commitment(project, locations.find_media(project, 'movie', filename='film.mp4')['filename'], 'movie', registry)
     barrier = Barrier(2)
     def write(description):
         entries = [{"shot": {"shot_id": content["shot_id"], "annotation": {"objects": ["field"], "description": description}}}]
@@ -501,16 +579,14 @@ def _annotation_producer_fixture(request, media_type, monkeypatch):
         annotation = locations.annotation_path(project, content["filename"], media_type)
         entries = json.loads(annotation.read_text())
         entries[0]["shot"]["best_frame"] = {"frame": 12, "score": 0.8, "method": "semantic"}
-        annotation.write_text(json.dumps(entries))
-        ResourceStore(project, registry, approved=True).commit_annotation_layout(locations.find_media(project, media_type, filename=content["filename"]), media_type, "legacy-v1")
+        assert json.loads(annotation.read_text()) == entries
     else:
         project, registry, instance, content, annotation = request.getfixturevalue("registered_gameplay")
     filename = content["filename"]
     video = project / "media/videos" / media_type / filename
     video.parent.mkdir(parents=True, exist_ok=True)
     video.write_bytes(b"inert resolver fixture")
-    write_shotlist(project, filename, media_type, [{"shot_id": content["shot_id"], "start_frame": 10, "end_frame": 20,
-                                                  "start_time": "00:00:00", "end_time": "00:00:01", "Scene": "1"}])
+    write_shotlist(project, filename, media_type, [{'shot_id': content['shot_id'], 'start_frame': 10, 'end_frame': 20, 'start_time': '00:00:00', 'end_time': '00:00:01', 'Scene': '1'}], registry=registry, approved=True)
     frame = project / "sample.png"
     Image.new("RGB", (4, 4), (30, 60, 90)).save(frame)
     mapping = project / "preferences/data/mapping.yaml"
@@ -562,7 +638,8 @@ def test_actual_registered_annotation_cli_body(request, monkeypatch, media_type,
         assert current["annotation"]["generation_parameters"]["do_sample"] is False
         assert current["annotation"]["sampled_frame_count"] == 1
     assert resolve_silhouette(project, instance, registry=registry)["record"]["source_validation"]["dirty"]
-    assert not locations.annotation_path(project, content["filename"], media_type, layout="legacy-v1" if media_type == "gameplay" else "media-first-v1").exists()
+    assert locations.annotation_path(project, content["filename"], media_type, layout="media-first-v1") == annotation
+    assert not (project / "data/annotations/shots" / media_type / annotation.name).exists()
 
 
 @pytest.mark.parametrize("classification", [{"label": "field"}, {"field": "objects"}, {"field": "animals", "label": "field"}])
@@ -692,21 +769,12 @@ def test_registered_cli_unsupported_side_effects_refuse_before_mutation(request,
     arguments = ["annotate", "shot", content["filename"], "--resource-registry", str(registry), "--approved-resource-edit", option]
     if option == "--export-csv":
         arguments.append(str(project / "data/unsafe.csv"))
-    parsed = cli.build_parser().parse_args(arguments)
     with pytest.raises(SystemExit):
+        parsed = cli.build_parser().parse_args(arguments)
         parsed.func(parsed)
     assert annotation.read_bytes() == before and locations.annotation_commitment(project, content["filename"], "movie", registry)["revision"] == 1
 
 
-def test_manual_cli_legacy_caption_behavior(request, monkeypatch):
-    import cli
-    from data.shotlist import read_shotlist
-    project, registry, instance, content, annotation = _annotation_producer_fixture(request, "movie", monkeypatch)
-    before = annotation.read_bytes()
-    parsed = cli.build_parser().parse_args(["annotate", "shot", content["filename"], "0", "--manual", "legacy caption"])
-    parsed.func(parsed)
-    assert read_shotlist(project, content["filename"], "movie")[0]["Shot_Caption"] == "legacy caption"
-    assert annotation.read_bytes() == before
 
 
 @pytest.mark.parametrize("manual", [True, False])
@@ -746,19 +814,6 @@ def test_generation_body_interrupted_commit_recovers(request, monkeypatch):
     assert resolve_silhouette(project, instance, registry=registry)["revision"] == 2
 
 
-def test_automatic_cli_legacy_behavior(request, monkeypatch):
-    import cli
-    project, registry, instance, content, annotation = _annotation_producer_fixture(request, "movie", monkeypatch)
-    response = json.dumps({"description": "legacy generated", "objects": ["field"]})
-    monkeypatch.setattr("data.annotate._call_model", lambda *args, **kwargs: (response, response, "fixture"))
-    followups = []
-    monkeypatch.setattr(cli, "_auto_index_and_motif", lambda *args, **kwargs: followups.append(args))
-    parsed = cli.build_parser().parse_args(["annotate", "shot", content["filename"], "0", "--no-best"])
-    parsed.func(parsed)
-    assert json.loads(annotation.read_text())[0]["shot"]["annotation"]["description"] == "legacy generated"
-    assert followups
-    with sqlite3.connect(registry) as database:
-        assert database.execute("SELECT revision FROM annotation_layouts").fetchone()[0] == 1
 
 
 def test_valid_silhouette_publication(writable):
@@ -774,7 +829,7 @@ def test_controlled_annotation_write_and_resume(writable, boundary):
     project, registry, instance, content, image = writable
     publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
     media = locations.find_media(project, "movie", filename="film.mp4")
-    before = ResourceStore(project, registry, approved=True).commit_annotation_layout(media, "movie", "legacy-v1")
+    before = locations.annotation_commitment(project, media['filename'], 'movie', registry)
     entries = [{"shot": {"shot_id": content["shot_id"], "annotation": {"objects": ["field"], "description": "edited"}}}]
     def interrupt(current):
         if current == boundary:
@@ -805,7 +860,7 @@ def test_registered_annotation_classification(writable, annotation):
     from data.annotate import write_annotation_aggregate
     project, registry, instance, content, image = writable
     media = locations.find_media(project, "movie", filename="film.mp4")
-    commitment = ResourceStore(project, registry, approved=True).commit_annotation_layout(media, "movie", "legacy-v1")
+    commitment = locations.annotation_commitment(project, media['filename'], 'movie', registry)
     entries = [{"shot": {"shot_id": content["shot_id"], "annotation": annotation}}]
     arguments = dict(registry=registry, approved=True, expected_revision=1, expected_hashes=commitment["artifacts"])
     valid = annotation["classification"] == {"field": "objects", "label": "field"}
@@ -823,7 +878,7 @@ def test_registered_best_frame_owner(writable, frame):
     project, registry, instance, content, image = writable
     publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
     media = locations.find_media(project, "movie", filename="film.mp4")
-    commitment = ResourceStore(project, registry, approved=True).commit_annotation_layout(media, "movie", "legacy-v1")
+    commitment = locations.annotation_commitment(project, media['filename'], 'movie', registry)
     arguments = dict(registry=registry, approved=True, expected_revision=1, expected_hashes=commitment["artifacts"])
     if type(frame) is int and 10 <= frame <= 20:
         commit_best_frame(project, "film.mp4", "movie", content["shot_id"], {"frame": frame, "source": "user"}, **arguments)
@@ -837,12 +892,21 @@ def test_registered_best_frame_owner(writable, frame):
 
 
 @pytest.mark.parametrize("boundary", [None, ".frames.npy-installed", ".frames.valid.npy-installed", "before-commit", "committed"])
-def test_registered_frame_artifacts(writable, boundary):
+def test_registered_frame_artifacts(writable, monkeypatch, boundary):
     import numpy as np
+    from unittest.mock import Mock
     from services.frame_embeddings import commit_frame_artifacts
+    from services import vocabulary_index, derived_vocabulary, illustration_index, resource_publication
     project, registry, instance, content, image = writable
     media = locations.find_media(project, "movie", filename="film.mp4")
-    commitment = ResourceStore(project, registry, approved=True).commit_annotation_layout(media, "movie", "legacy-v1")
+    commitment = locations.annotation_commitment(project, media["filename"], "movie", registry)
+    vocabulary_index.build_vocabulary_index(project, force=True, registry=registry)
+    derived_vocabulary.build_derived_vocabulary(project, force=True, registry=registry)
+    index_hash = vocabulary_index.load_vocabulary_index(project, registry=registry)["meta"]["source_hash"]
+    invalidation = Mock(wraps=illustration_index.invalidate_index)
+    dirtying = Mock(wraps=resource_publication.mark_media_resources_dirty)
+    monkeypatch.setattr(illustration_index, "invalidate_index", invalidation)
+    monkeypatch.setattr(resource_publication, "mark_media_resources_dirty", dirtying)
     def interrupt(current):
         if current == boundary:
             raise RuntimeError("interrupted")
@@ -859,6 +923,42 @@ def test_registered_frame_artifacts(writable, boundary):
     assert locations.annotation_commitment(project, "film.mp4", "movie", registry)["revision"] == 2
     path = locations.resolve_annotation(project, "film.mp4", "movie", ".frames.npy", registry=registry)
     assert np.load(path).shape == (1, 3)
+    assert vocabulary_index.load_vocabulary_index(project, registry=registry)["meta"]["source_hash"] == index_hash
+    assert derived_vocabulary.load_derived_vocabulary(project, registry=registry)["meta"]["source_hash"] == index_hash
+    invalidation.assert_not_called()
+    dirtying.assert_not_called()
+
+
+def test_annotation_publication_invalidates_then_index_build_establishes_clean_state(writable, monkeypatch):
+    from pathlib import Path
+    from unittest.mock import Mock
+    from data.annotate import write_annotation_aggregate
+    from services import vocabulary_index, derived_vocabulary, illustration_index, resource_publication
+
+    project, registry, instance, content, image = writable
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    media = locations.find_media(project, "movie", filename="film.mp4")
+    commitment = locations.annotation_commitment(project, media["filename"], "movie", registry)
+    vocabulary_index.build_vocabulary_index(project, force=True, registry=registry)
+    derived_vocabulary.build_derived_vocabulary(project, force=True, registry=registry)
+    invalidation = Mock(wraps=illustration_index.invalidate_index)
+    dirtying = Mock(wraps=resource_publication.mark_media_resources_dirty)
+    monkeypatch.setattr(illustration_index, "invalidate_index", invalidation)
+    monkeypatch.setattr(resource_publication, "mark_media_resources_dirty", dirtying)
+    source = locations.annotation_path(project, "film.mp4", "movie")
+    entries = json.loads(source.read_text())
+    entries[0]["shot"]["annotation"]["objects"].append("wagon")
+    write_annotation_aggregate(project, "film.mp4", "movie", entries, registry=registry, approved=True,
+                               expected_revision=commitment["revision"], expected_hashes=commitment["artifacts"])
+    assert vocabulary_index.vocabulary_cache_is_stale(project, registry=registry)
+    assert derived_vocabulary.derived_vocabulary_is_stale(project, registry=registry)
+    assert {(call.args[1], call.args[2]) for call in invalidation.call_args_list} == {
+        ("silhouettes", "movie"), ("engravings", "movie")}
+    dirtying.assert_called_once()
+    vocabulary_index.build_vocabulary_index(project, force=True, registry=registry)
+    derived_vocabulary.build_derived_vocabulary(project, force=True, registry=registry)
+    assert not vocabulary_index.vocabulary_cache_is_stale(project, registry=registry)
+    assert not derived_vocabulary.derived_vocabulary_is_stale(project, registry=registry)
 
 
 @pytest.mark.parametrize("boundary", [".annotations.json-installed", "committed", "dependent-completed"])
@@ -867,7 +967,7 @@ def test_best_frame_retry_reuses_committed_edit(writable, boundary):
     project, registry, instance, content, image = writable
     publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
     media = locations.find_media(project, "movie", filename="film.mp4")
-    commitment = ResourceStore(project, registry, approved=True).commit_annotation_layout(media, "movie", "legacy-v1")
+    commitment = locations.annotation_commitment(project, media['filename'], 'movie', registry)
     arguments = dict(registry=registry, approved=True, expected_revision=1, expected_hashes=commitment["artifacts"], operation_id="bestframeedit")
     def interrupt(current):
         if current == boundary:
@@ -888,15 +988,14 @@ def test_registered_cli_annotation_repair(writable, monkeypatch):
     video.parent.mkdir(parents=True)
     video.write_bytes(b"inert resolver fixture")
     path = locations.annotation_path(project, "film.mp4", "movie")
-    path.write_text(json.dumps([{"shot": {"shot_id": content["shot_id"], "annotation": {"objects": "field, wagon"}}}]))
-    media = locations.find_media(project, "movie", filename="film.mp4")
-    ResourceStore(project, registry, approved=True).commit_annotation_layout(media, "movie", "legacy-v1")
+    publish_fixture_collection(project, registry, {".annotations.json": json.dumps([
+        {"shot": {"shot_id": content["shot_id"], "annotation": {"objects": "field, wagon"}}}]).encode()})
     monkeypatch.setattr(cli.prefs, "get", lambda key, default=None: str(project) if key == "path" else default)
     monkeypatch.setattr(cli.prefs, "set", lambda *arguments: None)
     arguments = cli.build_parser().parse_args(["annotate", "validate", "film", "--media", "movie",
                                                "--resource-registry", str(registry), "--approved-resource-edit"])
     arguments.func(arguments)
-    assert locations.annotation_commitment(project, "film.mp4", "movie", registry)["revision"] == 2
+    assert locations.annotation_commitment(project, "film.mp4", "movie", registry)["revision"] == 3
     assert json.loads(path.read_text())[0]["shot"]["annotation"]["objects"] == ["field", "wagon"]
 
 
@@ -905,7 +1004,7 @@ def test_shot_best_frame_actual_persistence(writable, monkeypatch):
     from visualizers.shot_visualizer import ShotlistVisualizer, QMessageBox
     project, registry, instance, content, image = writable
     media = locations.find_media(project, "movie", filename="film.mp4")
-    commitment = ResourceStore(project, registry, approved=True).commit_annotation_layout(media, "movie", "legacy-v1")
+    commitment = locations.annotation_commitment(project, media['filename'], 'movie', registry)
     monkeypatch.setattr(QMessageBox, "critical", lambda *arguments: pytest.fail(str(arguments)))
     fake = SimpleNamespace(project_path=project, filename="film.mp4", media_type="movie", _resource_registry=registry,
                            _resource_edit_approved=True, _annotation_commitment=commitment,
@@ -915,27 +1014,18 @@ def test_shot_best_frame_actual_persistence(writable, monkeypatch):
     assert json.loads(fake._ann_path.read_text())[0]["shot"]["best_frame"]["frame"] == 15
 
 
-@pytest.mark.parametrize("layout", ["legacy-v1", "media-first-v1"])
-def test_registered_collection_conflict_and_explicit_layout(writable, layout):
+def test_registered_collection_conflict_and_explicit_layout(writable):
     from data.annotate import write_annotation_aggregate
     project, registry, instance, content, image = writable
     media = locations.find_media(project, "movie", filename="film.mp4")
     entries = [{"shot": {"shot_id": content["shot_id"], "annotation": {"objects": ["field"]}}}]
-    target = locations.annotation_path(project, "film.mp4", "movie", layout=layout)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(entries))
-    optional = locations.annotation_path(project, "film.mp4", "movie", ".log", layout=layout)
-    optional.write_text("retained optional log")
-    commitment = ResourceStore(project, registry, approved=True).commit_annotation_layout(media, "movie", layout)
-    other_layout = "legacy-v1" if layout == "media-first-v1" else "media-first-v1"
-    other = locations.annotation_path(project, "film.mp4", "movie", layout=other_layout)
-    other.parent.mkdir(parents=True, exist_ok=True)
-    other.write_text("not the committed collection")
+    target = locations.annotation_path(project, "film.mp4", "movie", layout="media-first-v1")
+    optional = locations.annotation_path(project, "film.mp4", "movie", ".log", layout="media-first-v1")
+    commitment = publish_fixture_collection(project, registry, {".log": b"retained optional log"})
     entries[0]["shot"]["annotation"]["description"] = "first writer"
-    arguments = dict(registry=registry, approved=True, expected_revision=1, expected_hashes=commitment["artifacts"])
+    arguments = dict(registry=registry, approved=True, expected_revision=commitment["revision"], expected_hashes=commitment["artifacts"])
     assert write_annotation_aggregate(project, "film.mp4", "movie", entries, **arguments) == target
     assert optional.read_text() == "retained optional log"
-    assert other.read_text() == "not the committed collection"
     entries[0]["shot"]["annotation"]["description"] = "stale writer"
     with pytest.raises(ValueError, match="conflict"):
         write_annotation_aggregate(project, "film.mp4", "movie", entries, **arguments)
@@ -947,7 +1037,7 @@ def test_collection_rejects_source_drift(writable, fault):
     from data.annotate import write_annotation_aggregate
     project, registry, instance, content, image = writable
     media = locations.find_media(project, "movie", filename="film.mp4")
-    commitment = ResourceStore(project, registry, approved=True).commit_annotation_layout(media, "movie", "legacy-v1")
+    commitment = locations.annotation_commitment(project, media['filename'], 'movie', registry)
     path = locations.annotation_path(project, "film.mp4", "movie")
     entries = json.loads(path.read_text())
     if fault == "hash":
@@ -970,7 +1060,7 @@ def test_frame_contract_rejection(writable, fault):
     from services.resource_publication import publish_annotation_collection
     project, registry, instance, content, image = writable
     media = locations.find_media(project, "movie", filename="film.mp4")
-    commitment = ResourceStore(project, registry, approved=True).commit_annotation_layout(media, "movie", "legacy-v1")
+    commitment = locations.annotation_commitment(project, media['filename'], 'movie', registry)
     arguments = dict(approved=True, expected_revision=1, expected_hashes=commitment["artifacts"])
     if fault == "partial":
         buffer = io.BytesIO()
@@ -991,7 +1081,7 @@ def test_source_edit_invalidates_frame_readback(writable):
     from services.frame_embeddings import commit_frame_artifacts
     project, registry, instance, content, image = writable
     media = locations.find_media(project, "movie", filename="film.mp4")
-    commitment = ResourceStore(project, registry, approved=True).commit_annotation_layout(media, "movie", "legacy-v1")
+    commitment = locations.annotation_commitment(project, media['filename'], 'movie', registry)
     commit_frame_artifacts(project, "film.mp4", "movie", np.ones((1, 3), dtype="float32"), np.ones(1, dtype=bool),
                            registry=registry, approved=True, expected_revision=1, expected_hashes=commitment["artifacts"])
     commitment = locations.annotation_commitment(project, "film.mp4", "movie", registry)
@@ -1007,7 +1097,7 @@ def test_source_edit_invalidates_frame_readback(writable):
         locations.resolve_annotation(project, "film.mp4", "movie", ".frames.npy", registry=registry)
 
 
-@pytest.mark.parametrize("layout", ["legacy-v1", "media-first-v1"])
+@pytest.mark.parametrize("layout", ["media-first-v1"])
 def test_gameplay_collection_without_instance_and_optional_members(writable, layout):
     import io
     import numpy as np
@@ -1340,8 +1430,6 @@ def test_registered_actual_extraction_uses_shotwide_keys_and_replacement_cas(req
     from services.silhouette_catalog import extract_objects_for_shot
     project, registry, instance, content, image = request.getfixturevalue("writable" if media_type == "movie" else "registered_gameplay")
     media = locations.find_media(project, media_type, media_id=content["media_id"])
-    if media_type == "movie":
-        ResourceStore(project, registry, approved=True).commit_annotation_layout(media, media_type, "legacy-v1")
     video = project / "media/videos" / media_type / content["filename"]
     video.parent.mkdir(parents=True)
     video.write_bytes(b"fixture video decoded by stub")
@@ -1424,9 +1512,8 @@ def test_registered_reclassification_plan_preserves_pairs_and_runs(writable):
     from services.resource_corrections import plan_registered_reclassification
     project, registry, instance, silhouette, image = writable
     annotation = locations.annotation_path(project, "film.mp4", "movie")
-    annotation.write_text(json.dumps([{"shot": {"shot_id": silhouette["shot_id"], "annotation": {"objects": ["field"], "setting": ["wagon"]}}}]))
-    media = locations.find_media(project, "movie", media_id="tmdb_1")
-    ResourceStore(project, registry, approved=True).commit_annotation_layout(media, "movie", "legacy-v1")
+    publish_fixture_collection(project, registry, {".annotations.json": json.dumps([
+        {"shot": {"shot_id": silhouette["shot_id"], "annotation": {"objects": ["field"], "setting": ["wagon"]}}}]).encode()})
     engraving = _engraving_draft(writable)
     publish_resource(project, registry, instance, "engravings", engraving, image, mode="frame", approved=True)
     binding = locations.registered_instance(project, registry, instance)
@@ -1480,14 +1567,14 @@ def test_registered_extraction_allocator_is_concurrent_nonrecycling_and_readonly
     project, registry, original, content, image = writable
     media = locations.find_media(project, "movie", media_id="tmdb_1")
     store = ResourceStore(project, registry, approved=True)
-    store.commit_annotation_layout(media, "movie", "legacy-v1")
+    locations.annotation_commitment(project, media['filename'], 'movie', registry)
     def register(key):
         return store.register_extractions([{**content, "registration_key": key}])[0][1]
     with ThreadPoolExecutor(max_workers=2) as executor:
         identities = list(executor.map(register, ["a" * 64, "b" * 64]))
     assert {identity.rsplit("#", 1)[1] for identity in identities} == {"0002", "0003"}
     before = digest(registry)
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(ValueError, match="location missing"):
         resolve_silhouette(project, identities[0], registry=registry)
     assert digest(registry) == before
     with store.transaction() as database:
@@ -1536,7 +1623,7 @@ def test_actual_registered_local_batch_reuses_one_model(writable, monkeypatch):
     project, registry, instance, content, image = writable
     media = locations.find_media(project, "movie", media_id="tmdb_1")
     store = ResourceStore(project, registry, approved=True)
-    store.commit_annotation_layout(media, "movie", "legacy-v1")
+    locations.annotation_commitment(project, media['filename'], 'movie', registry)
     second = store.register_extractions([{**content, "registration_key": "d" * 64}])[0][1]
     for identity in (instance, second):
         publish_resource(project, registry, identity, "silhouettes", {**content, "instance_id": identity}, image, approved=True)
@@ -1627,17 +1714,15 @@ def test_annotation_enumeration_and_commit(writable):
     project, registry, instance, content, image = writable
     record = locations.find_media(project, "movie", media_id="tmdb_1")
     collection = locations.annotation_artifacts(project, record, "movie", registry=registry)
-    assert collection["layout"] == "legacy-v1" and len(collection["expected"]) == 8
+    assert collection["layout"] == "media-first-v1" and len(collection["expected"]) == 8
     assert not collection["missing_required"] and ".log" in collection["optional"]
     target = locations.annotation_destination(project, record, "movie")
-    target.parent.mkdir(parents=True)
-    target.write_bytes(collection["existing"][".annotations.json"].read_bytes())
-    assert locations.resolve_annotation(project, "film.mp4", "movie", registry=registry) != target
+    assert locations.resolve_annotation(project, "film.mp4", "movie", registry=registry) == target
     store = ResourceStore(project, registry, approved=True)
-    assert store.commit_annotation_layout(record, "movie", "media-first-v1")["revision"] == 1
+    assert locations.annotation_commitment(project, "film.mp4", "movie", registry)["revision"] == 1
     assert locations.resolve_annotation(project, "film.mp4", "movie", registry=registry) == target
     with pytest.raises(ValueError):
-        store.commit_annotation_layout(record, "movie", "legacy-v1", expected_revision=0)
+        store.commit_annotation_layout(record, "movie", "media-first-v1", expected_revision=0)
 
 
 @pytest.mark.parametrize("stage", [None, "prepared", "metadata-written"])
@@ -1646,6 +1731,7 @@ def test_missing_field_correction_contract(writable, stage):
     reference = "data/silhouettes/catalog/movie/film/field/object_0009.json"
     path = project / reference
     historical = {key: content[key] for key in ("media_id", "media_type", "shot_id", "filename", "label")}
+    path.parent.mkdir(parents=True)
     path.write_text(json.dumps(historical))
     with sqlite3.connect(registry) as database:
         database.execute("INSERT INTO adoption_exceptions VALUES(?,?,?)", (reference, "missing field", json.dumps({"reference": reference})))
@@ -1753,30 +1839,15 @@ def test_foreign_destination_is_not_overwritten(writable):
     assert target.read_bytes() == b"foreign"
 
 
-def test_unsafe_adoption_destination(proposal, tmp_path):
-    project, source, target, instance, path, metadata = proposal
-    for destination in (project / "data/indexes/../elsewhere.sqlite3", project / "outputs/registry.sqlite3"):
-        with pytest.raises(ValueError):
-            adopt_registry(project, source, destination, exceptions=[], approved=True)
-    target.parent.symlink_to(project / "outputs", target_is_directory=True)
-    with pytest.raises(ValueError, match="Symlink"):
-        adopt_registry(project, source, target, exceptions=[], approved=True)
 
 
-def test_stale_policy_blocks_adoption(proposal):
-    project, source, target, instance, path, metadata = proposal
-    with sqlite3.connect(source) as database:
-        database.execute("UPDATE meta SET value='unknown-policy' WHERE key='policy'")
-    with pytest.raises(ValueError, match="schema"):
-        adopt_registry(project, source, target, exceptions=[], approved=True)
-    assert not target.exists()
 
 
 def test_annotation_commitment_detects_changed_or_uncommitted_artifacts(writable):
     project, registry, instance, content, image = writable
     record = locations.find_media(project, "movie", media_id="tmdb_1")
     store = ResourceStore(project, registry, approved=True)
-    store.commit_annotation_layout(record, "movie", "legacy-v1")
+    locations.annotation_commitment(project, record['filename'], 'movie', registry)
     path = locations.resolve_annotation(project, "film.mp4", "movie", registry=registry)
     before = path.read_bytes()
     path.write_bytes(before + b" ")
@@ -1810,23 +1881,6 @@ def test_complete_annotation_collection_preserves_every_suffix(tmp_path, media_t
     assert all(path.parent.name == ("Example {tmdb-0007}" if media_type == "movie" else media_id) for path in result["existing"].values())
 
 
-def test_partial_or_conflicting_annotation_collections_cannot_commit(writable):
-    project, registry, instance, content, image = writable
-    record = locations.find_media(project, "movie", media_id="tmdb_1")
-    legacy = locations.annotation_artifacts(project, record, "movie")
-    target = locations.annotation_destination(project, record, "movie")
-    target.parent.mkdir(parents=True)
-    target.write_bytes(legacy["existing"][".annotations.json"].read_bytes())
-    array = legacy["expected"][".frames.npy"]
-    array.write_bytes(b"unchanged array")
-    store = ResourceStore(project, registry, approved=True)
-    with pytest.raises(ValueError, match="Incomplete"):
-        store.commit_annotation_layout(record, "movie", "media-first-v1")
-    target_array = locations.annotation_destination(project, record, "movie", ".frames.npy")
-    target_array.write_bytes(b"different array")
-    with pytest.raises(ValueError, match="Conflicting"):
-        store.commit_annotation_layout(record, "movie", "media-first-v1")
-    assert array.read_bytes() == b"unchanged array"
 
 
 def test_dirty_cannot_be_cleared_by_incidental_republication(writable):
@@ -1893,14 +1947,15 @@ def test_reproducibility_or_source_mismatch_cannot_publish(writable, fault):
 
 def test_publication_does_not_resurrect_inactive_source(writable):
     project, registry, instance, content, image = writable
-    binding = locations.registered_instance(project, registry, instance)
-    path = project / binding["legacy_json"]
-    record = json.loads(path.read_text())
-    record["assignment"] = {"state": "inactive"}
-    path.write_text(json.dumps(record))
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    current = resolve_silhouette(project, instance, registry=registry)
+    publish_resource(project, registry, instance, "silhouettes",
+                     {**current["record"], "assignment": {"state": "inactive"}}, current["image"],
+                     approved=True, expected_revision=1, _assignment_only=True)
+    before = publication_status(project, registry)
     with pytest.raises(ValueError, match="active"):
-        publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
-    assert publication_status(project, registry) == []
+        publish_resource(project, registry, instance, "silhouettes", content, image, approved=True, expected_revision=2)
+    assert publication_status(project, registry) == before
 
 
 def test_reclassification_keeps_identity_and_authoritative_location(writable):
@@ -1952,7 +2007,8 @@ def test_corrupt_prepared_pair_is_not_recovered_as_publication(writable):
     with pytest.raises(ValueError, match="checksum"):
         recover_publication(project, registry, row["operation_id"], approved=True)
     assert recover_publication(project, registry, row["operation_id"], approved=True, action="rollback")["state"] == "rolled_back"
-    assert resolve_silhouette(project, instance, registry=registry)["layout"] == "legacy-v1"
+    with pytest.raises(ValueError, match="location missing"):
+        resolve_silhouette(project, instance, registry=registry)
 
 
 @pytest.mark.parametrize("stage", ["run-prepared", "run-installed"])
@@ -2003,7 +2059,7 @@ def test_legacy_publication_rejects_invalid_new_active_pair(writable, change):
     project, registry, instance, content, image = writable
     path = project / "data/silhouettes/catalog/movie/film/field/object_0002.json"
     with pytest.raises(ValueError):
-        publish_silhouette(project, {**content, **change}, image, source_path=path)
+        publish_silhouette(project, {**content, **change}, image)
     assert not path.exists() and not path.with_suffix(".png").exists()
     assert publication_status(project, registry) == []
 
@@ -2014,27 +2070,46 @@ def test_registered_source_lookup_is_exact_and_does_not_allocate(writable):
     publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
     before = registry.read_bytes()
     old_path = project / "data/silhouettes/catalog/movie/film/field/object_0001.json"
-    source = resolve_source_silhouette(project, old_path, registry=registry)
+    with pytest.raises(ValueError, match="exact unique registered binding"):
+        resolve_source_silhouette(project, old_path, registry=registry)
+    source = resolve_source_silhouette(project, instance_id=instance, registry=registry)
     assert source["instance_id"] == instance and source["layout"] == "media-first-v1"
     assert registry.read_bytes() == before
 
 
 def test_registered_annotation_loader_preserves_committed_arrays_and_json(writable):
+    import io
+    import hashlib
     import numpy as np
     from data.index import load_annotation_items, load_embeddings, load_manifest
     from services.frame_match import load_best_frame_lookup
     project, registry, instance, content, image = writable
     record = locations.find_media(project, "movie", media_id="tmdb_1")
     array = locations.annotation_path(project, "film.mp4", "movie", ".annotations.npy")
-    np.save(array, np.ones((1, 2), dtype=np.float32))
+    buffer = io.BytesIO()
+    np.save(buffer, np.ones((1, 2), dtype=np.float32))
     manifest = locations.annotation_path(project, "film.mp4", "movie", ".annotations.manifest.json")
-    manifest.write_text(json.dumps({"fixture": True}))
-    ResourceStore(project, registry, approved=True).commit_annotation_layout(record, "movie", "legacy-v1")
+    source = locations.annotation_path(project, "film.mp4", "movie")
+    text_path = locations.annotation_path(project, "film.mp4", "movie", ".annotations.txt")
+    text = b"field\n"
+    payload = {"version": 1, "index_type": "annotation-embeddings", "media_type": "movie",
+               "json": {"filename": source.name, "path": source.relative_to(project).as_posix(),
+                        "hash": "sha256:" + digest(source), "item_count": 1},
+               "npy": {"filename": array.name, "path": array.relative_to(project).as_posix(),
+                       "hash": "sha256:" + hashlib.sha256(buffer.getvalue()).hexdigest(),
+                       "shape": [1, 2], "dtype": "float32"},
+               "txt": {"filename": text_path.name, "path": text_path.relative_to(project).as_posix(),
+                       "hash": "sha256:" + hashlib.sha256(text).hexdigest(), "line_count": 1}}
+    from services.resource_publication import publish_annotation_collection
+    commitment = locations.annotation_commitment(project, "film.mp4", "movie", registry)
+    publish_annotation_collection(project, registry, "film.mp4", "movie",
+                                  {".annotations.npy": buffer.getvalue(), ".annotations.manifest.json": json.dumps(payload).encode(), ".annotations.txt": text},
+                                  expected_revision=commitment["revision"], expected_hashes=commitment["artifacts"], approved=True)
     before = array.read_bytes(), manifest.read_bytes(), registry.read_bytes()
     assert load_annotation_items(project, "film.mp4", "movie", registry=registry)[0]["shot"]["annotation"]["objects"] == ["field"]
     assert load_embeddings(project, "film.mp4", "movie", registry=registry).shape == (1, 2)
-    assert load_manifest(project, "film.mp4", "movie", registry=registry) == {"fixture": True}
-    assert load_best_frame_lookup(project, "film.mp4", registry=registry) == {}
+    assert load_manifest(project, "film.mp4", "movie", registry=registry) == payload
+    assert load_best_frame_lookup(project, "film.mp4", registry=registry)[content["shot_id"]]["frame"] == 12
     assert before == (array.read_bytes(), manifest.read_bytes(), registry.read_bytes())
 
 
@@ -2076,8 +2151,8 @@ def test_annotation_commitment_rejects_missing_declared_field_without_repair(wri
     before = path.read_bytes()
     record = locations.find_media(project, "movie", media_id="tmdb_1")
     with pytest.raises(ValueError, match="classification validation failed"):
-        ResourceStore(project, registry, approved=True).commit_annotation_layout(record, "movie", "legacy-v1")
-    assert locations.annotation_commitment(project, "film.mp4", "movie", registry) is None
+        ResourceStore(project, registry, approved=True).commit_annotation_layout(record, "movie", "media-first-v1")
+    assert locations.annotation_commitment(project, "film.mp4", "movie", registry)["revision"] == 1
     assert path.read_bytes() == before
 
 
@@ -2138,9 +2213,9 @@ def test_dirty_assessment_survives_classification_edit_without_reallocation(writ
 def test_shotlist_commit_hook_marks_registered_resources_dirty(writable):
     from data.shotlist import write_shotlist
     project, registry, instance, content, image = writable
-    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
     rows = [{"start_frame": 10, "end_frame": 20, "shot_id": content["shot_id"]}]
-    write_shotlist(project, "film.mp4", "movie", rows)
+    write_shotlist(project, 'film.mp4', 'movie', rows, registry=registry, approved=True)
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
     rows[0]["end_frame"] = 19
     write_shotlist(project, "film.mp4", "movie", rows, registry=registry, approved=True)
     current = resolve_silhouette(project, instance, registry=registry)
@@ -2166,11 +2241,7 @@ def test_cli_explicit_index_and_committed_search_use_shared_services(writable, m
     project, registry, instance, content, image = writable
     publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
     record = locations.find_media(project, "movie", media_id="tmdb_1")
-    legacy = locations.annotation_path(project, "film.mp4", "movie")
     canonical = locations.annotation_path(project, "film.mp4", "movie", layout="media-first-v1")
-    canonical.parent.mkdir(parents=True, exist_ok=True)
-    legacy.rename(canonical)
-    ResourceStore(project, registry, approved=True).commit_annotation_layout(record, "movie", "media-first-v1")
     monkeypatch.setattr(cli.prefs, "get", lambda key, default=None: str(project) if key == "path" else default)
     monkeypatch.setattr(cli.prefs, "set", lambda *args, **kwargs: pytest.fail("CLI read changed preferences"))
     before = registry.read_bytes(), canonical.read_bytes()
@@ -2268,14 +2339,12 @@ def test_registered_consumers_cache_revision_and_paired_arrays(writable):
     from generators.cloud import extract_annotation_words
     project, registry, instance, content, image = writable
     record = locations.find_media(project, "movie", media_id="tmdb_1")
-    legacy = locations.annotation_path(project, "film.mp4", "movie")
     canonical = locations.annotation_path(project, "film.mp4", "movie", layout="media-first-v1")
-    canonical.parent.mkdir(parents=True, exist_ok=True)
-    legacy.rename(canonical)
-    for suffix, array in ((".frames.npy", np.ones((1, 2))), (".frames.valid.npy", np.array([False]))):
-        np.save(locations.annotation_path(project, "film.mp4", "movie", suffix, layout="media-first-v1"), array)
-    store = ResourceStore(project, registry, approved=True)
-    store.commit_annotation_layout(record, "movie", "media-first-v1")
+    from services.frame_embeddings import commit_frame_artifacts
+    commitment = locations.annotation_commitment(project, "film.mp4", "movie", registry)
+    commit_frame_artifacts(project, "film.mp4", "movie", np.zeros((1, 2), dtype="float32"), np.array([False]),
+                           registry=registry, approved=True, expected_revision=commitment["revision"],
+                           expected_hashes=commitment["artifacts"])
     assert corpus_stats._aggregate_annotated_shots(project, registry=registry)["total"] == 1
     assert corpus_stats._count_frame_embeddings(project, registry=registry) == {"movie": 1}
     first = corpus_stats._annotations_fingerprint(project, registry=registry)
@@ -2287,13 +2356,13 @@ def test_registered_consumers_cache_revision_and_paired_arrays(writable):
     from services.resource_publication import publish_annotation_collection
     commitment = locations.annotation_commitment(project, "film.mp4", "movie", registry)
     publish_annotation_collection(project, registry, "film.mp4", "movie", {".log": b"controlled cache revision"},
-                                  expected_revision=1, expected_hashes=commitment["artifacts"], approved=True)
-    assert corpus_stats._annotations_fingerprint(project, registry=registry) != first
-    assert vocabulary_index._compute_source_hash(project, "movie", registry=registry) != source_hash
+                                  expected_revision=commitment["revision"], expected_hashes=commitment["artifacts"], approved=True)
+    assert corpus_stats._annotations_fingerprint(project, registry=registry) == first
+    assert vocabulary_index._compute_source_hash(project, "movie", registry=registry) == source_hash
     assert sync_frame_match.load_frame_catalog(project, "movie", all_items=True, registry=registry) is not catalog
     canonical.write_text("[]")
-    for call in (lambda: vocabulary_index._compute_source_hash(project, "movie", registry=registry),
-                 lambda: sync_frame_match.load_frame_catalog(project, "movie", all_items=True, registry=registry),
+    assert vocabulary_index._compute_source_hash(project, "movie", registry=registry) == source_hash
+    for call in (lambda: sync_frame_match.load_frame_catalog(project, "movie", all_items=True, registry=registry),
                  lambda: extract_annotation_words(project, registry=registry)):
         with pytest.raises(ValueError):
             call()
@@ -2335,6 +2404,11 @@ def test_registered_lifecycle_plans_exact_pair_and_protects_runs(writable):
     assert len(entries) == 1 and entries[0]["instance_id"] == instance
     plan = plan_removal(project, entries)
     current = resolve_engraving(project, instance, registry=registry)
+    book = project / "outputs/books/fragile"
+    book.mkdir(parents=True)
+    (book / "layers.json").write_text(json.dumps([{"id": "image_1", "output_png": str(current["image"])}]))
+    referenced = plan_removal(project, entries)
+    assert referenced["book_dependencies"] and not referenced["safe"]
     assert plan["metadata_files"] == [current["metadata"]] and plan["canonical_assets"] == [current["image"]]
     assert not plan["provenance_files"] and not plan_removal(project, entries, include_provenance=True)["safe"]
     before = registry.read_bytes(), current["image"].read_bytes()
@@ -2343,7 +2417,7 @@ def test_registered_lifecycle_plans_exact_pair_and_protects_runs(writable):
     with pytest.raises(PublicationError, match="lifecycle commits"):
         set_review_state(current["metadata"], "accepted", project_path=project, registry=registry)
     assert current["metadata"].read_bytes() == original_record
-    with pytest.raises(ValueError, match="retirement"):
+    with pytest.raises(ValueError, match="approval"):
         apply_removal(project, plan, force=True)
     assert clear_catalog(project, "movie", dry_run=True, registry=registry)["resources"][0]["instance_id"] == instance
     with pytest.raises(ValueError, match="retirement"):
@@ -2354,37 +2428,50 @@ def test_registered_lifecycle_plans_exact_pair_and_protects_runs(writable):
     assert before == (registry.read_bytes(), current["image"].read_bytes())
 
 
+def test_registered_catalog_discovery_filters_and_audit(writable):
+    from services.silhouette_catalog import scan_catalog, audit_catalog, clear_catalog
+
+    project, registry, instance, content, image = writable
+    assert scan_catalog(project) == []
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    records = scan_catalog(project, label=content["label"], filename_stem="film")
+    assert len(records) == 1 and records[0]["instance_id"] == instance
+    assert scan_catalog(project, label="unmatched") == []
+    assert scan_catalog(project, filename_stem="another-film") == []
+    report = audit_catalog(project)
+    assert report["total_objects"] == 1 and report["labels"] == {content["label"]: 1}
+    plan = clear_catalog(project, dry_run=True)
+    assert plan["deleted_files"] == 2 and plan["deleted_dirs"] == 0
+    assert all(resource["metadata"].is_file() and resource["image"].is_file() for resource in plan["resources"])
+
+
 @pytest.fixture
 def registered_gameplay(tmp_path):
     from PIL import Image
-    media_id = "game_rdr2_ce5e0bba"
-    record = {"media_type": "gameplay", "media_id": media_id, "filename": "recording.mp4", "filename_stem": "recording",
-              "shot_id": media_id + "@f000010-f000020", "frame": 12, "field": "objects", "label": "wagon"}
-    source = tmp_path / "data/silhouettes/catalog/gameplay/recording/wagon/object_0008.json"
-    source.parent.mkdir(parents=True)
-    source.write_text(json.dumps(record))
-    Image.new("RGBA", (2, 2), (20, 30, 40, 255)).save(source.with_suffix(".png"))
-    proposal = InstanceRegistry(tmp_path, tmp_path / RESEARCH / "proposal.sqlite3")
-    instance = proposal.register([prepare_registration({**record, "path": source}, tmp_path)])[0][1]
-    proposal_path = proposal.path
-    proposal.close()
+    from tool.project_access import enroll, canonical_registry
+    from services.resource_publication import publish_annotation_collection
+    enroll(tmp_path, approved=True)
+    registry = canonical_registry(tmp_path)
+    media = {"media_id": "game_rdr2_ce5e0bba", "filename": "recording.mp4"}
+    record = {**media, "media_type": "gameplay", "filename_stem": "recording",
+              "shot_id": media["media_id"] + "@f000010-f000020", "frame": 12, "field": "objects", "label": "wagon"}
     metadata = tmp_path / "data/metadata/gameplay.json"
     metadata.parent.mkdir(parents=True)
-    metadata.write_text(json.dumps({"media": [record]}))
-    registry = tmp_path / "data/indexes/resources.sqlite3"
-    adopt_registry(tmp_path, proposal_path, registry, exceptions=[], approved=True)
-    annotation = locations.annotation_path(tmp_path, "recording.mp4", "gameplay")
+    metadata.write_text(json.dumps({"media": [media]}))
+    annotation = locations.annotation_destination(tmp_path, media, "gameplay")
     annotation.parent.mkdir(parents=True)
-    annotation.write_text(json.dumps([{"shot": {"shot_id": record["shot_id"], "annotation": {"objects": ["wagon"]}, "best_frame": {"frame": 12}}}]))
+    annotation.write_text(json.dumps([{"shot": {"shot_id": record["shot_id"],
+        "annotation": {"objects": ["wagon"]}, "best_frame": {"frame": 12}}}]))
+    ResourceStore(tmp_path, registry, approved=True).commit_annotation_layout(media, "gameplay", "media-first-v1")
+    instance = ResourceStore(tmp_path, registry, approved=True).register_extractions(
+        [{**record, "registration_key": "2" * 64}])[0][1]
+    image = tmp_path / "input.png"
+    Image.new("RGBA", (2, 2), (20, 30, 40, 255)).save(image)
     content = {**record, "publication_contract": "media-first-v1", "resource_kind": "silhouettes", "instance_id": instance,
                "bbox": [0, 0, 2, 2], "frame_size": [2, 2], "mask_area": 4, "sam_model": "fixture-sam",
                "frame_match_model": "fixture-clip", "source_frame": "frame:12"}
-    publish_resource(tmp_path, registry, instance, "silhouettes", content, source.with_suffix(".png"), approved=True)
-    canonical = locations.annotation_path(tmp_path, "recording.mp4", "gameplay", layout="media-first-v1")
-    canonical.parent.mkdir(parents=True, exist_ok=True)
-    annotation.rename(canonical)
-    ResourceStore(tmp_path, registry, approved=True).commit_annotation_layout(record, "gameplay", "media-first-v1")
-    return tmp_path, registry, instance, content, canonical
+    publish_resource(tmp_path, registry, instance, "silhouettes", content, image, approved=True)
+    return tmp_path, registry, instance, content, locations.annotation_destination(tmp_path, media, "gameplay")
 
 
 _resource_qt_application = None
@@ -2411,7 +2498,7 @@ def test_registered_gameplay_mcp_and_segmentation_consume_current_annotations(re
     store = {"path": str(project)}
     monkeypatch.setattr(prefs, "get", lambda key, default=None, **kwargs: store.get(key, default))
     monkeypatch.setattr(prefs, "set", lambda key, value, *args, **kwargs: store.__setitem__(key, value))
-    write_shotlist(project, "recording.mp4", "gameplay", [{"shot_id": content["shot_id"], "start_frame": 10, "end_frame": 20, "Scene": "1"}])
+    write_shotlist(project, 'recording.mp4', 'gameplay', [{'shot_id': content['shot_id'], 'start_frame': 10, 'end_frame': 20, 'Scene': '1'}], approved=True, registry=registry)
     window = SAMExplorer(str(project), "gameplay", registry=registry)
     try:
         window._films = [locations.find_media(project, "gameplay", filename="recording.mp4")]
@@ -2482,9 +2569,9 @@ def test_shotlist_retry_resumes_pending_postcommit_propagation(writable, monkeyp
     from data.shotlist import write_shotlist, read_shotlist
     from services import resource_publication
     project, registry, instance, content, image = writable
-    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
     rows = [{"shot_id": content["shot_id"], "start_frame": 10, "end_frame": 20}]
-    write_shotlist(project, "film.mp4", "movie", rows)
+    write_shotlist(project, 'film.mp4', 'movie', rows, registry=registry, approved=True)
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
     resume = resource_publication.resume_dirty_propagation
     monkeypatch.setattr(resource_publication, "resume_dirty_propagation", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("after CSV commit")))
     rows[0]["end_frame"] = 19
@@ -2506,9 +2593,9 @@ def test_actual_shot_save_handler_uses_opt_in_dirty_hook(writable):
     from visualizers.shot_visualizer import ShotlistVisualizer
     from data.shotlist import write_shotlist
     project, registry, instance, content, image = writable
-    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
     rows = [{"shot_id": content["shot_id"], "start_frame": 10, "end_frame": 20}]
-    write_shotlist(project, "film.mp4", "movie", rows)
+    write_shotlist(project, 'film.mp4', 'movie', rows, registry=registry, approved=True)
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
     rows[0]["end_frame"] = 18
     handler = SimpleNamespace(project_path=project, filename="film.mp4", media_type="movie", shots=rows,
                               _resource_registry=registry, _resource_edit_approved=True, modified=True,
@@ -2535,7 +2622,7 @@ def test_registered_live_preprocessing_ignores_stale_selected_png(writable):
         preprocess_engraving_source(**arguments)
 
 
-def test_actual_cli_registered_vocabulary_build_and_stale_revision(registered_gameplay, monkeypatch):
+def test_actual_cli_registered_vocabulary_build_preserves_freshness_after_log_update(registered_gameplay, monkeypatch):
     import cli
     from services.vocabulary_index import load_vocabulary_index
     from services.derived_vocabulary import load_derived_vocabulary
@@ -2554,8 +2641,7 @@ def test_actual_cli_registered_vocabulary_build_and_stale_revision(registered_ga
     publish_annotation_collection(project, registry, filename, "gameplay", {".log": b"controlled cache revision"},
                                   expected_revision=1, expected_hashes=commitment["artifacts"], approved=True)
     for loader in (load_vocabulary_index, load_derived_vocabulary):
-        with pytest.raises(ValueError):
-            loader(project, "gameplay", registry=registry)
+        assert loader(project, "gameplay", registry=registry)["meta"]["files_processed"] == 1
 
 
 def test_registered_history_is_indexed_but_not_an_active_source(writable):
@@ -2798,7 +2884,7 @@ def test_owned_registry_reads_close_without_gc(writable, monkeypatch, function, 
     project, registry, instance, content, image = writable
     publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
     media = locations.find_media(project, "movie", filename="film.mp4")
-    ResourceStore(project, registry, approved=True).commit_annotation_layout(media, "movie", "legacy-v1")
+    locations.annotation_commitment(project, media['filename'], 'movie', registry)
     publication = resolve_silhouette(project, instance, registry=registry)
     commitment = locations.annotation_commitment(project, "film.mp4", "movie", registry)
     with closing(sqlite3.connect(registry)) as database, database:
@@ -2986,9 +3072,9 @@ def test_registered_mosaic_worker_context_and_close_invalidates_late_result(regi
 def test_committed_association_changes_preserve_instance_and_unknown_evidence(writable):
     from data.shotlist import write_shotlist
     project, registry, instance, content, image = writable
+    write_shotlist(project, 'film.mp4', 'movie', [{'shot_id': content['shot_id'], 'start_frame': 10, 'end_frame': 20}], registry=registry, approved=True)
     publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
     original_bytes = resolve_silhouette(project, instance, registry=registry)["image_bytes"]
-    write_shotlist(project, "film.mp4", "movie", [{"shot_id": content["shot_id"], "start_frame": 10, "end_frame": 20}])
     current_shot = "tmdb_1@f000010-f000019"
     write_shotlist(project, "film.mp4", "movie", [{"shot_id": current_shot, "start_frame": 10, "end_frame": 19}], registry=registry, approved=True)
     current = resolve_silhouette(project, instance, registry=registry)
@@ -3052,12 +3138,3 @@ def test_metadata_read_does_not_repair(tmp_path):
     before = path.read_bytes()
     assert read_engraving_meta(path)["status"] == "generating"
     assert path.read_bytes() == before
-
-
-def test_metadata_repair_requires_approval(tmp_path):
-    path = tmp_path / "engraving.json"
-    path.write_text('{"status":"generating"}')
-    with pytest.raises(ValueError, match="approval"):
-        repair_engraving_meta(path)
-    assert repair_engraving_meta(path, approved=True)["status"] == "failed"
-    assert json.loads(path.read_text())["status"] == "failed"

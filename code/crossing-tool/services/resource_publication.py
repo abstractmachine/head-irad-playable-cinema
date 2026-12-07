@@ -2,7 +2,7 @@
 
 The registry owns operation state and current revisions. Readers share its lock;
 interrupted installation fails closed until explicit idempotent recovery. Verified
-before-images preserve replacements; no generic resource deletion is implemented.
+before-images preserve replacements. Removal shares this registry journal and recovery.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from uuid import uuid4
 from data import resource_locations as locations
 from data.resource_storage import ResourceStore, digest, relative_path, registry_lock, create_storage_directory
 from services.resource_validation import validate_metadata, validate_generation
+from tool.project_access import project_operation
 
 
 def _sync(path):
@@ -36,79 +37,34 @@ def _validation(store, database, binding, metadata, kind, mode):
     row = database.execute("SELECT layout FROM annotation_layouts WHERE media_type=? AND media_id=?",
                            (binding["media_type"], binding["media_id"])).fetchone()
     binding["runs"] = [dict(item) for item in database.execute("SELECT * FROM generation_runs WHERE instance_id=?", (binding["instance_id"],))]
-    return validate_metadata(store.project, binding, metadata, kind, mode, annotation_layout=row[0] if row else "legacy-v1",
+    return validate_metadata(store.project, binding, metadata, kind, mode, annotation_layout=row[0] if row else "media-first-v1",
                              preserve_assignment=kind == "silhouettes" and bool(binding["locations"]))
 
 
-def publish_silhouette(project, metadata, image, *, source_path=None, registry=None, expected_revision=0, approved=False):
-    """One validation boundary, legacy production or explicitly registered publication."""
-    from services.resource_validation import validate_source_classification
-    from data.annotate import atomic_write_text
-    if registry is not None:
-        if hasattr(image, "save"):
-            import tempfile
-            store = ResourceStore(project, registry, approved=approved)
-            with tempfile.TemporaryDirectory(prefix=".silhouette-input-", dir=store.registry.parent) as temporary:
-                prepared = Path(temporary) / "silhouette.png"
-                image.save(prepared, format="PNG")
-                return publish_resource(project, registry, metadata["instance_id"], "silhouettes", metadata, prepared,
-                                        expected_revision=expected_revision, approved=approved)
-        return publish_resource(project, registry, metadata["instance_id"], "silhouettes", metadata, image,
-                                expected_revision=expected_revision, approved=approved)
-    findings = validate_source_classification(project, metadata, segmentation=True)
-    if findings["state"] != "valid":
-        raise ValueError("Silhouette publication validation failed: " + json.dumps(findings))
-    if source_path is None:
-        raise ValueError("Legacy publication requires its explicitly allocated source path")
-    path = Path(source_path)
-    relative_path(project, path)
-    from data.resource_locations_legacy import silhouette_catalog_item
-    expected_dir = silhouette_catalog_item(project, metadata["media_type"], Path(metadata["filename"]).stem, metadata["label"])
-    if path.parent != expected_dir or not path.name.startswith("object_") or path.suffix != ".json":
-        raise ValueError("Legacy publication path differs from the existing catalog owner")
-    previous = json.loads(path.read_text()) if path.exists() else {}
-    if previous.get("source_validation", {}).get("dirty"):
-        metadata = {**metadata, "source_validation": previous["source_validation"]}
-    png_path = path.with_name(metadata["png"])
-    relative_path(project, png_path)
-    if png_path.parent != path.parent:
-        raise ValueError("Legacy PNG must belong to its allocated object")
+@project_operation
+def publish_silhouette(project, metadata, image, *, registry=None, expected_revision=0, approved=False):
+    """Publish a registered silhouette through the recoverable pair transaction."""
+    if not registry:
+        raise ValueError("Silhouette publication requires a canonical registry")
     if hasattr(image, "save"):
-        image.save(str(png_path), format="PNG", optimize=False)
-    elif Path(image) != png_path:
-        _copy(locations.project_file(project, image), png_path)
-    atomic_write_text(path, json.dumps(metadata, indent=2, ensure_ascii=False))
-    return {"metadata": path, "image": png_path, "layout": "legacy-v1"}
+        import tempfile
+        store = ResourceStore(project, registry, approved=approved)
+        with tempfile.TemporaryDirectory(prefix=".silhouette-input-", dir=store.registry.parent) as temporary:
+            prepared = Path(temporary) / "silhouette.png"
+            image.save(prepared, format="PNG")
+            return publish_resource(project, registry, metadata["instance_id"], "silhouettes", metadata, prepared,
+                                    expected_revision=expected_revision, approved=approved)
+    return publish_resource(project, registry, metadata["instance_id"], "silhouettes", metadata, image,
+                            expected_revision=expected_revision, approved=approved)
 
 
+@project_operation
 def publish_engraving(project, source, metadata, image, mode, *, registry=None, approved=False, expected_revision=0):
-    """Shared final publication boundary; keep legacy outputs until explicit cutover."""
-    from data.annotate import atomic_write_text
-    if registry is not None:
-        return publish_resource(project, registry, metadata["source_instance_id"], "engravings", metadata, image,
-                                mode=mode, approved=approved, expected_revision=expected_revision)
-    from services.engraving_paths import engraving_paths
-    from services.silhouette_catalog import require_active_record
-    record = require_active_record(source["record"], source=source["metadata"], project_path=project)
-    if mode not in locations.MODES or metadata.get("mode") != mode or metadata.get("status") != "generated":
-        raise ValueError("Engraving publication mode/status mismatch")
-    described = metadata.get("silhouette", {})
-    for key in ("media_id", "shot_id", "field", "label"):
-        if key in described and described[key] != record.get(key):
-            raise ValueError("Engraving source relationship mismatch: " + key)
-    if source.get("instance_id") is not None:
-        metadata = {**metadata, "source_instance_id": source["instance_id"]}
-    if record.get("source_validation", {}).get("dirty"):
-        metadata = {**metadata, "source_validation": record["source_validation"]}
-    paths = engraving_paths(project, source["metadata"], record, mode)
-    previous = json.loads(paths["metadata"].read_text()) if paths["metadata"].exists() else {}
-    if previous.get("source_validation", {}).get("dirty"):
-        metadata = {**metadata, "source_validation": previous["source_validation"]}
-    paths["dir"].mkdir(parents=True, exist_ok=True)
-    if Path(image) != paths["engraving_png"]:
-        _copy(Path(image), paths["engraving_png"])
-    atomic_write_text(paths["metadata"], json.dumps(metadata, indent=2, ensure_ascii=False) + "\n")
-    return {"metadata": paths["metadata"], "image": paths["engraving_png"], "layout": "legacy-v1"}
+    """Publish a registered engraving through the recoverable pair transaction."""
+    if not registry:
+        raise ValueError("Engraving publication requires a canonical registry")
+    return publish_resource(project, registry, metadata["source_instance_id"], "engravings", metadata, image,
+                            mode=mode, approved=approved, expected_revision=expected_revision)
 
 
 def publish_generation_run(project, registry, instance_id, field, label, provider, number, payload, artifacts, *, approved=False, interrupt=None, reservation_token=None):
@@ -366,6 +322,7 @@ def publish_resource(project, registry, instance_id, kind, metadata, image, *, m
     binding = locations.registered_instance(project, registry, instance_id)
     operation_id = uuid4().hex
     with store.transaction() as database:
+        store.require_live_publication(database, instance_id, kind, mode)
         pending = database.execute("SELECT 1 FROM publication_operations WHERE kind!='dirty-propagation' AND NOT (kind IN ('annotation-collection','silhouettes') AND state='committed' AND operation_id||'dirty'=?) AND state NOT IN ('finished','rolled_back')", (_propagation_id or "",)).fetchone()
         if pending:
             raise ValueError("Pending publication requires explicit recovery")
@@ -614,6 +571,9 @@ def recover_publication(project, registry, operation_id, *, approved=False, acti
         raise ValueError("Unknown recovery action")
     with store.transaction() as database:
         operation = database.execute("SELECT kind FROM publication_operations WHERE operation_id=?", (operation_id,)).fetchone()
+    if operation is not None and operation["kind"] == "resource-removal":
+        from services.engraving_lifecycle import resume_removal
+        return resume_removal(project, registry, operation_id, approved=approved, action=action)
     if operation is not None and operation["kind"] == "dirty-propagation":
         if action != "complete":
             raise ValueError("Committed-edit intent cannot be implicitly rolled back; preserve and resume it")
@@ -780,8 +740,8 @@ def publish_annotation_collection(project, registry, filename, media_type, chang
     import hashlib
     from data.resource_storage import registry_lock
     store = ResourceStore(project, registry, approved=approved)
-    if type(expected_revision) is not int or expected_revision < 1 or not changes:
-        raise ValueError("Committed collection revision and changed artifacts required")
+    if type(expected_revision) is not int or expected_revision < 0 or not changes or not isinstance(expected_hashes, dict):
+        raise ValueError("Nonnegative collection revision, source hashes and changed artifacts required")
     if any(suffix not in locations.ANNOTATION_SUFFIXES for suffix in changes):
         raise ValueError("Unknown annotation artifact")
     proposed = {suffix: value if isinstance(value, bytes) else locations.project_file(project, value).read_bytes()
@@ -814,12 +774,12 @@ def publish_annotation_collection(project, registry, filename, media_type, chang
                 media = locations.find_media(project, media_type, filename=filename)
                 row = database.execute("SELECT * FROM annotation_layouts WHERE media_type=? AND media_id=?",
                                        (media_type, media["media_id"])).fetchone()
-                if row is None or row["filename"] != filename:
-                    raise ValueError("Explicit committed annotation collection required")
-                before = json.loads(row["artifacts"])
-                if row["revision"] != expected_revision or before != expected_hashes:
+                if row is not None and (row["filename"] != filename or row["layout"] != "media-first-v1"):
+                    raise ValueError("Committed canonical annotation binding required")
+                before = json.loads(row["artifacts"]) if row else {}
+                if (row["revision"] if row else 0) != expected_revision or before != expected_hashes:
                     raise ValueError("Annotation revision/hash conflict")
-                paths = {suffix: locations.annotation_path(project, filename, media_type, suffix, layout=row["layout"])
+                paths = {suffix: locations.annotation_path(project, filename, media_type, suffix, layout="media-first-v1")
                          for suffix in set(before) | set(proposed)}
                 payloads = {}
                 for suffix, sha in before.items():
@@ -831,6 +791,8 @@ def publish_annotation_collection(project, registry, filename, media_type, chang
                     if paths[suffix].exists():
                         raise ValueError("Uncommitted annotation destination already exists")
                 payloads.update(proposed)
+                if ".annotations.json" not in payloads:
+                    raise ValueError("Annotation collection requires annotation JSON")
                 _validate_collection_payload(project, media, paths, payloads, proposed, media_type=media_type)
                 changed = {suffix: value for suffix, value in proposed.items() if hashes[suffix] != before.get(suffix)}
                 if not changed:
@@ -848,7 +810,7 @@ def publish_annotation_collection(project, registry, filename, media_type, chang
                         _copy(paths[suffix], stage / ("previous" + suffix))
                 _sync(stage)
                 details = {"stage": relative_path(project, stage), "filename": filename, "media_type": media_type,
-                           "media_id": media["media_id"], "layout": row["layout"], "expected_revision": expected_revision,
+                           "media_id": media["media_id"], "layout": "media-first-v1", "expected_revision": expected_revision,
                            "before": before, "proposed": hashes, "changed": {suffix: hashes[suffix] for suffix in changed},
                            "artifacts": {**before, **hashes}}
                 database.execute("INSERT INTO publication_operations VALUES(?,?,?,?,?,?)",
@@ -882,9 +844,10 @@ def resume_annotation_collection(project, registry, operation_id, *, approved=Fa
             current = database.execute("SELECT * FROM annotation_layouts WHERE media_type=? AND media_id=?",
                                        (details["media_type"], details["media_id"])).fetchone()
             committed = state in ("committed", "finished")
-            if (current is None or current["layout"] != details["layout"] or current["filename"] != details["filename"]
+            if ((current is None and (details["expected_revision"] != 0 or committed or details["before"]))
+                    or (current is not None and (current["layout"] != details["layout"] or current["filename"] != details["filename"]
                     or current["revision"] != details["expected_revision"] + int(committed)
-                    or json.loads(current["artifacts"]) != (details["artifacts"] if committed else details["before"])):
+                    or json.loads(current["artifacts"]) != (details["artifacts"] if committed else details["before"])))):
                 raise ValueError("Collection recovery revision/hash conflict")
             payloads = {}
             for suffix, sha in details["artifacts"].items():
@@ -907,6 +870,7 @@ def resume_annotation_collection(project, registry, operation_id, *, approved=Fa
                 database.execute("UPDATE publication_operations SET state='installing' WHERE operation_id=?", (operation_id,))
                 database.commit()
                 for suffix in sorted(details["changed"]):
+                    create_storage_directory(project, paths[suffix].parent)
                     temporary = paths[suffix].parent / (".publication-" + operation_id + suffix)
                     _copy(stage / ("new" + suffix), temporary)
                     os.replace(temporary, paths[suffix])
@@ -924,15 +888,17 @@ def resume_annotation_collection(project, registry, operation_id, *, approved=Fa
                 database.commit()
                 if interrupt:
                     interrupt("committed")
-        from services.illustration_index import invalidate_index
-        for kind in ("silhouettes", "engravings"):
-            invalidate_index(project, kind, details["media_type"])
+        if ".annotations.json" in details["changed"]:
+            from services.illustration_index import invalidate_index
+            for kind in ("silhouettes", "engravings"):
+                invalidate_index(project, kind, details["media_type"])
         if interrupt:
             interrupt("invalidated")
-        mark_media_resources_dirty(project, details["filename"], details["media_type"], "annotation collection edited",
-                                  registry=registry, approved=approved, edit_id=operation_id + "dirty",
-                                  committed_path=paths[".annotations.json"], committed_sha256=details["artifacts"][".annotations.json"],
-                                  interrupt=interrupt)
+        if ".annotations.json" in details["changed"]:
+            mark_media_resources_dirty(project, details["filename"], details["media_type"], "annotation collection edited",
+                                      registry=registry, approved=approved, edit_id=operation_id + "dirty",
+                                      committed_path=paths[".annotations.json"], committed_sha256=details["artifacts"][".annotations.json"],
+                                      interrupt=interrupt)
         with store.transaction() as database:
             if any(digest(paths[suffix]) != sha for suffix, sha in details["artifacts"].items()):
                 raise ValueError("Completed collection checksum mismatch")

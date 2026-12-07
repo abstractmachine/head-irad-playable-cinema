@@ -27,6 +27,7 @@ from PyQt5.QtWidgets import QApplication, QLabel, QScrollArea, QTabBar
 import services.corpus_stats as corpus_stats_mod
 import services.illustration_index as illustration_index_mod
 import services.silhouette_catalog as silhouette_catalog_mod
+from tool.project_access import enroll
 from styles import theme
 from services.corpus_stats import (
     PROJECT_COLUMN_IDS_AND_TITLES,
@@ -473,6 +474,9 @@ def test_live_project_columns_keep_usable_stale_index_values(monkeypatch):
 
 
 def test_live_project_field_payloads_read_only_current_indexes(tmp_path, monkeypatch):
+    import services.resource_resolution as resolution
+
+    enroll(tmp_path, approved=True)
     indexed_records = {
         ("silhouettes", "movie"): [
             {"filename_stem": "film", "field": "animals", "label": "horse"},
@@ -490,19 +494,17 @@ def test_live_project_field_payloads_read_only_current_indexes(tmp_path, monkeyp
         ],
     }
     for source in ("silhouettes", "engravings"):
-        scan_name = f"_scan_{source}"
         for media_type in ("movie", "gameplay"):
             monkeypatch.setattr(
-                illustration_index_mod, scan_name,
-                lambda _project, _media_type, rows=indexed_records[(source, media_type)]: rows,
+                resolution, "indexed_publications",
+                lambda _project, _source, _media_type, *, registry, rows=indexed_records[(source, media_type)]: rows,
             )
             illustration_index_mod.rebuild_index(tmp_path, source, media_type)
 
     def fail_scan(*_args, **_kwargs):
         pytest.fail("Project refresh traversed a canonical source catalog")
 
-    monkeypatch.setattr(illustration_index_mod, "_scan_silhouettes", fail_scan)
-    monkeypatch.setattr(illustration_index_mod, "_scan_engravings", fail_scan)
+    monkeypatch.setattr(resolution, "indexed_publications", fail_scan)
     monkeypatch.setattr(silhouette_catalog_mod, "scan_catalog", fail_scan)
 
     columns = {column.id: column for column in get_live_project_columns(str(tmp_path))}
@@ -530,6 +532,7 @@ def test_live_project_field_payloads_read_only_current_indexes(tmp_path, monkeyp
 # ---------------------------------------------------------------------------
 
 def test_get_cached_project_columns_reads_stats_cache(tmp_path, monkeypatch):
+    enroll(tmp_path, approved=True)
     fake_stats = {
         "annotated_shots": 5,
         "annotated_shot_types": [
@@ -540,16 +543,16 @@ def test_get_cached_project_columns_reads_stats_cache(tmp_path, monkeypatch):
     }
     monkeypatch.setattr(
         corpus_stats_mod, "get_corpus_stats_state",
-        lambda p: {"state": "ready", "stats": fake_stats},
+        lambda p, **kwargs: {"state": "ready", "stats": fake_stats},
     )
     monkeypatch.setattr(
         corpus_stats_mod, "load_vocabulary_index",
-        lambda p, media_type: {
+        lambda p, media_type, **kwargs: {
             "meta": {"total_tokens": 1832, "vocabulary_fields": ["objects"]},
             "fields": {"objects": {str(index): 1 for index in range(1832)}},
         },
     )
-    monkeypatch.setattr(corpus_stats_mod, "vocabulary_cache_is_stale", lambda p, media_type: False)
+    monkeypatch.setattr(corpus_stats_mod, "vocabulary_cache_is_stale", lambda p, media_type, **kwargs: False)
 
     columns = get_cached_project_columns(str(tmp_path))
 
@@ -569,9 +572,10 @@ def test_get_cached_project_columns_reads_stats_cache(tmp_path, monkeypatch):
 
 
 def test_get_cached_project_columns_keeps_stale_vocabulary_distinct(tmp_path, monkeypatch):
+    enroll(tmp_path, approved=True)
     monkeypatch.setattr(
         corpus_stats_mod, "get_corpus_stats_state",
-        lambda p: {
+        lambda p, **kwargs: {
             "state": "ready",
             "stats": {
                 "annotated_shots": 0, "annotated_shot_types": [],
@@ -581,12 +585,12 @@ def test_get_cached_project_columns_keeps_stale_vocabulary_distinct(tmp_path, mo
     )
     monkeypatch.setattr(
         corpus_stats_mod, "load_vocabulary_index",
-        lambda p, media_type: {
+        lambda p, media_type, **kwargs: {
             "meta": {"total_tokens": 2, "vocabulary_fields": ["objects"]},
             "fields": {"objects": {"chair": {}, "table": {}}},
         },
     )
-    monkeypatch.setattr(corpus_stats_mod, "vocabulary_cache_is_stale", lambda p, media_type: True)
+    monkeypatch.setattr(corpus_stats_mod, "vocabulary_cache_is_stale", lambda p, media_type, **kwargs: True)
 
     columns = get_cached_project_columns(str(tmp_path))
 
@@ -600,9 +604,10 @@ def test_get_cached_project_columns_keeps_stale_vocabulary_distinct(tmp_path, mo
 
 
 def test_get_cached_project_columns_surfaces_vocabulary_count_mismatch(tmp_path, monkeypatch):
+    enroll(tmp_path, approved=True)
     monkeypatch.setattr(
         corpus_stats_mod, "get_corpus_stats_state",
-        lambda p: {
+        lambda p, **kwargs: {
             "state": "ready",
             "stats": {
                 "annotated_shots": 0, "annotated_shot_types": [],
@@ -612,7 +617,7 @@ def test_get_cached_project_columns_surfaces_vocabulary_count_mismatch(tmp_path,
     )
     monkeypatch.setattr(
         corpus_stats_mod, "load_vocabulary_index",
-        lambda p, media_type: {
+        lambda p, media_type, **kwargs: {
             "meta": {"total_tokens": 2, "vocabulary_fields": ["objects"]},
             "fields": {"objects": {"chair": {}, "table": {}}},
         },
@@ -628,9 +633,10 @@ def test_get_cached_project_columns_surfaces_vocabulary_count_mismatch(tmp_path,
 
 
 def test_get_cached_project_columns_rejects_mismatched_shot_type_total(tmp_path, monkeypatch):
+    enroll(tmp_path, approved=True)
     monkeypatch.setattr(
         corpus_stats_mod, "get_corpus_stats_state",
-        lambda _path: {
+        lambda _path, **kwargs: {
             "state": "ready",
             "stats": {
                 "annotated_shots": 3,
@@ -643,9 +649,9 @@ def test_get_cached_project_columns_rejects_mismatched_shot_type_total(tmp_path,
     )
     monkeypatch.setattr(
         corpus_stats_mod, "load_vocabulary_index",
-        lambda *_args: {"meta": {"total_tokens": 0}, "fields": {}},
+        lambda *_args, **kwargs: {"meta": {"total_tokens": 0}, "fields": {}},
     )
-    monkeypatch.setattr(corpus_stats_mod, "vocabulary_cache_is_stale", lambda *_args: False)
+    monkeypatch.setattr(corpus_stats_mod, "vocabulary_cache_is_stale", lambda *_args, **kwargs: False)
 
     shots = get_cached_project_columns(str(tmp_path))[0]
 
@@ -692,7 +698,7 @@ def test_vocabulary_field_counts_surface_total_discrepancy(tmp_path, monkeypatch
 
 
 def test_get_cached_project_columns_unavailable_without_cache(tmp_path, monkeypatch):
-    monkeypatch.setattr(corpus_stats_mod, "get_corpus_stats_state", lambda p: {"state": "missing"})
+    monkeypatch.setattr(corpus_stats_mod, "get_corpus_stats_state", lambda p, **kwargs: {"state": "missing"})
 
     columns = get_cached_project_columns(str(tmp_path))
 
@@ -704,7 +710,7 @@ def test_get_cached_project_columns_unavailable_without_cache(tmp_path, monkeypa
 def test_get_cached_project_columns_stale_without_recomputing(tmp_path, monkeypatch):
     monkeypatch.setattr(
         corpus_stats_mod, "get_corpus_stats_state",
-        lambda p: {"state": "stale", "stats": {"vocabulary_terms": 1}},
+        lambda p, **kwargs: {"state": "stale", "stats": {"vocabulary_terms": 1}},
     )
 
     columns = get_cached_project_columns(str(tmp_path))
@@ -721,7 +727,7 @@ def test_get_cached_project_columns_stale_without_recomputing(tmp_path, monkeypa
 def test_get_project_columns_combines_both_tiers_in_fixed_order(monkeypatch):
     monkeypatch.setattr(
         corpus_stats_mod, "get_corpus_stats_state",
-        lambda p: {"state": "ready", "stats": {"vocabulary_terms": 1}},
+        lambda p, **kwargs: {"state": "ready", "stats": {"vocabulary_terms": 1}},
     )
 
     columns = get_project_columns(None)  # live tier -> unavailable, cached tier -> ready

@@ -1,32 +1,11 @@
-"""Publish a completed local engraving run as a canonical Illustration.
-
-The local converter produces a staged run directory full of provenance
-(evidence, repair, raw engraving, validation, timings).  None of that is an
-Illustration.  This module takes the one *canonical asset* out of a run — the
-final cropped RGBA engraving — and publishes it through the same contract the
-provider pipeline already uses:
-
-    data/engravings/catalog/<media>/<stem>/<label>/<object_id>/<mode>/
-        engraving.json                                  <- index contract
-        <title_stub>-<frame_id>-<object_id>-<mode>.png  <- canonical asset
-
-``services.illustration_index._scan_engravings`` indexes any directory
-containing an ``engraving.json`` whose ``status`` is ``"generated"``, so
-publishing is exactly "write that file".  The backend is recorded inside
-``generation.service``; it is deliberately **not** part of the Illustration
-identity, which stays ``(media_type, filename_stem, label, object_id, mode)``.
-
-Run artifacts stay where the run wrote them and are referenced from
-``provenance``; they never gain an Illustration identity of their own because
-they have no ``engraving.json`` beside them.
-"""
+"""Publish registered generation runs through the canonical resource publication service."""
 
 from __future__ import annotations
 
 import json
-import shutil
 from datetime import datetime, timezone
 from pathlib import Path
+from tool.project_access import project_operation
 
 # Re-exported: the canonical mode is a property of the run's evidence config.
 from services.engraving_local_config import canonical_mode  # noqa: F401
@@ -138,139 +117,55 @@ def build_engraving_metadata(
     }
 
 
-def publish_run(
-    project_path: str | Path,
-    run: dict,
-    config: dict,
-    *,
-    force: bool = False,
-    registry=None,
-    approved: bool = False,
-    expected_revision: int | None = None,
-) -> dict:
+@project_operation
+def publish_run(project_path: str | Path, run: dict, config: dict, *, force: bool=False, registry=None, approved: bool=False, expected_revision: int | None=None) -> dict:
     """Publish a completed local run as a canonical Illustration.
 
     Returns a dict describing what happened, with ``published`` False and a
     ``reason`` when publication was intentionally skipped.
     """
-    from services.engraving_paths import engraving_paths
-    from services.illustration_index import invalidate_index
-
     project_path = Path(project_path)
-
-    validation = run.get("validation") or {}
-    review_state = validation.get("status") or _UNPUBLISHABLE
+    validation = run.get('validation') or {}
+    review_state = validation.get('status') or _UNPUBLISHABLE
     if review_state == _UNPUBLISHABLE:
-        return {
-            "published": False,
-            "reason": "automatic gates rejected this run; it is not publishable",
-            "review_state": review_state,
-        }
-
-    if registry is not None:
-        reservation = run.get("generation_run")
-        if (not isinstance(reservation, dict) or reservation.get("provider") != "local"
-                or reservation.get("mode") != run.get("mode") or expected_revision is None):
-            raise PublicationError("Registered local publication requires an exact completed local run and loaded publication revision")
-        from services.resource_publication import publish_registered_engraving_run
-        result = publish_registered_engraving_run(project_path, registry, reservation["instance_id"], "local", reservation["number"],
-                                                approved=approved, expected_revision=expected_revision)
-        return {**result, "engraving_json": str(result["metadata"]), "engraving_png": str(result["image"]), "mode": reservation["mode"]}
-
-    final_png = Path((run.get("outputs") or {}).get("final_png") or "")
-    if not final_png.is_file():
-        raise PublicationError(f"Run has no final engraving to publish: {final_png}")
-
-    source_json = Path(run["source_json"])
-    from services.resource_resolution import resolve_source_silhouette
-    source = resolve_source_silhouette(project_path, source_json, registry=registry)
-    source_json, record = source["metadata"], source["record"]
-    if source["layout"] != "legacy-v1":
-        raise PublicationError("Canonical sources require an explicit canonical reproduction payload; legacy publication is disabled")
-
-    mode = canonical_mode(config)
-    paths = engraving_paths(project_path, source_json, record, mode=mode)
-
-    previous = existing_publication(paths["metadata"])
-    if previous and not force:
-        prior_service = (previous.get("generation") or {}).get("service")
-        if prior_service and prior_service != GENERATION_SERVICE:
-            return {
-                "published": False,
-                "reason": (
-                    f"canonical {mode} engraving already published by "
-                    f"{prior_service!r}; re-run with --force to replace it"
-                ),
-                "mode": mode,
-                "engraving_json": str(paths["metadata"]),
-                "existing_service": prior_service,
-            }
-
-    paths["dir"].mkdir(parents=True, exist_ok=True)
-    shutil.copy2(final_png, paths["engraving_png"])
-
-    metadata = build_engraving_metadata(
-        project_path,
-        run,
-        mode=mode,
-        output_png=paths["engraving_png"],
-        review_state=review_state,
-    )
-
-    from services.resource_publication import publish_engraving
-    publish_engraving(project_path, source, metadata, final_png, mode)
-
-    media_type = record.get("media_type") or "movie"
-    invalidate_index(project_path, "engravings", media_type)
-
-    return {
-        "published": True,
-        "mode": mode,
-        "review_state": review_state,
-        "replaced": bool(previous),
-        "engraving_json": str(paths["metadata"]),
-        "engraving_png": str(paths["engraving_png"]),
-        "media_type": media_type,
-    }
+        return {'published': False, 'reason': 'automatic gates rejected this run; it is not publishable', 'review_state': review_state}
+    if not registry:
+        raise ValueError('Canonical operation requires a registry')
+    reservation = run.get('generation_run')
+    if not isinstance(reservation, dict) or reservation.get('provider') != 'local' or reservation.get('mode') != run.get('mode') or (expected_revision is None):
+        raise PublicationError('Registered local publication requires an exact completed local run and loaded publication revision')
+    from services.resource_publication import publish_registered_engraving_run
+    result = publish_registered_engraving_run(project_path, registry, reservation['instance_id'], 'local', reservation['number'], approved=approved, expected_revision=expected_revision)
+    return {**result, 'engraving_json': str(result['metadata']), 'engraving_png': str(result['image']), 'mode': reservation['mode']}
 
 
 def set_review_state(engraving_json: str | Path, review_state: str, *, project_path=None, registry=None, approved=False, expected_revision=None) -> dict:
     """Record a human review decision on a published engraving.
 
-    ``rejected`` also clears ``status`` so the record leaves the browse index
-    on the next rebuild without deleting any asset.
+    Uses the loaded publication revision and the canonical edit transaction.
     """
-    from data.annotate import atomic_write_text
-
     if review_state not in REVIEW_STATES:
         raise PublicationError(
             f"Unknown review state {review_state!r}. Valid: {', '.join(REVIEW_STATES)}"
         )
 
+    if project_path is None:
+        raise PublicationError("Registered review requires explicit project context")
+    if registry is None:
+        from tool.project_access import canonical_registry
+        registry = canonical_registry(project_path)
     engraving_json = Path(engraving_json)
     metadata = existing_publication(engraving_json)
     if metadata is None:
         raise PublicationError(f"Not a published engraving: {engraving_json}")
-    if registry is not None:
-        from services.resource_resolution import resolve_engraving
-        if project_path is None:
-            raise PublicationError("Registered review requires explicit project context")
-        current = resolve_engraving(project_path, metadata.get("source_instance_id") or metadata.get("instance_id"), metadata.get("mode"), registry=registry, active_only=False)
-        if engraving_json.resolve() != current["metadata"]:
-            raise PublicationError("Registered review target is not the exact committed publication")
-        if expected_revision is None:
-            raise PublicationError("Registered review lifecycle commits require the explicitly loaded publication revision")
-        from services.resource_publication import publish_resource
-        metadata = {**current["record"], "review_state": review_state, "reviewed_at": _now()}
-        publish_resource(project_path, registry, current["instance_id"], "engravings", metadata, current["image"], mode=metadata["mode"],
-                         expected_revision=expected_revision, approved=approved, _review_only=True)
-        return metadata
-
-    metadata["review_state"] = review_state
-    metadata["status"] = "failed" if review_state == "rejected" else "generated"
-    metadata["reviewed_at"] = _now()
-
-    atomic_write_text(
-        engraving_json, json.dumps(metadata, indent=2, ensure_ascii=False) + "\n"
-    )
+    from services.resource_resolution import resolve_engraving
+    current = resolve_engraving(project_path, metadata.get("source_instance_id") or metadata.get("instance_id"), metadata.get("mode"), registry=registry, active_only=False)
+    if engraving_json.resolve() != current["metadata"]:
+        raise PublicationError("Registered review target is not the exact committed publication")
+    if expected_revision is None:
+        raise PublicationError("Registered review lifecycle commits require the explicitly loaded publication revision")
+    from services.resource_publication import publish_resource
+    metadata = {**current["record"], "review_state": review_state, "reviewed_at": _now()}
+    publish_resource(project_path, registry, current["instance_id"], "engravings", metadata, current["image"], mode=metadata["mode"],
+                     expected_revision=expected_revision, approved=approved, _review_only=True)
     return metadata

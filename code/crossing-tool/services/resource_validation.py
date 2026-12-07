@@ -50,7 +50,7 @@ def validate_generation(generation, provider):
     return {"missing": missing, "errors": errors}
 
 
-def source_annotation(project, filename, media_type, shot_id, *, layout="legacy-v1"):
+def source_annotation(project, filename, media_type, shot_id, *, layout="media-first-v1"):
     """Resolve one exact source annotation, shared by validation and correction."""
     path = locations.project_file(project, locations.annotation_path(project, filename, media_type, layout=layout))
     entries = json.loads(path.read_text())
@@ -63,7 +63,7 @@ def source_annotation(project, filename, media_type, shot_id, *, layout="legacy-
     return path, matches[0]["annotation"]
 
 
-def validate_source_classification(project, metadata, *, annotation_layout="legacy-v1", segmentation=False):
+def validate_source_classification(project, metadata, *, annotation_layout="media-first-v1", segmentation=False):
     """Shared legacy/canonical publication gate, independent of instance allocation."""
     missing = [key for key in ("media_type", "media_id", "filename", "shot_id", "field", "label")
                if metadata.get(key) is None or metadata.get(key) == ""]
@@ -86,8 +86,8 @@ def validate_source_classification(project, metadata, *, annotation_layout="lega
         association = metadata.get("source_annotation_value", metadata["label"])
         from services.search import _score_annotation_value
         if (not isinstance(association, str) or not association.strip()
-            or _score_annotation_value(association, values) <= 0
-            or _score_annotation_value(metadata["label"], association) <= 0):
+            or _score_annotation_value(association, values, field=metadata["field"], exact_concept=True) <= 0
+            or _score_annotation_value(metadata["label"], association, field=metadata["field"], exact_concept=True) <= 0):
             errors.append("category/label source annotation association mismatch")
         if "frame" in metadata and (type(metadata["frame"]) is not int or not start <= metadata["frame"] <= end):
             errors.append("invalid/stale source frame")
@@ -127,7 +127,7 @@ def validate_annotation_classifications(annotation):
                     raw = raw if isinstance(raw, list) else [raw]
                     labels = [item if isinstance(item, str) else item.get("label") if isinstance(item, dict) and item.get("field") == field else None for item in raw]
                     from services.search import _score_annotation_value
-                    if _score_annotation_value(label, labels) <= 0:
+                    if _score_annotation_value(label, labels, field=field, exact_concept=True) <= 0:
                         findings.append({"path": path, "state": "invalid", "message": "classification differs from source field vocabulary"})
             for key, child in value.items():
                 visit(child, path + "." + str(key))
@@ -140,7 +140,7 @@ def validate_annotation_classifications(annotation):
     return findings
 
 
-def validate_metadata(project, binding, metadata, kind, mode="", *, annotation_layout="legacy-v1", preserve_assignment=False):
+def validate_metadata(project, binding, metadata, kind, mode="", *, annotation_layout="media-first-v1", preserve_assignment=False):
     """Return valid/incomplete/invalid/historical and ordered explicit findings.
 
     Existing mask fields and actual annotation keys are used, not a replacement

@@ -156,9 +156,7 @@ def _load_single_file_catalog(
         if valid_path.exists():
             valid_path = resolve_annotation(project_path, filename, media_type, ".frames.valid.npy", registry=registry)
     else:
-        from data.resource_locations_legacy import annotation_frame_sidecar
-        ann_path = annotation_frame_sidecar(project_path, frames_npy_path, media_type, ".annotations.json")
-        valid_path = annotation_frame_sidecar(project_path, frames_npy_path, media_type, ".frames.valid.npy")
+        raise ValueError("Frame catalogs require a canonical registry and authoritative filename")
 
     vectors = np.load(str(frames_npy_path)).astype("float32")
 

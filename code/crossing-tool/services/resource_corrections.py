@@ -87,7 +87,7 @@ def plan_registered_reclassification(project, registry, instance_id, field, labe
             "limitation": "Coordinated pair/run-tree relocation and registry CAS are not implemented; preserve all bytes, IDs, modes, review/assignment state and run ordinals. No partial move is authorized."}
 
 
-def propose_missing_field(project, reference, field, annotation_value, *, annotation_layout="legacy-v1"):
+def propose_missing_field(project, reference, field, annotation_value, *, annotation_layout="media-first-v1"):
     """No guessing: the caller supplies a category and exact source annotation value."""
     if relative_path(project, reference) != str(reference) or not str(reference).startswith("data/silhouettes/catalog/"):
         raise ValueError("An exact project-relative historical silhouette reference is required")

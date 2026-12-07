@@ -1,5 +1,7 @@
 import json
 import subprocess
+from pathlib import Path
+from datetime import datetime, timezone
 
 import pytest
 from PyQt5 import sip
@@ -98,16 +100,407 @@ def test_mosaic_pending_vocabulary_start_is_cancelled_on_destruction(
 
 
 def _write_annotations(project_path, values):
-    annotation_dir = project_path / "data" / "annotations" / "shots" / "movie"
-    annotation_dir.mkdir(parents=True, exist_ok=True)
-    annotation_path = annotation_dir / "Film.annotations.json"
-    annotation_path.write_text(
-        json.dumps([
-            {"shot": {"annotation": {"animals": values}}},
-        ]),
-        encoding="utf-8",
-    )
-    return annotation_path
+    return _write_annotation_entries(project_path, [{"shot": {"annotation": {"animals": values}}}])
+
+
+def _write_annotation_entries(project, entries, *, media=None, media_type="movie"):
+    from tool.project_access import enroll, canonical_registry
+    from data.resource_locations import annotation_commitment, annotation_destination
+    from services.resource_publication import publish_annotation_collection
+
+    enroll(project, approved=True)
+    registry = canonical_registry(project)
+    media = media or {"filename": "Film.mp4", "media_id": "tmdb_1"}
+    metadata = project / f"data/metadata/{media_type}.json"
+    metadata.parent.mkdir(parents=True, exist_ok=True)
+    metadata.write_text(json.dumps({"media": [media]}))
+    for index, entry in enumerate(entries):
+        entry["shot"].setdefault("shot_id", build_shot_id(media["media_id"], index * 10, index * 10 + 9))
+    commitment = annotation_commitment(project, media["filename"], media_type, registry)
+    publish_annotation_collection(project, registry, media["filename"], media_type,
+                                  {".annotations.json": json.dumps(entries).encode()},
+                                  expected_revision=commitment["revision"] if commitment else 0,
+                                  expected_hashes=commitment["artifacts"] if commitment else {}, approved=True)
+    return annotation_destination(project, media, media_type)
+
+
+@pytest.fixture
+def registered_vocabulary(tmp_path):
+    """Minimal committed read fixtures; no migration, build or generation."""
+    import numpy as np
+    from data.resource_locations import annotation_context_token
+    from data.resource_storage import ResourceStore
+    from services import corpus_stats, derived_vocabulary
+    from tool.project_access import enroll, canonical_registry
+
+    enroll(tmp_path, approved=True)
+    registry = canonical_registry(tmp_path)
+    store = ResourceStore(tmp_path, registry, approved=True)
+    if registry:
+        for media, media_id in (("movie", "tmdb_1"), ("gameplay", "game_fixture")):
+            metadata = tmp_path / "data/metadata" / f"{media}.json"
+            metadata.parent.mkdir(parents=True, exist_ok=True)
+            metadata.write_text(json.dumps({"media": [
+                {"media_id": media_id, "filename": "Film.mp4", "title": "Fixture"},
+            ]}))
+            root = tmp_path / "data/annotations/shots" / media / ("Film" if media == "movie" else media_id)
+            root.mkdir(parents=True)
+            annotation = root / "Film.annotations.json"
+            annotation.write_text("[]")
+            embedding = root / "Film.annotations.npy"
+            np.save(embedding, np.empty((0, 2), dtype=np.float32))
+            from data.resource_locations import find_media
+            store.commit_annotation_layout(find_media(tmp_path, media, filename="Film.mp4"), media, "media-first-v1")
+    for media in ("movie", "gameplay"):
+        source_hash = vocabulary_index_mod._compute_source_hash(str(tmp_path), media, registry=registry)
+        canonical = {
+            "meta": {"source_hash": source_hash,
+                     "canonicalization": vocabulary_index_mod.CANONICALIZATION_VERSION,
+                     "total_tokens": 4, "vocabulary_fields": ["animals", "objects"]},
+            "fields": {"animals": {"zebra": 2, "horse": {"count": 1, "aliases": ["horses"]}},
+                       "objects": {"horse": 1, "wagon": 1}},
+        }
+        derived = {
+            "meta": {"source_hash": source_hash,
+                     "normalization": derived_vocabulary.DERIVED_NORMALIZATION_VERSION},
+            "fields": {"description": {
+                "wagon": {"count": 2, "source_fields": ["description"]},
+                "sign": {"count": 2, "source_fields": ["text"]},
+            }},
+        }
+        path = vocabulary_index_mod._vocab_path(str(tmp_path), media)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(canonical))
+        derived_vocabulary.derived_vocabulary_path(str(tmp_path), media).write_text(json.dumps(derived))
+    stats_path = corpus_stats.corpus_stats_cache_path(str(tmp_path))
+    stats_path.parent.mkdir(parents=True, exist_ok=True)
+    stats_path.write_text(json.dumps({
+        "schema_version": corpus_stats.CORPUS_STATS_SCHEMA_VERSION,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "annotation_context": annotation_context_token(
+            str(tmp_path), registry, suffixes=corpus_stats._STATS_ANNOTATION_SUFFIXES),
+        "annotations_fingerprint": corpus_stats._annotations_fingerprint(str(tmp_path), registry=registry),
+        "stats": {"annotated_shots": 0, "annotated_shot_types": [], "vocabulary_terms": 4},
+    }))
+    vocabulary_index_mod._vocab_index_cache.clear()
+    return tmp_path, registry
+
+
+@pytest.mark.parametrize("media", ["movie", "gameplay"])
+def test_all_fields_loads_validates_and_parses_once(registered_vocabulary, monkeypatch, media):
+    from collections import Counter
+    from pathlib import Path
+    from unittest.mock import Mock
+    from data import resource_locations, resource_storage
+    from services import derived_vocabulary
+
+    project, registry = registered_vocabulary
+    canonical = Mock(wraps=vocabulary_index_mod.load_vocabulary_index)
+    derived = Mock(wraps=derived_vocabulary.load_derived_vocabulary)
+    enumerate_sources = Mock(wraps=resource_locations.annotation_files)
+    authenticate = Mock(wraps=resource_storage.digest)
+    select_fields = Mock(wraps=vocabulary_index_mod._vocabulary_items)
+    select_derived = Mock(wraps=derived_vocabulary._derived_vocabulary_items)
+    resolve_context = Mock(return_value=registry)
+    monkeypatch.setattr(vocabulary_index_mod, "load_vocabulary_index", canonical)
+    monkeypatch.setattr(derived_vocabulary, "load_derived_vocabulary", derived)
+    monkeypatch.setattr(resource_locations, "annotation_files", enumerate_sources)
+    monkeypatch.setattr(resource_storage, "digest", authenticate)
+    monkeypatch.setattr(vocabulary_index_mod, "_vocabulary_items", select_fields)
+    monkeypatch.setattr(derived_vocabulary, "_derived_vocabulary_items", select_derived)
+    monkeypatch.setattr("tool.project_access.canonical_registry", resolve_context)
+    reads = Counter()
+    read_text = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path.parent == project / "data/vocabulary":
+            reads[path.name] += 1
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    for request in range(2):
+        result = search_mod.vocabulary_from_index("--all", str(project), media, sort="count_alphabetical")
+        assert result["items"] == [
+            {"value": "wagon", "count": 3}, {"value": "horse", "count": 2},
+            {"value": "sign", "count": 2}, {"value": "zebra", "count": 2},
+        ]
+        assert canonical.call_count == derived.call_count == request + 1
+        assert enumerate_sources.call_count == authenticate.call_count == 0
+        assert resolve_context.call_count == request + 1
+    assert reads == {f"vocabulary-{media}.json": 1, f"vocabulary-{media}-derived.json": 2}
+    assert all(call.args[2] == "unsorted" for call in select_fields.call_args_list)
+    assert all(call.args[1] == "unsorted" for call in select_derived.call_args_list)
+
+
+def test_project_consumes_cached_statistics_without_source_access(registered_vocabulary, monkeypatch):
+    from unittest.mock import Mock
+    from data import resource_locations, resource_storage
+    from services import corpus_stats
+
+    project, registry = registered_vocabulary
+    enumerate_sources = Mock(wraps=resource_locations.annotation_files)
+    authenticate = Mock(wraps=resource_storage.digest)
+    canonical = Mock(wraps=vocabulary_index_mod.load_vocabulary_index)
+    context_token = Mock(wraps=resource_locations.annotation_context_token)
+    monkeypatch.setattr(resource_locations, "annotation_files", enumerate_sources)
+    monkeypatch.setattr(resource_storage, "digest", authenticate)
+    monkeypatch.setattr(resource_locations, "annotation_context_token", context_token)
+    monkeypatch.setattr(corpus_stats, "load_vocabulary_index", canonical)
+    columns = corpus_stats.get_cached_project_columns(str(project), registry=registry)
+    assert [(column.count, column.state) for column in columns] == [(0, "ready"), (4, "ready")]
+    enumerate_sources.assert_not_called()
+    authenticate.assert_not_called()
+    canonical.assert_called_once()
+    assert context_token.call_count == 2  # All-media stats identity + movie vocabulary identity.
+
+
+@pytest.mark.parametrize("change", ["annotation", "embedding", "missing", "collection-revision"])
+def test_out_of_band_sources_are_not_consumed_by_indexes(registered_vocabulary, change):
+    import sqlite3
+    from data import resource_locations
+    from services import corpus_stats
+
+    project, registry = registered_vocabulary
+    assert search_mod.vocabulary_from_index("--all", str(project), registry=registry)["status"] == "ready"
+    path = project / "data/annotations/shots/movie/Film/Film.annotations.json"
+    if change == "annotation":
+        path.write_text("[ ]")  # Out-of-band byte change without a registry revision.
+    elif change == "embedding":
+        path.with_suffix(".npy").write_bytes(b"tampered")
+    elif change == "missing":
+        path.unlink()
+    elif change == "collection-revision":
+        with sqlite3.connect(registry) as db:
+            db.execute("UPDATE annotation_layouts SET revision=2 WHERE media_type='movie'")
+    assert search_mod.vocabulary_from_index("--all", str(project), registry=registry)["status"] == "ready"
+    assert search_mod.vocabulary_from_index("--all", str(project), "gameplay", registry=registry)["status"] == "ready"
+    assert corpus_stats.get_corpus_stats_state(str(project), registry=registry)["state"] == "ready"
+    if change != "collection-revision":
+        with pytest.raises((ValueError, FileNotFoundError)):
+            list(resource_locations.annotation_collections(str(project), "movie", registry=registry))
+
+
+def test_loaded_term_selection_preserves_provenance_and_legacy_counts(registered_vocabulary):
+    from services.derived_vocabulary import get_derived_vocabulary
+    from services.vocabulary_index import get_vocabulary
+
+    project, registry = registered_vocabulary
+    result = search_mod.vocabulary_from_index("text", str(project), registry=registry)
+    assert result["items"] == get_derived_vocabulary(str(project), source_field="text", registry=registry)
+    assert result["items"][0]["provenance"] == {"count": 2, "source_fields": ["text"]}
+    result = search_mod.vocabulary_from_index("animals", str(project), registry=registry)
+    assert result["items"] == get_vocabulary("animals", str(project), registry=registry)
+    assert search_mod.vocabulary_from_index("animals", str(project), show_count=False, registry=registry)["items"] == ["horse", "zebra"]
+    assert search_mod.vocabulary_from_index("absent", str(project), registry=registry) == {"status": "field_missing"}
+
+
+@pytest.mark.parametrize("family", ["all", "canonical", "derived"])
+@pytest.mark.parametrize("sort", ["alphabetical", "count", "count_alphabetical"])
+def test_aggregate_order_matches_previous_field_merge(registered_vocabulary, family, sort):
+    from services.derived_vocabulary import get_derived_vocabulary
+    from services.vocabulary_index import get_vocabulary
+
+    project, registry = registered_vocabulary
+    canonical_counts = {}
+    for field in ("animals", "objects"):
+        for item in get_vocabulary(field, str(project), sort="count", registry=registry):
+            canonical_counts[item["value"]] = canonical_counts.get(item["value"], 0) + item["count"]
+    canonical = [{"value": value, "count": count} for value, count in canonical_counts.items()]
+    derived = get_derived_vocabulary(str(project), sort=sort, registry=registry)
+    normalize = str.lower if family == "canonical" else str.casefold
+    key = (lambda item: normalize(item["value"])) if sort == "alphabetical" else (
+        (lambda item: -item["count"]) if sort == "count" else
+        (lambda item: (-item["count"], normalize(item["value"]))))
+    canonical.sort(key=key)
+    if family == "all":
+        counts = {}
+        for item in canonical + derived:
+            counts[item["value"]] = counts.get(item["value"], 0) + item["count"]
+        expected = [{"value": value, "count": count} for value, count in counts.items()]
+    else:
+        expected = canonical if family == "canonical" else derived
+    expected.sort(key=key)
+    assert search_mod.vocabulary_from_index("--all", str(project), family=family,
+                                           sort=sort, registry=registry)["items"] == expected
+
+
+@pytest.mark.parametrize("family", ["canonical", "derived"])
+def test_direct_freshness_check_does_not_enumerate_sources(registered_vocabulary, monkeypatch, family):
+    from unittest.mock import Mock
+    from data import resource_locations
+    from services.derived_vocabulary import derived_vocabulary_is_stale
+
+    project, registry = registered_vocabulary
+    enumeration = Mock(wraps=resource_locations.annotation_files)
+    monkeypatch.setattr(resource_locations, "annotation_files", enumeration)
+    check = vocabulary_index_mod.vocabulary_cache_is_stale if family == "canonical" else derived_vocabulary_is_stale
+    assert not check(str(project), registry=registry)
+    enumeration.assert_not_called()
+
+
+@pytest.mark.parametrize("family, change", [
+    ("canonical", "version"), ("canonical", "source"), ("canonical", "missing"),
+    ("derived", "version"), ("derived", "source"), ("derived", "missing"),
+])
+def test_invalid_index_state_remains_explicit(registered_vocabulary, family, change):
+    from services import derived_vocabulary
+
+    project, registry = registered_vocabulary
+    path = (vocabulary_index_mod._vocab_path(str(project), "movie") if family == "canonical"
+            else derived_vocabulary.derived_vocabulary_path(str(project)))
+    if change == "missing":
+        path.unlink()
+    else:
+        data = json.loads(path.read_text())
+        key = "source_hash" if change == "source" else (
+            "canonicalization" if family == "canonical" else "normalization")
+        data["meta"][key] = "obsolete"
+        path.write_text(json.dumps(data))
+    expected = "missing" if change == "missing" else "stale"
+    assert search_mod.vocabulary_from_index("--all", str(project), registry=registry) == {"status": expected}
+
+
+def test_index_consumption_never_opens_or_stats_source_payloads(registered_vocabulary, monkeypatch):
+    from data import resource_locations, resource_storage
+    from services import corpus_stats, derived_vocabulary
+    from unittest.mock import Mock
+
+    project, registry = registered_vocabulary
+    original_open, original_stat = Path.open, Path.stat
+
+    def opened(path, *args, **kwargs):
+        assert not path.is_relative_to(project / "data/annotations")
+        return original_open(path, *args, **kwargs)
+
+    def stated(path, *args, **kwargs):
+        assert not path.is_relative_to(project / "data/annotations")
+        return original_stat(path, *args, **kwargs)
+
+    forbidden = Mock(side_effect=AssertionError("Index read traversed or authenticated sources"))
+    monkeypatch.setattr(Path, "open", opened)
+    monkeypatch.setattr(Path, "stat", stated)
+    monkeypatch.setattr(resource_locations, "annotation_files", forbidden)
+    monkeypatch.setattr(resource_storage, "digest", forbidden)
+    monkeypatch.setattr(vocabulary_index_mod, "build_vocabulary_index", forbidden)
+    monkeypatch.setattr(derived_vocabulary, "build_derived_vocabulary", forbidden)
+    monkeypatch.setattr(corpus_stats, "get_corpus_stats", forbidden)
+    for sort in ("alphabetical", "count"):
+        assert search_mod.vocabulary_from_index("--all", str(project), sort=sort, registry=registry)["status"] == "ready"
+        assert search_mod.vocabulary_from_index("text", str(project), sort=sort, registry=registry)["status"] == "ready"
+    assert corpus_stats.get_corpus_stats_state(str(project), registry=registry)["state"] == "ready"
+    assert corpus_stats.load_cached_corpus_stats(str(project), registry=registry)["vocabulary_terms"] == 4
+    forbidden.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["source", "add", "unannotated", "remove"])
+def test_committed_source_dependencies_invalidate_scoped_indexes(registered_vocabulary, change):
+    import sqlite3
+    from services import corpus_stats
+
+    project, registry = registered_vocabulary
+    with sqlite3.connect(registry) as database:
+        if change == "source":
+            artifacts = json.loads(database.execute("SELECT artifacts FROM annotation_layouts WHERE media_type='movie'").fetchone()[0])
+            artifacts[".annotations.json"] = "1" * 64
+            database.execute("UPDATE annotation_layouts SET artifacts=?,revision=revision+1 WHERE media_type='movie'", (json.dumps(artifacts),))
+        elif change in ("add", "unannotated"):
+            path = project / "data/metadata/movie.json"
+            metadata = json.loads(path.read_text())
+            metadata["media"].append({"media_id": "tmdb_2", "filename": "New.mp4"})
+            path.write_text(json.dumps(metadata))
+            if change == "add":
+                database.execute("INSERT INTO annotation_layouts VALUES(?,?,?,?,?,?)",
+                                 ("movie", "tmdb_2", "New.mp4", "media-first-v1", 1,
+                                  json.dumps({".annotations.json": "2" * 64})))
+        else:
+            (project / "data/metadata/movie.json").write_text('{"media":[]}')
+    expected = "ready" if change == "unannotated" else "stale"
+    assert search_mod.vocabulary_from_index("--all", str(project), registry=registry)["status"] == expected
+    assert search_mod.vocabulary_from_index("--all", str(project), "gameplay", registry=registry)["status"] == "ready"
+    assert corpus_stats.get_corpus_stats_state(str(project), registry=registry)["state"] == "stale"
+
+
+def test_embedding_inventory_is_a_statistics_dependency_only(registered_vocabulary):
+    import sqlite3
+    from services import corpus_stats
+
+    project, registry = registered_vocabulary
+    with sqlite3.connect(registry) as database:
+        artifacts = json.loads(database.execute("SELECT artifacts FROM annotation_layouts WHERE media_type='movie'").fetchone()[0])
+        artifacts[".annotations.npy"] = "3" * 64
+        database.execute("UPDATE annotation_layouts SET revision=revision+1,artifacts=? WHERE media_type='movie'", (json.dumps(artifacts),))
+    assert search_mod.vocabulary_from_index("--all", str(project), registry=registry)["status"] == "ready"
+    assert corpus_stats.get_corpus_stats_state(str(project), registry=registry)["state"] == "stale"
+
+
+
+
+
+
+def test_statistics_publication_is_clean_and_rejects_dependency_races(registered_vocabulary, monkeypatch):
+    import sqlite3
+    from services import corpus_stats
+
+    project, registry = registered_vocabulary
+    path = corpus_stats.corpus_stats_cache_path(project)
+    stats = json.loads(path.read_text())["stats"]
+    monkeypatch.setattr(corpus_stats, "get_corpus_stats", lambda *args, **kwargs: stats)
+    corpus_stats.refresh_corpus_stats_cache(project, registry=registry)
+    assert corpus_stats.get_corpus_stats_state(project, registry=registry) == {"state": "ready", "stats": stats}
+    before = path.read_bytes()
+
+    def racing_stats(*args, **kwargs):
+        with sqlite3.connect(registry) as database:
+            artifacts = json.loads(database.execute("SELECT artifacts FROM annotation_layouts WHERE media_type='movie'").fetchone()[0])
+            artifacts[".annotations.json"] = "4" * 64
+            database.execute("UPDATE annotation_layouts SET artifacts=?, revision=revision+1 WHERE media_type='movie'", (json.dumps(artifacts),))
+        return stats
+
+    monkeypatch.setattr(corpus_stats, "get_corpus_stats", racing_stats)
+    with pytest.raises(ValueError, match="dependencies changed"):
+        corpus_stats.refresh_corpus_stats_cache(project, registry=registry)
+    assert path.read_bytes() == before
+    assert corpus_stats.get_corpus_stats_state(project, registry=registry)["state"] == "stale"
+
+
+@pytest.mark.parametrize("family", ["canonical", "derived"])
+def test_vocabulary_publication_rechecks_source_dependencies(registered_vocabulary, monkeypatch, family):
+    from services import derived_vocabulary
+    from unittest.mock import Mock
+
+    project, registry = registered_vocabulary
+    source = vocabulary_index_mod._compute_source_hash(project, "movie", registry=registry)
+    module = vocabulary_index_mod if family == "canonical" else derived_vocabulary
+    path = (vocabulary_index_mod._vocab_path(project, "movie") if family == "canonical"
+            else derived_vocabulary.derived_vocabulary_path(project))
+    before = path.read_bytes()
+    monkeypatch.setattr(module, "_compute_source_hash", Mock(side_effect=[source, "changed"]))
+    build = module.build_vocabulary_index if family == "canonical" else module.build_derived_vocabulary
+    with pytest.raises(ValueError, match="dependencies changed"):
+        build(project, force=True, registry=registry)
+    assert path.read_bytes() == before
+
+
+
+
+def test_registered_index_changes_and_project_isolation(registered_vocabulary, tmp_path):
+    from services.derived_vocabulary import derived_vocabulary_path
+
+    project, registry = registered_vocabulary
+    path = vocabulary_index_mod._vocab_path(str(project), "movie")
+    assert search_mod.vocabulary_from_index("animals", str(project), registry=registry)["status"] == "ready"
+    data = json.loads(path.read_text())
+    data["fields"]["animals"] = {"wolf": 5}
+    path.write_text(json.dumps(data))
+    assert search_mod.vocabulary_from_index("animals", str(project), registry=registry)["items"] == [{"value": "wolf", "count": 5}]
+    other = tmp_path / "other"
+    other.mkdir()
+    other_index = vocabulary_index_mod._vocab_path(str(other), "movie")
+    other_index.parent.mkdir(parents=True)
+    other_index.write_text(path.read_text())
+    assert search_mod.vocabulary_from_index("animals", str(other), registry=registry) == {"status": "stale"}
+    derived_vocabulary_path(str(project)).write_text("{invalid")
+    assert search_mod.vocabulary_from_index("--all", str(project), registry=registry) == {"status": "stale"}
 
 
 def test_tooltip_uses_the_canonical_tooltip_pair():
@@ -126,7 +519,7 @@ def test_tooltip_uses_the_canonical_tooltip_pair():
 
 def test_index_only_vocabulary_reports_missing_without_raw_scan(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "data.metadata.get_metadata",
+        "data.resource_locations.annotation_files",
         lambda *args, **kwargs: pytest.fail("raw annotation fallback was used"),
     )
 
@@ -139,11 +532,7 @@ def test_index_only_vocabulary_reports_stale_without_raw_scan(tmp_path, monkeypa
     save_vocabulary_fields(str(tmp_path), ["animals"])
     annotation_path = _write_annotations(tmp_path, ["horse"])
     build_vocabulary_index(str(tmp_path), "movie")
-    annotation_path.write_text(
-        json.dumps([{"shot": {"annotation": {"animals": ["horse", "wolf"]}}}]),
-        encoding="utf-8",
-    )
-    vocabulary_index_mod._source_hash_cache.clear()
+    _write_annotations(tmp_path, ["horse", "wolf"])
     monkeypatch.setattr(
         "data.metadata.get_metadata",
         lambda *args, **kwargs: pytest.fail("raw annotation fallback was used"),
@@ -155,116 +544,39 @@ def test_index_only_vocabulary_reports_stale_without_raw_scan(tmp_path, monkeypa
 
 
 def test_index_only_all_field_merges_indexed_vocabulary(tmp_path, monkeypatch):
-    save_vocabulary_fields(str(tmp_path), ["animals", "objects"])
-    annotation_dir = tmp_path / "data" / "annotations" / "shots" / "movie"
-    annotation_dir.mkdir(parents=True, exist_ok=True)
-    (annotation_dir / "Film.annotations.json").write_text(
-        json.dumps([
-            {
-                "shot": {
-                    "annotation": {
-                        "animals": ["horse"],
-                        "objects": ["horse", "saddle"],
-                    }
-                }
-            }
-        ]),
-        encoding="utf-8",
-    )
-    build_vocabulary_index(str(tmp_path), "movie")
-    monkeypatch.setattr(
-        "data.metadata.get_metadata",
-        lambda *args, **kwargs: pytest.fail("raw annotation fallback was used"),
-    )
-
-    result = search_mod.vocabulary_from_index(
-        "--all", str(tmp_path), "movie", sort="count", family="canonical"
-    )
-
-    assert result == {
-        "status": "ready",
-        "items": [
-            {"value": "horse", "count": 2},
-            {"value": "saddle", "count": 1},
-        ],
-    }
+    save_vocabulary_fields(str(tmp_path), ['animals', 'objects'])
+    _write_annotation_entries(tmp_path, [{'shot': {'annotation': {'animals': ['horse'], 'objects': ['horse', 'saddle']}}}])
+    build_vocabulary_index(str(tmp_path), 'movie')
+    monkeypatch.setattr('data.resource_locations.annotation_files', lambda *args, **kwargs: pytest.fail('raw annotation fallback was used'))
+    result = search_mod.vocabulary_from_index('--all', str(tmp_path), 'movie', sort='count', family='canonical')
+    assert result == {'status': 'ready', 'items': [{'value': 'horse', 'count': 2}, {'value': 'saddle', 'count': 1}]}
 
 
 def test_index_only_vocabulary_includes_configured_atomic_fields(tmp_path):
-    save_vocabulary_fields(str(tmp_path), ["animals"])
-    save_atomic_fields(str(tmp_path), ["action"])
-    annotation_dir = tmp_path / "data" / "annotations" / "shots" / "movie"
-    annotation_dir.mkdir(parents=True, exist_ok=True)
-    (annotation_dir / "Film.annotations.json").write_text(
-        json.dumps([
-            {"shot": {"annotation": {"action": ["勇禁"]}}},
-        ]),
-        encoding="utf-8",
-    )
-    build_vocabulary_index(str(tmp_path), "movie")
-
-    result = search_mod.vocabulary_from_index("action", str(tmp_path), "movie")
-
-    assert result == {"status": "ready", "items": [{"value": "勇禁", "count": 1}]}
+    save_vocabulary_fields(str(tmp_path), ['animals'])
+    save_atomic_fields(str(tmp_path), ['action'])
+    _write_annotation_entries(tmp_path, [{'shot': {'annotation': {'action': ['勇禁']}}}])
+    build_vocabulary_index(str(tmp_path), 'movie')
+    result = search_mod.vocabulary_from_index('action', str(tmp_path), 'movie')
+    assert result == {'status': 'ready', 'items': [{'value': '勇禁', 'count': 1}]}
 
 
 def test_index_only_all_field_merges_canonical_and_derived_vocabulary(tmp_path):
-    save_vocabulary_fields(str(tmp_path), ["animals"])
-    annotation_dir = tmp_path / "data" / "annotations" / "shots" / "movie"
-    annotation_dir.mkdir(parents=True, exist_ok=True)
-    (annotation_dir / "Film.annotations.json").write_text(
-        json.dumps([
-            {"shot": {"annotation": {
-                "animals": ["horse"], "description": "Two wagons pass.",
-            }}},
-            {"shot": {"annotation": {
-                "description": "A wagon waits.", "text": "Zealand poster.",
-            }}},
-            {"shot": {"annotation": {"text": "Zealand sign."}}},
-        ]),
-        encoding="utf-8",
-    )
-    build_vocabulary_index(str(tmp_path), "movie")
-    build_derived_vocabulary(str(tmp_path), "movie")
-
-    result = search_mod.vocabulary_from_index("--all", str(tmp_path), "movie", sort="count")
-
-    assert result == {
-        "status": "ready",
-        "items": [
-            {"value": "wagon", "count": 2},
-            {"value": "zealand", "count": 2},
-            {"value": "horse", "count": 1},
-        ],
-    }
+    save_vocabulary_fields(str(tmp_path), ['animals'])
+    _write_annotation_entries(tmp_path, [{'shot': {'annotation': {'animals': ['horse'], 'description': 'Two wagons pass.'}}}, {'shot': {'annotation': {'description': 'A wagon waits.', 'text': 'Zealand poster.'}}}, {'shot': {'annotation': {'text': 'Zealand sign.'}}}])
+    build_vocabulary_index(str(tmp_path), 'movie')
+    build_derived_vocabulary(str(tmp_path), 'movie')
+    result = search_mod.vocabulary_from_index('--all', str(tmp_path), 'movie', sort='count')
+    assert result == {'status': 'ready', 'items': [{'value': 'wagon', 'count': 2}, {'value': 'zealand', 'count': 2}, {'value': 'horse', 'count': 1}]}
 
 
 def test_index_only_count_alphabetical_sorts_equal_counts_by_value(tmp_path):
-    save_vocabulary_fields(str(tmp_path), ["animals"])
-    annotation_dir = tmp_path / "data" / "annotations" / "shots" / "movie"
-    annotation_dir.mkdir(parents=True, exist_ok=True)
-    (annotation_dir / "Film.annotations.json").write_text(
-        json.dumps([
-            {"shot": {"annotation": {
-                "animals": ["zebra"], "description": "A wagon waits.",
-            }}},
-            {"shot": {"annotation": {
-                "animals": ["zebra"], "description": "The wagon passes.",
-            }}},
-        ]),
-        encoding="utf-8",
-    )
-    build_vocabulary_index(str(tmp_path), "movie")
-    build_derived_vocabulary(str(tmp_path), "movie")
-
-    result = search_mod.vocabulary_from_index(
-        "--all", str(tmp_path), "movie", sort="count_alphabetical"
-    )
-
-    assert result["items"] == [
-        {"value": "wagon", "count": 2},
-        {"value": "zebra", "count": 2},
-    ]
+    save_vocabulary_fields(str(tmp_path), ['animals'])
+    _write_annotation_entries(tmp_path, [{'shot': {'annotation': {'animals': ['zebra'], 'description': 'A wagon waits.'}}}, {'shot': {'annotation': {'animals': ['zebra'], 'description': 'The wagon passes.'}}}])
+    build_vocabulary_index(str(tmp_path), 'movie')
+    build_derived_vocabulary(str(tmp_path), 'movie')
+    result = search_mod.vocabulary_from_index('--all', str(tmp_path), 'movie', sort='count_alphabetical')
+    assert result['items'] == [{'value': 'wagon', 'count': 2}, {'value': 'zebra', 'count': 2}]
 
 
 def test_vocabulary_worker_rejects_scoped_live_reconstruction(tmp_path, monkeypatch):
@@ -848,12 +1160,13 @@ def test_mosaic_restores_and_persists_vocabulary_sort(tmp_path, app, fake_prefs,
     window.close()
 
 
-def test_all_media_search_worker_queries_movie_and_gameplay(tmp_path, monkeypatch):
+@pytest.mark.parametrize("exact_concept", [False, True])
+def test_all_media_search_worker_queries_movie_and_gameplay(tmp_path, monkeypatch, exact_concept):
     calls = []
     monkeypatch.setattr(
         search_mod,
         "search_shots",
-        lambda **kwargs: calls.append((kwargs["media_type"], kwargs["shot_type"])) or {"results": [{
+        lambda **kwargs: calls.append((kwargs["media_type"], kwargs["shot_type"], kwargs["exact_concept"])) or {"results": [{
             "movie_id": kwargs["media_type"], "shot_id": "1",
         }]},
     )
@@ -861,12 +1174,13 @@ def test_all_media_search_worker_queries_movie_and_gameplay(tmp_path, monkeypatc
     worker = SearchWorker(
         "query", None, None, None, False, str(tmp_path),
         media_type="--all", shot_type="diegetic",
+        exact_concept=exact_concept,
     )
     worker.tile_ready.connect(lambda result, _pixmap: results.append(result))
 
     worker.run()
 
-    assert calls == [("movie", "diegetic"), ("gameplay", "diegetic")]
+    assert calls == [("movie", "diegetic", exact_concept), ("gameplay", "diegetic", exact_concept)]
     assert [result["media_type"] for result in results] == ["movie", "gameplay"]
 
 
@@ -879,17 +1193,7 @@ def test_search_shots_filters_by_exact_shot_type_and_untyped_values(tmp_path):
         "title": "Typed Film",
         "media_id": media_id,
     }])
-    annotation_dir = tmp_path / "data" / "annotations" / "shots" / "movie"
-    annotation_dir.mkdir(parents=True, exist_ok=True)
-    (annotation_dir / "Typed Film.annotations.json").write_text(
-        json.dumps([
-            {"shot": {"shot_id": shot_ids[0], "annotation": {"type": "diegetic", "wearing": ["hat"]}}},
-            {"shot": {"shot_id": shot_ids[1], "annotation": {"type": "graphics", "wearing": ["hat"]}}},
-            {"shot": {"shot_id": shot_ids[2], "annotation": {"type": "", "wearing": ["hat"]}}},
-            {"shot": {"shot_id": shot_ids[3], "annotation": {"wearing": ["hat"]}}},
-        ]),
-        encoding="utf-8",
-    )
+    _write_annotation_entries(tmp_path, [{'shot': {'shot_id': shot_ids[0], 'annotation': {'type': 'diegetic', 'wearing': ['hat']}}}, {'shot': {'shot_id': shot_ids[1], 'annotation': {'type': 'graphics', 'wearing': ['hat']}}}, {'shot': {'shot_id': shot_ids[2], 'annotation': {'type': '', 'wearing': ['hat']}}}, {'shot': {'shot_id': shot_ids[3], 'annotation': {'wearing': ['hat']}}}], media={"filename": filename, "media_id": media_id})
 
     diegetic = search_mod.search_shots(
         query="hat", scopes=None, field="wearing", limit=None,
@@ -1087,15 +1391,7 @@ def test_search_shots_multiword_query_requires_all_terms(tmp_path):
             "shot_id": build_shot_id(media_id, 241, 480),
         },
     ])
-    ann_dir = tmp_path / "data" / "annotations" / "shots" / "movie"
-    ann_dir.mkdir(parents=True, exist_ok=True)
-    (ann_dir / "Film One.annotations.json").write_text(
-        json.dumps([
-            {"shot": {"shot_id": build_shot_id(media_id, 0, 240), "annotation": {"wearing": ["cowboy hat", "shirt", "pants", "boots"]}}},
-            {"shot": {"shot_id": build_shot_id(media_id, 241, 480), "annotation": {"wearing": ["brown pants"]}}},
-        ]),
-        encoding="utf-8",
-    )
+    _write_annotation_entries(tmp_path, [{'shot': {'shot_id': build_shot_id(media_id, 0, 240), 'annotation': {'wearing': ['cowboy hat', 'shirt', 'pants', 'boots']}}}, {'shot': {'shot_id': build_shot_id(media_id, 241, 480), 'annotation': {'wearing': ['brown pants']}}}], media={"filename": filename, "media_id": media_id})
 
     result = search_mod.search_shots(
         query="brown pants",
@@ -1140,15 +1436,7 @@ def test_search_shots_multiword_query_requires_exact_phrase(tmp_path):
             "shot_id": build_shot_id(media_id, 241, 480),
         },
     ])
-    ann_dir = tmp_path / "data" / "annotations" / "shots" / "movie"
-    ann_dir.mkdir(parents=True, exist_ok=True)
-    (ann_dir / "Film Two.annotations.json").write_text(
-        json.dumps([
-            {"shot": {"shot_id": build_shot_id(media_id, 0, 240), "annotation": {"wearing": ["black neckerchief"]}}},
-            {"shot": {"shot_id": build_shot_id(media_id, 241, 480), "annotation": {"wearing": ["green neckerchief", "black gloves"]}}},
-        ]),
-        encoding="utf-8",
-    )
+    _write_annotation_entries(tmp_path, [{'shot': {'shot_id': build_shot_id(media_id, 0, 240), 'annotation': {'wearing': ['black neckerchief']}}}, {'shot': {'shot_id': build_shot_id(media_id, 241, 480), 'annotation': {'wearing': ['green neckerchief', 'black gloves']}}}], media={"filename": filename, "media_id": media_id})
 
     result = search_mod.search_shots(
         query="black neckerchief",
@@ -1184,14 +1472,7 @@ def test_search_shots_multiword_query_does_not_join_distinct_labels(tmp_path):
         "end_frame": 240,
         "shot_id": shot_id,
     }])
-    ann_dir = tmp_path / "data" / "annotations" / "shots" / "movie"
-    ann_dir.mkdir(parents=True, exist_ok=True)
-    (ann_dir / "Film Three.annotations.json").write_text(
-        json.dumps([
-            {"shot": {"shot_id": shot_id, "annotation": {"objects": ["yellow", "coat"]}}},
-        ]),
-        encoding="utf-8",
-    )
+    _write_annotation_entries(tmp_path, [{'shot': {'shot_id': shot_id, 'annotation': {'objects': ['yellow', 'coat']}}}], media={"filename": filename, "media_id": media_id})
 
     result = search_mod.search_shots(
         query="yellow coat",
@@ -1205,3 +1486,70 @@ def test_search_shots_multiword_query_does_not_join_distinct_labels(tmp_path):
     )
 
     assert result["results"] == []
+
+
+@pytest.mark.parametrize("media_type,media_id", [("movie", "tmdb_1"), ("gameplay", "game_fixture")])
+def test_structured_concepts_use_whole_labels_in_actual_search_and_silhouette_selection(tmp_path, media_type, media_id):
+    from services.silhouette_catalog import _find_shot_candidates
+
+    labels = [[" Fur  Hat "], ["fur", "hat"], ["fur"], ["hat"], ["large fur hat"]]
+    entries = [{"shot": {"annotation": {"wearing": value, "humans": ["women"]}}} for value in labels]
+    _write_annotation_entries(tmp_path, entries, media={"filename": "Film.mp4", "media_id": media_id}, media_type=media_type)
+    options = dict(scopes=None, field="wearing", limit=None, limit_per_item=None,
+                   use_all=True, project_path=str(tmp_path), media_type=media_type)
+    exact = search_mod.search_shots("fur hat", **options, exact_concept=True)
+    assert [item["shot_id"] for item in exact["results"]] == [build_shot_id(media_id, 0, 9)]
+    lexical = search_mod.search_shots("fur hat", **options)
+    assert [item["shot_id"] for item in lexical["results"]] == [build_shot_id(media_id, 40, 49)]
+    candidates = _find_shot_candidates(str(tmp_path), "fur hat", "wearing", media_type, "all", None)
+    assert candidates == exact["results"]
+    options["field"] = "humans"
+    assert len(search_mod.search_shots("woman", **options, exact_concept=True)["results"]) == 5
+    corpus = search_mod.SearchCorpus(str(tmp_path))
+    corpus.prepare_queries(media_type, {("humans", "woman")})
+    assert len(search_mod.search_shots("woman", **options, exact_concept=True, corpus=corpus)["results"]) == 5
+    options["field"] = "wearing"
+    assert [item["shot_id"] for item in search_mod.search_shots("hat", **options, exact_concept=True)["results"]] == [
+        build_shot_id(media_id, 10, 19), build_shot_id(media_id, 30, 39),
+    ]
+
+
+def test_mosaic_vocabulary_selection_distinguishes_structured_and_typed_queries(tmp_path, app, fake_prefs, monkeypatch):
+    import visualizers.mosaic_visualizer as mosaic
+
+    calls = []
+    class Worker:
+        tile_ready = type("Signal", (), {"connect": lambda *args: None})()
+        finished_signal = tile_ready
+        error = tile_ready
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
+        def start(self):
+            pass
+        def isRunning(self):
+            return False
+    monkeypatch.setattr(mosaic, "SearchWorker", Worker)
+    window = MosaicVisualizer(str(tmp_path))
+    window.field_combo.setCurrentIndex(window.field_combo.findData("wearing"))
+    window._on_vocab_item_clicked("fur hat")
+    window._on_search()
+    assert calls[-1]["exact_concept"] is True
+    window.query_input.setText("hat")
+    window._on_search()
+    assert calls[-1]["exact_concept"] is False
+    window.field_combo.setCurrentIndex(window.field_combo.findData("description"))
+    window._on_vocab_item_clicked("fur hat")
+    window._on_search()
+    assert calls[-1]["exact_concept"] is False
+    window.field_combo.setCurrentIndex(window.field_combo.findData("--all"))
+    window._on_vocab_item_clicked("fur hat")
+    window._on_search()
+    assert calls[-1]["exact_concept"] is True
+    window._worker = None
+    window.close()
+
+
+def test_all_field_concept_selection_keeps_free_text_lexical():
+    annotation = {"wearing": ["large fur hat"], "description": "A large fur hat."}
+    assert search_mod._find_matched_fields("fur hat", annotation, None, exact_concept=True) == ["description"]
+    assert search_mod._score_annotation("fur hat", annotation, None, exact_concept=True) > 0

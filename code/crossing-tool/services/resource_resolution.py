@@ -1,7 +1,6 @@
 """Exact read-only resource resolution; discovery remains Illustration-index owned."""
 
 from data import resource_locations as locations
-from data import resource_locations_legacy as legacy
 from tool.project_access import project_operation
 
 
@@ -9,10 +8,7 @@ def _silhouette(project, binding, *, active_only=True):
     from services.silhouette_catalog import require_active_record
     result = locations.current_location(project, binding, "silhouettes", "")
     if result is None:
-        from tool.project_access import canonical_registry
-        if canonical_registry(project) is not None:
-            raise ValueError("Canonical silhouette location missing; legacy fallback forbidden")
-    result = result if result is not None else legacy.registered_silhouette(project, binding)
+        raise ValueError("Canonical silhouette location missing")
     if active_only:
         require_active_record(result["record"], source=result["metadata"], project_path=project)
     return result
@@ -32,27 +28,19 @@ def resolve_silhouette(project, instance_id, *, registry=None, active_only=True)
 
 @project_operation
 def resolve_source_silhouette(project, source_json=None, *, registry=None, instance_id=None):
-    """Shared producer source interface: exact registered identity or current legacy input."""
-    from pathlib import Path
-    from services.silhouette_catalog import load_active_record
-    from services.engraving_paths import resolve_silhouette_png
+    """Resolve an immutable identity or an exact current publication path."""
     if registry is not None:
         if instance_id is None:
             import sqlite3
             from data.resource_storage import registry_lock, relative_path
             reference = relative_path(project, source_json)
             with registry_lock(project, registry), sqlite3.connect(locations.project_file(project, registry).as_uri() + "?mode=ro", uri=True) as database:
-                rows = database.execute("SELECT instance_id FROM instances WHERE legacy_json=? UNION SELECT instance_id FROM resource_locations WHERE kind='silhouettes' AND record_path=?", (reference, reference)).fetchall()
+                rows = database.execute("SELECT instance_id FROM resource_locations WHERE kind='silhouettes' AND record_path=?", (reference,)).fetchall()
                 if len(rows) != 1:
                     raise ValueError("Source path has no exact unique registered binding")
                 instance_id = rows[0][0]
         return resolve_silhouette(project, instance_id, registry=registry)
-    if instance_id is not None:
-        raise ValueError("Registered source identity requires an explicit registry")
-    path = Path(source_json)
-    record = load_active_record(path, project)
-    return {"metadata": path, "image": resolve_silhouette_png(path, record), "record": record, "layout": "legacy-v1",
-            "instance_id": record.get("instance_id")}
+    raise ValueError("Registered source identity requires a canonical registry")
 
 
 @project_operation
@@ -66,10 +54,7 @@ def resolve_engraving(project, instance_id, mode="frame", *, registry=None, acti
         source = _silhouette(project, binding, active_only=active_only)
         result = locations.current_location(project, binding, "engravings", mode)
         if result is None:
-            from tool.project_access import canonical_registry
-            if canonical_registry(project) is not None:
-                raise ValueError("Canonical engraving location missing; legacy fallback forbidden")
-        result = result if result is not None else legacy.registered_engraving(project, binding, mode)
+            raise ValueError("Canonical engraving location missing")
         if result["record"].get("status") != "generated":
             raise ValueError("Engraving is not a generated publication")
         result["source_dirty"] = bool(source["record"].get("source_validation", {}).get("dirty") or result["record"].get("source_validation", {}).get("dirty"))
@@ -105,10 +90,7 @@ def resolve_index_record(project, record, *, active_only=True):
     from pathlib import Path
     registry = record.get("resource_registry")
     if registry is None:
-        from tool.project_access import canonical_registry
-        if canonical_registry(project) is not None:
-            raise ValueError("Canonical index record lacks registry provenance")
-        return record
+        raise ValueError("Canonical index record lacks registry provenance")
     instance_id = record["instance_id"]
     resolved = (resolve_silhouette(project, instance_id, registry=registry, active_only=active_only) if record["resource_kind"] == "silhouettes"
                 else resolve_engraving(project, instance_id, record["mode"], registry=registry, active_only=active_only))

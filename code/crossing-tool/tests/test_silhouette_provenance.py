@@ -8,7 +8,6 @@ import pytest
 from PIL import Image
 
 import cli
-from services.silhouette_catalog import catalog_item_dir
 from services.silhouette_provenance import (
     SEARCH_PROVENANCE_AUDIT_VERSION,
     default_audit_dir,
@@ -34,7 +33,7 @@ def _write_catalog_entry(
     index: int,
     extra: dict | None = None,
 ) -> tuple[Path, Path, dict]:
-    label_dir = catalog_item_dir(str(project_path), media_type, filename_stem, label)
+    label_dir = project_path / "data/silhouettes/catalog" / media_type / filename_stem / label
     label_dir.mkdir(parents=True, exist_ok=True)
     png_path = label_dir / f"object_{index:04d}.png"
     json_path = label_dir / f"object_{index:04d}.json"

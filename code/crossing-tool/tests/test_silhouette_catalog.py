@@ -1,22 +1,9 @@
-"""Tests for services/silhouette_catalog.py.
+"""Mask quality, deduplication and PNG extraction regression tests.
 
-Covers:
-- Path helpers (catalog_base_dir, catalog_item_dir, _safe_label)
-- PNG filename helpers (_object_png_name, _object_json_name, _next_object_index)
-- Mask quality filters (_passes_quality_filters, _touches_border)
-- IoU computation and deduplication (_masks_iou, _deduplicate_masks)
-- extract_object_png (transparent RGBA output shape and alpha channel)
-- audit_catalog (empty and populated catalog)
-- clear_catalog (targeted and full clear, dry-run mode)
-- scan_catalog (directory traversal)
+Registered discovery/publication coverage lives in test_resource_storage.py.
 """
 
-import json
-import tempfile
 import unittest
-import pytest
-from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import numpy as np
 from PIL import Image
@@ -24,52 +11,17 @@ from PIL import Image
 import services.silhouette as silhouette
 import services.silhouette_catalog as silhouette_catalog
 from services.silhouette_catalog import (
-    CATALOG_VERSION,
     _safe_label,
-    _next_object_index,
-    _object_png_name,
-    _object_json_name,
     _passes_quality_filters,
     _touches_border,
     _masks_iou,
     _deduplicate_masks,
-    catalog_base_dir,
-    catalog_item_dir,
     extract_object_png,
-    scan_catalog,
-    audit_catalog,
-    clear_catalog,
-    extract_catalog_for_movie,
 )
 
 
-def test_extraction_marks_illustration_index_stale_before_search(tmp_path):
-    with (
-        patch("services.illustration_index.invalidate_index") as invalidate,
-        patch.object(silhouette_catalog, "_find_shot_candidates", return_value=[]),
-    ):
-        result = extract_catalog_for_movie(
-            str(tmp_path), "Film.mp4", "tmdb_1", "horse", "animals"
-        )
-
-    invalidate.assert_called_once_with(str(tmp_path), "silhouettes", "movie")
-    assert result["total_shots"] == 0
 
 
-@pytest.mark.parametrize("field,label", [(None, "field"), ("objects", None), ("animals", "field")])
-def test_extraction_rejects_classification_before_inference(tmp_path, field, label):
-    metadata = tmp_path / "data/metadata/movie.json"
-    metadata.parent.mkdir(parents=True)
-    metadata.write_text(json.dumps({"media": [{"filename": "Film.mp4", "media_id": "tmdb_1"}]}))
-    annotation = tmp_path / "data/annotations/shots/movie/Film.annotations.json"
-    annotation.parent.mkdir(parents=True)
-    annotation.write_text(json.dumps([{"shot": {"shot_id": "tmdb_1@f000000-f000100", "annotation": {"objects": ["field"]}}}]))
-    with patch("services.frame_match._load_clip_model", side_effect=AssertionError("inference forbidden")):
-        result = silhouette_catalog.extract_objects_for_shot(project_path=str(tmp_path), media_type="movie", filename="Film.mp4", media_id="tmdb_1",
-                                     shot_id="tmdb_1@f000000-f000100", label=label, field=field,
-                                     sam_model_name="sam", frame_model_name="clip")
-    assert result["reason"] == "classification validation failed"
-    assert not (tmp_path / "data/silhouettes").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -88,31 +40,6 @@ def _make_mask_dict(height=100, width=100, area_fraction=0.1, x=20, y=20, w=30, 
     }
 
 
-def _make_catalog_entry(label_dir: Path, index: int, shot_id: str = "tmdb_1@f0-f100") -> Path:
-    """Write a minimal object PNG + JSON pair into *label_dir*."""
-    label_dir.mkdir(parents=True, exist_ok=True)
-
-    png_path  = label_dir / _object_png_name(index)
-    json_path = label_dir / _object_json_name(index)
-
-    # 10×10 RGBA PNG
-    img = Image.fromarray(np.zeros((10, 10, 4), dtype=np.uint8), mode="RGBA")
-    img.save(str(png_path), format="PNG")
-
-    meta = {
-        "schema_version": CATALOG_VERSION,
-        "label":          label_dir.name,
-        "shot_id":        shot_id,
-        "filename":       "film.mkv",
-        "filename_stem":  label_dir.parent.name,
-        "media_type":     "movie",
-        "media_id":       "tmdb_1",
-        "frame":          50,
-        "confidence":     0.75,
-        "png":            _object_png_name(index),
-    }
-    json_path.write_text(json.dumps(meta), encoding="utf-8")
-    return json_path
 
 
 # ---------------------------------------------------------------------------
@@ -172,58 +99,10 @@ class TestSafeLabel(unittest.TestCase):
         self.assertEqual(_safe_label("cowboy"), "cowboy")
 
 
-class TestCatalogDirHelpers(unittest.TestCase):
-    def test_catalog_base_dir(self):
-        p = catalog_base_dir("/project", "movie")
-        self.assertEqual(p, Path("/project/data/silhouettes/catalog/movie"))
-
-    def test_catalog_item_dir(self):
-        p = catalog_item_dir("/project", "movie", "django_1966", "horse")
-        self.assertEqual(
-            p,
-            Path("/project/data/silhouettes/catalog/movie/django_1966/horse"),
-        )
-
-    def test_catalog_item_dir_label_sanitized(self):
-        p = catalog_item_dir("/project", "movie", "film", "Wild Horse")
-        self.assertEqual(p.name, "wild_horse")
 
 
-class TestObjectFilenames(unittest.TestCase):
-    def test_png_name(self):
-        self.assertEqual(_object_png_name(1),    "object_0001.png")
-        self.assertEqual(_object_png_name(99),   "object_0099.png")
-        self.assertEqual(_object_png_name(1000), "object_1000.png")
-
-    def test_json_name(self):
-        self.assertEqual(_object_json_name(1),  "object_0001.json")
-        self.assertEqual(_object_json_name(42), "object_0042.json")
 
 
-class TestNextObjectIndex(unittest.TestCase):
-    def test_empty_dir_returns_one(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            d = Path(tmp) / "horse"
-            d.mkdir()
-            self.assertEqual(_next_object_index(d), 1)
-
-    def test_nonexistent_dir_returns_one(self):
-        self.assertEqual(_next_object_index(Path("/does/not/exist")), 1)
-
-    def test_existing_pngs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            d = Path(tmp) / "horse"
-            d.mkdir()
-            for i in (1, 2, 3):
-                (d / _object_png_name(i)).touch()
-            self.assertEqual(_next_object_index(d), 4)
-
-    def test_gaps_handled(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            d = Path(tmp) / "horse"
-            d.mkdir()
-            (d / "object_0005.png").touch()
-            self.assertEqual(_next_object_index(d), 6)
 
 
 # ---------------------------------------------------------------------------
@@ -407,152 +286,18 @@ class TestExtractObjectPng(unittest.TestCase):
 # scan_catalog
 # ---------------------------------------------------------------------------
 
-class TestScanCatalog(unittest.TestCase):
-    def test_empty_base_returns_empty(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            records = scan_catalog(tmp, media_type="movie")
-            self.assertEqual(records, [])
-
-    def test_finds_entries(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp) / "data" / "silhouettes" / "catalog" / "movie"
-            label_dir = base / "django_1966" / "horse"
-            _make_catalog_entry(label_dir, 1)
-            _make_catalog_entry(label_dir, 2)
-
-            records = scan_catalog(tmp, media_type="movie")
-            self.assertEqual(len(records), 2)
-
-    def test_filter_by_label(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp) / "data" / "silhouettes" / "catalog" / "movie"
-            _make_catalog_entry(base / "film" / "horse",  1)
-            _make_catalog_entry(base / "film" / "cowboy", 1)
-
-            records = scan_catalog(tmp, media_type="movie", label="horse")
-            self.assertEqual(len(records), 1)
-            self.assertEqual(records[0]["label"], "horse")
-
-    def test_filter_by_filename_stem(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp) / "data" / "silhouettes" / "catalog" / "movie"
-            _make_catalog_entry(base / "film_a" / "horse", 1)
-            _make_catalog_entry(base / "film_b" / "horse", 1)
-
-            records = scan_catalog(tmp, media_type="movie", filename_stem="film_a")
-            self.assertEqual(len(records), 1)
-            self.assertEqual(records[0]["filename_stem"], "film_a")
 
 
 # ---------------------------------------------------------------------------
 # audit_catalog
 # ---------------------------------------------------------------------------
 
-class TestAuditCatalog(unittest.TestCase):
-    def test_empty_catalog(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            report = audit_catalog(tmp, media_type="movie")
-            self.assertEqual(report["total_objects"], 0)
-            self.assertEqual(report["labels"], {})
-            self.assertEqual(report["media_items"], {})
-
-    def test_populated_catalog(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp) / "data" / "silhouettes" / "catalog" / "movie"
-            _make_catalog_entry(base / "film_a" / "horse",  1)
-            _make_catalog_entry(base / "film_a" / "horse",  2)
-            _make_catalog_entry(base / "film_a" / "cowboy", 1)
-            _make_catalog_entry(base / "film_b" / "horse",  1)
-
-            report = audit_catalog(tmp, media_type="movie")
-            self.assertEqual(report["total_objects"], 4)
-            self.assertEqual(report["labels"]["horse"],  3)
-            self.assertEqual(report["labels"]["cowboy"], 1)
-            self.assertEqual(report["media_items"]["film_a"], 3)
-            self.assertEqual(report["media_items"]["film_b"], 1)
-
-    def test_by_label_sorted_descending(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp) / "data" / "silhouettes" / "catalog" / "movie"
-            for i in range(1, 4):
-                _make_catalog_entry(base / "film" / "horse", i)
-            _make_catalog_entry(base / "film" / "cowboy", 1)
-
-            report = audit_catalog(tmp, media_type="movie")
-            by_label = report["by_label"]
-            self.assertEqual(by_label[0][0], "horse")
-            self.assertEqual(by_label[0][1], 3)
-
-    def test_filter_by_label(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp) / "data" / "silhouettes" / "catalog" / "movie"
-            _make_catalog_entry(base / "film" / "horse",  1)
-            _make_catalog_entry(base / "film" / "cowboy", 1)
-
-            report = audit_catalog(tmp, media_type="movie", label="horse")
-            self.assertEqual(report["total_objects"], 1)
-            self.assertNotIn("cowboy", report["labels"])
 
 
 # ---------------------------------------------------------------------------
 # clear_catalog
 # ---------------------------------------------------------------------------
 
-class TestClearCatalog(unittest.TestCase):
-    def _populate(self, base: Path):
-        _make_catalog_entry(base / "film_a" / "horse",  1)
-        _make_catalog_entry(base / "film_a" / "horse",  2)
-        _make_catalog_entry(base / "film_a" / "cowboy", 1)
-        _make_catalog_entry(base / "film_b" / "horse",  1)
-
-    def test_dry_run_deletes_nothing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp) / "data" / "silhouettes" / "catalog" / "movie"
-            self._populate(base)
-
-            result = clear_catalog(tmp, media_type="movie", dry_run=True)
-            self.assertTrue(result["dry_run"])
-            self.assertGreater(result["deleted_files"], 0)
-            # Files must still exist
-            self.assertTrue((base / "film_a" / "horse" / "object_0001.png").exists())
-
-    def test_clear_by_label(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp) / "data" / "silhouettes" / "catalog" / "movie"
-            self._populate(base)
-
-            clear_catalog(tmp, media_type="movie", label="horse", dry_run=False)
-
-            # horse files gone
-            self.assertFalse((base / "film_a" / "horse" / "object_0001.png").exists())
-            # cowboy remains
-            self.assertTrue((base / "film_a" / "cowboy" / "object_0001.png").exists())
-
-    def test_clear_by_filename_stem(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp) / "data" / "silhouettes" / "catalog" / "movie"
-            self._populate(base)
-
-            clear_catalog(tmp, media_type="movie", filename_stem="film_a", dry_run=False)
-
-            # film_a gone
-            self.assertFalse((base / "film_a").exists())
-            # film_b still present
-            self.assertTrue((base / "film_b" / "horse" / "object_0001.png").exists())
-
-    def test_clear_all(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp) / "data" / "silhouettes" / "catalog" / "movie"
-            self._populate(base)
-
-            result = clear_catalog(tmp, media_type="movie", dry_run=False)
-            self.assertFalse(base.exists())
-            self.assertGreater(result["deleted_files"], 0)
-
-    def test_clear_nonexistent_is_safe(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            result = clear_catalog(tmp, media_type="movie", dry_run=False)
-            self.assertEqual(result["deleted_files"], 0)
 
 
 if __name__ == "__main__":
