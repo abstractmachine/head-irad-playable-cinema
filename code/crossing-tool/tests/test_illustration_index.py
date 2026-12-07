@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import pytest
 from argparse import Namespace
 from pathlib import Path
 from unittest.mock import call, patch
@@ -24,6 +25,55 @@ from services.illustration_index import (
     query_untyped_records,
     rebuild_index,
 )
+from test_resource_storage import writable
+
+
+@pytest.mark.parametrize("legacy_columns", [False, True])
+@pytest.mark.parametrize("assignment", ["active", "inactive", "superseded"])
+def test_classification_free_browsing_preserves_existing_indexes_and_assignments(
+    writable, legacy_columns, assignment,
+):
+    from services.resource_publication import publish_resource
+    from services.resource_resolution import resolve_silhouette
+    from visualizers.components.illustration_source import SilhouetteSource
+
+    project, registry, instance, content, image = writable
+    content = {**content, "search_provenance": {"state": "unverifiable"}}
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    if assignment != "active":
+        current = resolve_silhouette(project, instance, registry=registry)
+        publish_resource(
+            project, registry, instance, "silhouettes",
+            {**current["record"], "assignment": {"state": assignment}}, current["image"],
+            expected_revision=1, approved=True, _assignment_only=True,
+        )
+    rebuild_index(project, "silhouettes", "movie", registry=registry)
+    path = index_path(project, "silhouettes", "movie")
+    with sqlite3.connect(path) as database:
+        assert not any(row[1].startswith("search_provenance") for row in database.execute("PRAGMA table_info(records)"))
+        payload = json.loads(database.execute("SELECT payload FROM records").fetchone()[0])
+        assert "search_provenance" not in payload
+        if legacy_columns:
+            for column in ("state", "reason", "audit_version"):
+                database.execute(f"ALTER TABLE records ADD COLUMN search_provenance_{column} TEXT")
+            database.execute("CREATE INDEX records_search_provenance_state ON records(search_provenance_state)")
+            payload["search_provenance"] = {"state": "unverifiable"}
+            database.execute("UPDATE records SET search_provenance_state='unverifiable', payload=?", (json.dumps(payload),))
+    before = path.read_bytes()
+    expected = 1 if assignment == "active" else 0
+    assert load_index(project, "silhouettes", "movie")["status"] == "ready"
+    assert query_page(project, "silhouettes", "movie")["total"] == expected
+    assert query_facets(project, "silhouettes", "movie")["labels"] == (
+        [{"label": content["label"], "count": 1}] if expected else []
+    )
+    source = SilhouetteSource(str(project))
+    source.reload("movie")
+    assert source.page()["total"] == expected
+    retained = query_page(project, "silhouettes", "movie", assignment_state=ALL)["records"]
+    assert len(retained) == 1
+    for key in ("media_id", "shot_id", "frame", "source_frame", "sam_model", "frame_match_model"):
+        assert retained[0][key] == content[key]
+    assert path.read_bytes() == before
 
 
 def _write_catalog_record(
@@ -132,52 +182,6 @@ def test_silhouette_index_reports_missing_ready_and_stale(tmp_path):
     assert query_page(tmp_path, "silhouettes", "movie")["records"][0]["path"] == metadata_path
 
 
-def test_silhouette_index_filters_by_provenance_state(tmp_path):
-    records = [
-        {
-            "filename_stem": "film",
-            "field": "objects",
-            "label": "coat",
-            "search_provenance": {
-                "state": "valid",
-                "reason": "single_word_label",
-                "audit_version": "semantic-v1",
-            },
-        },
-        {
-            "filename_stem": "film",
-            "field": "objects",
-            "label": "yellow coat",
-            "search_provenance": {
-                "state": "questionable",
-                "reason": "multi_word_not_exact_annotation_value",
-                "audit_version": "semantic-v1",
-            },
-        },
-        {
-            "filename_stem": "film",
-            "field": "objects",
-            "label": "unclassified",
-        },
-    ]
-    with patch("services.illustration_index._scan_silhouettes", return_value=records):
-        rebuild_index(tmp_path, "silhouettes", "movie")
-
-    valid = query_page(tmp_path, "silhouettes", "movie", provenance_state="valid")
-    questionable = query_page(
-        tmp_path, "silhouettes", "movie", provenance_state="questionable"
-    )
-    all_records = query_page(tmp_path, "silhouettes", "movie")
-
-    assert [record["label"] for record in valid["records"]] == ["coat"]
-    assert valid["records"][0]["search_provenance"]["state"] == "valid"
-    assert [record["label"] for record in questionable["records"]] == ["yellow coat"]
-    assert questionable["records"][0]["search_provenance"]["state"] == "questionable"
-    assert sorted(record["label"] for record in all_records["records"]) == [
-        "coat",
-        "unclassified",
-        "yellow coat",
-    ]
 
 
 def test_rebuild_denormalizes_canonical_annotation_shot_types_without_catalog_writes(tmp_path):

@@ -1122,6 +1122,8 @@ See [mcp.md](mcp.md) for tool reference, server setup, and client configuration.
 
 Historical silhouette provenance imports, canonical-search audit/import,
 deassign/recheck, archive execution and archive-reference inspection are retired.
+Historical classification selectors such as `--provenance-state` are unsupported;
+there is no Valid / Questionable / Unverifiable browse filter.
 Their recorded evidence and current effective assignments remain unchanged.
 Use ordinary `silhouette remove` / `engraving remove` for explicitly selected
 generated publications; no historical audit or archive machinery is involved.

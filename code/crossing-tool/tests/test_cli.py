@@ -23,6 +23,8 @@ import cli
     ["index", "silhouette", "canonical-search-provenance"],
     ["index", "silhouette", "deassign"],
     ["index", "silhouette", "recheck"],
+    ["index", "silhouette", "list", "field", "--provenance-state", "valid"],
+    ["engraving", "list", "--provenance-state", "unverifiable"],
 ])
 def test_retired_migration_commands_are_resource_free_errors(
     arguments, resource_free_cli, monkeypatch, capsys,

@@ -16,6 +16,7 @@ from visualizers.illustration_visualizer import (
     IllustrationPane,
     _IllustrationIndexWorker,
 )
+from test_resource_storage import writable
 
 
 @pytest.fixture(scope="module")
@@ -54,15 +55,23 @@ def _visible_text(widget) -> str:
     return widget.text().replace("\u200b", "")
 
 
-def _provenance_record(label: str, provenance: dict | None) -> dict:
-    record = {
-        "filename_stem": "film",
-        "field": "objects",
-        "label": label,
-    }
-    if provenance is not None:
-        record["search_provenance"] = provenance
-    return record
+def test_inspector_keeps_source_provenance_without_historical_classification(app, writable):
+    from services.resource_publication import publish_resource
+    from services.resource_resolution import indexed_publications
+
+    project, registry, instance, content, image = writable
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    pane = _make_pane(project)
+    pane._on_selection_changed(indexed_publications(project, "silhouettes", "movie", registry=registry)[0])
+    assert all(section._title != "Provenance" for section in pane._side_scroll.findChildren(CollapsibleSection))
+    assert not hasattr(pane._sil_source, "set_provenance_state")
+    assert _visible_text(pane._sil_meta_rows["shot"]) == content["shot_id"]
+    assert _visible_text(pane._sil_meta_rows["frame"]) == str(content["frame"])
+    assert _visible_text(pane._sil_meta_rows["model"]) == content["sam_model"]
+    assert pane._sil_annotation_table.rowCount() > 0
+    pane.deleteLater()
+
+
 
 
 def _silhouette_record(tmp_path) -> dict:
@@ -160,174 +169,14 @@ def test_live_pane_has_rebuild_action_on_both_tabs(app, tmp_path):
     pane.deleteLater()
 
 
-def test_provenance_section_exists_and_defaults_to_all(app, tmp_path):
-    pane = _make_pane(tmp_path)
-
-    assert isinstance(pane._sil_provenance_section, CollapsibleSection)
-    assert pane._sil_provenance_section._title == "Provenance"
-    assert pane._sil_provenance_section._pref_key == "ill_sil_section_provenance"
-    assert pane._sil_provenance_combo.currentData() is None
-    assert pane._sil_provenance_combo.itemText(0) == "All"
-    assert pane._sil_provenance_combo.itemText(1) == "✓ Valid"
-    assert pane._sil_provenance_combo.itemText(2) == "? Questionable"
-    assert pane._sil_provenance_combo.itemText(3) == "Unverifiable"
-    assert pane._sil_provenance_combo.property("crossingCanonicalCombo") is True
-    assert pane._sil_provenance_section._body_layout.count() == 1
-    assert pane._sil_provenance_section._body_layout.itemAt(0).widget() is pane._sil_provenance_combo
-    pane.deleteLater()
 
 
-def test_provenance_filter_updates_source_state_without_catalog_scan(app, tmp_path):
-    pane = _make_pane(tmp_path)
-
-    with (
-        patch.object(pane._browser_sil, "reload") as reload_browser,
-        patch("services.silhouette_catalog.scan_catalog", side_effect=AssertionError("scan_catalog should not be called")),
-    ):
-        valid_idx = pane._sil_provenance_combo.findData("valid")
-        pane._sil_provenance_combo.setCurrentIndex(valid_idx)
-        assert pane._sil_source._provenance_state == "valid"
-        reload_browser.assert_called_once()
-
-        questionable_idx = pane._sil_provenance_combo.findData("questionable")
-        pane._sil_provenance_combo.setCurrentIndex(questionable_idx)
-        assert pane._sil_source._provenance_state == "questionable"
-        assert reload_browser.call_count == 2
-
-        unverifiable_idx = pane._sil_provenance_combo.findData("unverifiable")
-        pane._sil_provenance_combo.setCurrentIndex(unverifiable_idx)
-        assert pane._sil_source._provenance_state == "unverifiable"
-        assert reload_browser.call_count == 3
-
-    pane.deleteLater()
 
 
-def test_provenance_details_render_questionable_and_update_on_selection_change(app, tmp_path):
-    pane = _make_pane(tmp_path)
-
-    questionable = _provenance_record(
-        "adobe building",
-        {
-            "state": "questionable",
-            "reason": "multi_word_not_exact_annotation_value",
-            "audit_version": "semantic-v1",
-            "audit_classification": "QUESTIONABLE_PARTIAL",
-            "annotation_values": ["gate", "building", "lantern"],
-            "matched_words": ["building"],
-            "missing_words": ["adobe"],
-            "support_values": {"adobe": [], "building": ["building"]},
-            "exact_annotation_match": False,
-            "all_words_present": False,
-            "all_words_present_as_one_value": False,
-            "separate_component_values": False,
-        },
-    )
-    valid_exact = _provenance_record(
-        "yellow coat",
-        {
-            "state": "valid",
-            "reason": "exact_annotation_value",
-            "audit_version": "semantic-v1",
-            "audit_classification": "VALID_EXACT",
-            "annotation_values": ["yellow coat"],
-            "matched_words": ["yellow", "coat"],
-            "missing_words": [],
-            "support_values": {"yellow": ["yellow coat"], "coat": ["yellow coat"]},
-            "exact_annotation_match": True,
-            "all_words_present": True,
-            "all_words_present_as_one_value": True,
-            "separate_component_values": False,
-        },
-    )
-
-    with patch("services.silhouette_catalog.scan_catalog", side_effect=AssertionError("scan_catalog should not be called")):
-        pane._on_selection_changed(questionable)
-        assert pane._sil_provenance_details_section._header.text() == "Provenance: ? Questionable"
-        assert _visible_text(pane._sil_provenance_details_rows["Original annotation"]) == "gate, building, lantern"
-        assert _visible_text(pane._sil_provenance_details_rows["Matched"]) == "building"
-        assert _visible_text(pane._sil_provenance_details_rows["Missing"]) == "adobe"
-        assert _visible_text(pane._sil_provenance_details_rows["Classification"]) == "QUESTIONABLE_PARTIAL"
-
-        pane._on_selection_changed(valid_exact)
-        assert pane._sil_provenance_details_section._header.text() == "Provenance: ✓ Valid"
-        assert _visible_text(pane._sil_provenance_details_rows["Original annotation"]) == "yellow coat"
-        assert _visible_text(pane._sil_provenance_details_rows["Matched"]) == "yellow, coat"
-        assert _visible_text(pane._sil_provenance_details_rows["Missing"]) == "—"
-        assert _visible_text(pane._sil_provenance_details_rows["Classification"]) == "VALID_EXACT"
-
-    pane.deleteLater()
 
 
-def test_provenance_details_render_valid_single_and_clear_on_missing_provenance(app, tmp_path):
-    pane = _make_pane(tmp_path)
-
-    valid_single = _provenance_record(
-        "coat",
-        {
-            "state": "valid",
-            "reason": "single_word_label",
-            "audit_version": "semantic-v1",
-            "audit_classification": "VALID_SINGLE",
-            "annotation_values": ["coat", "shirt", "boots"],
-            "matched_words": ["coat"],
-            "missing_words": [],
-            "support_values": {"coat": ["coat"], "shirt": ["shirt"], "boots": ["boots"]},
-            "exact_annotation_match": True,
-            "all_words_present": False,
-            "all_words_present_as_one_value": False,
-            "separate_component_values": False,
-        },
-    )
-    missing = _provenance_record("coat", None)
-
-    pane._on_selection_changed(valid_single)
-    assert pane._sil_provenance_details_section._header.text() == "Provenance: ✓ Valid"
-    assert _visible_text(pane._sil_provenance_details_rows["Original annotation"]) == "coat, shirt, boots"
-    assert _visible_text(pane._sil_provenance_details_rows["Matched"]) == "coat"
-    assert _visible_text(pane._sil_provenance_details_rows["Missing"]) == "—"
-    assert _visible_text(pane._sil_provenance_details_rows["Classification"]) == "VALID_SINGLE"
-
-    pane._on_selection_changed(missing)
-    assert pane._sil_provenance_details_section._header.text() == "Provenance: —"
-    assert _visible_text(pane._sil_provenance_details_rows["Original annotation"]) == "—"
-    assert _visible_text(pane._sil_provenance_details_rows["Matched"]) == "—"
-    assert _visible_text(pane._sil_provenance_details_rows["Missing"]) == "—"
-    assert _visible_text(pane._sil_provenance_details_rows["Classification"]) == "—"
-
-    pane.deleteLater()
 
 
-def test_provenance_details_render_canonical_search_evidence(app, tmp_path):
-    pane = _make_pane(tmp_path)
-    canonical = _provenance_record(
-        "yellow coat",
-        {
-            "state": "questionable",
-            "method": "canonical_search",
-            "audit_version": "canonical-search-v1",
-            "audit_classification": "QUESTIONABLE",
-            "historical_search_label": "yellow coat",
-            "field": "wearing",
-            "annotation_values": ["yellow coat", "hat"],
-            "canonical_search_result_count": 4,
-            "source_shot_returned": False,
-            "canonical_matching_shot_ids": ["tmdb_2@f000010-f000020"],
-            "reason": "exact source (filename, shot_id) is absent from canonical search results",
-            "matched_words": ["yellow", "coat"],
-        },
-    )
-
-    pane._on_selection_changed(canonical)
-
-    assert pane._sil_provenance_details_section._header.text() == "Provenance: ? Questionable"
-    assert _visible_text(pane._sil_provenance_details_rows["Method"]) == "canonical_search"
-    assert _visible_text(pane._sil_provenance_details_rows["Historical query"]) == "yellow coat"
-    assert _visible_text(pane._sil_provenance_details_rows["Field"]) == "wearing"
-    assert _visible_text(pane._sil_provenance_details_rows["Canonical result count"]) == "4"
-    assert _visible_text(pane._sil_provenance_details_rows["Source shot returned"]) == "No"
-    assert _visible_text(pane._sil_provenance_details_rows["Matching shot IDs"]) == "tmdb_2@f000010-f000020"
-    assert _visible_text(pane._sil_provenance_details_rows["Matched"]) == "—"
-    pane.deleteLater()
 
 
 def test_silhouette_annotation_is_read_only_and_uses_source_shot(app, tmp_path):

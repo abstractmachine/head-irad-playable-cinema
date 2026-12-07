@@ -18,6 +18,7 @@ from uuid import uuid4
 from tool.project_access import project_operation
 
 
+# Removed classification columns are not part of the required read schema.
 INDEX_SCHEMA_VERSION = 7
 SOURCES = ("silhouettes", "engravings")
 
@@ -221,7 +222,15 @@ def _rebuild_index(project: Path, source: str, media_type: str, shot_type_lookup
     try:
         with sqlite3.connect(temporary) as connection:
             _create_schema(connection)
-            connection.executemany('INSERT INTO records (\n                    title, field, initial, label, shot_type, mode, object_id, assignment_state, human_best,\n                    confidence_score, usefulness_score, engraving_score,\n                    fullness_score, size_score, completeness_score,\n                    isolation_score, semantic_label_score, semantic_field_score,\n                        engraved_score, search_provenance_state,\n                        search_provenance_reason, search_provenance_audit_version,\n                        payload\n                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', (_record_row(project, record) for record in records))
+            connection.executemany("""
+                INSERT INTO records (
+                    title, field, initial, label, shot_type, mode, object_id, assignment_state, human_best,
+                    confidence_score, usefulness_score, engraving_score,
+                    fullness_score, size_score, completeness_score,
+                    isolation_score, semantic_label_score, semantic_field_score,
+                    engraved_score, payload
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (_record_row(project, record) for record in records))
             meta = {'schema_version': str(INDEX_SCHEMA_VERSION), 'source': source, 'media_type': media_type, 'revision': revision, 'generated_at': datetime.now(timezone.utc).isoformat(), 'record_count': str(len(records))}
             connection.executemany('INSERT INTO meta (key, value) VALUES (?, ?)', meta.items())
             connection.commit()
@@ -243,7 +252,6 @@ def query_facets(
     field: str | None = None,
     letter: str | None = None,
     mode: str | None = None,
-    provenance_state: str | None = None,
     assignment_state: str | None = None,
     shot_type: str | None = None,
     include_titles: bool = True,
@@ -260,7 +268,6 @@ def query_facets(
     if media_type == ALL_MEDIA:
         return _query_facets_all_media(
             project_path, source, title=title, field=field, letter=letter, mode=mode,
-            provenance_state=provenance_state,
             assignment_state=assignment_state,
             shot_type=shot_type,
             include_titles=include_titles,
@@ -276,7 +283,6 @@ def query_facets(
         field=field,
         letter=letter,
         mode=mode,
-        provenance_state=provenance_state,
         assignment_state=_default_assignment_state(source, assignment_state),
         shot_type=shot_type,
     )
@@ -473,7 +479,6 @@ def query_page(
     mode: str | None = None,
     object_id: str | None = None,
     human_best: bool | None = None,
-    provenance_state: str | None = None,
     assignment_state: str | None = None,
     shot_type: str | None = None,
     min_mask_area: float | None = None,
@@ -497,7 +502,6 @@ def query_page(
             media_id=media_id, shot_id=shot_id, frame_index=frame_index,
             record_path=record_path, mode=mode,
             object_id=object_id, human_best=human_best,
-            provenance_state=provenance_state,
             assignment_state=assignment_state,
             shot_type=shot_type,
             min_mask_area=min_mask_area,
@@ -513,7 +517,6 @@ def query_page(
         media_id=media_id, shot_id=shot_id, frame_index=frame_index,
         record_path=record_path, mode=mode,
         object_id=object_id, human_best=human_best,
-        provenance_state=provenance_state,
         assignment_state=_default_assignment_state(source, assignment_state),
         shot_type=shot_type,
         min_mask_area=min_mask_area,
@@ -759,9 +762,6 @@ def _create_schema(connection: sqlite3.Connection) -> None:
             semantic_label_score REAL NOT NULL,
             semantic_field_score REAL NOT NULL,
             engraved_score REAL NOT NULL,
-            search_provenance_state TEXT,
-            search_provenance_reason TEXT,
-            search_provenance_audit_version TEXT,
             payload TEXT NOT NULL
         );
         CREATE INDEX records_title ON records(title);
@@ -772,7 +772,6 @@ def _create_schema(connection: sqlite3.Connection) -> None:
         CREATE INDEX records_shot_type_field ON records(shot_type, field);
         CREATE INDEX records_mode ON records(mode);
         CREATE INDEX records_assignment_state ON records(assignment_state);
-        CREATE INDEX records_search_provenance_state ON records(search_provenance_state);
         CREATE INDEX records_filters ON records(title, field, initial, label, mode);
         """
     )
@@ -790,10 +789,6 @@ def _record_row(project: Path, record: dict) -> tuple:
     initial = first.upper() if first.isalpha() else "#"
     record_path = Path(str(record.get("path") or ""))
     object_id = str(record.get("object_id") or record_path.stem)
-    provenance = record.get("search_provenance") if isinstance(record.get("search_provenance"), dict) else {}
-    provenance_state = provenance.get("state") if isinstance(provenance, dict) else None
-    provenance_reason = provenance.get("reason") if isinstance(provenance, dict) else None
-    provenance_version = provenance.get("audit_version") if isinstance(provenance, dict) else None
     return (
         title, field, initial, label, shot_type, str(record.get("mode") or ""),
         object_id, assignment_state_for_record(record), 1 if record.get("human_best") else 0,
@@ -802,7 +797,6 @@ def _record_row(project: Path, record: dict) -> tuple:
         _numeric_score(record, "size"), _numeric_score(record, "completeness"),
         _numeric_score(record, "isolation"), _numeric_score(record, "semantic_label"),
         _numeric_score(record, "semantic_field"), float(bool(record.get("engraved"))),
-        provenance_state, provenance_reason, provenance_version,
         json.dumps(
             _serialize_record(project, record), ensure_ascii=False,
             separators=(",", ":"),
@@ -848,7 +842,6 @@ def _where(**filters) -> tuple[str, list]:
         "instance_id": "json_extract(payload, '$.instance_id')",
         "frame_index": "CAST(json_extract(payload, '$.frame') AS INTEGER)",
         "record_path": "json_extract(payload, '$.path')",
-        "provenance_state": "search_provenance_state",
         "assignment_state": "assignment_state",
         "shot_type": "shot_type",
     }
@@ -895,6 +888,7 @@ def _order_by(sort_keys: list[str], descending: bool | None = None) -> str:
 
 def _serialize_record(project: Path, record: dict) -> dict:
     serialized = dict(record)
+    serialized.pop("search_provenance", None)
     for key in ("path", "output_png", "raw_png"):
         value = serialized.get(key)
         if not value:

@@ -772,7 +772,6 @@ class IllustrationBrowser(QWidget):
             return
         self._media_type = record["media_type"]
         self._source._media_type = self._media_type
-        self._source.set_provenance_state(None)
         if hasattr(self._source, "set_mode_filter"):
             self._source.set_mode_filter(None)
         self._index_status = {key: destination[key] for key in ("status", "usable") if key in destination}

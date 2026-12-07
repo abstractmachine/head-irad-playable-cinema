@@ -322,6 +322,35 @@ by changing permanent behavior. Those unrelated fixtures remain unchanged.
 Source-established removal: seven whole modules (4,510 lines) become zero;
 implementation **+12 / -6,150** (net -6,138), separately from tests/documentation.
 
+### R4f — Historical classification interface retired
+
+Removed Illustration's historical Provenance filter/evidence sections, presentation
+helpers, source filter/reset integration and obsolete section preference consumers.
+The obsolete recheck-state Info row is also gone; assignment state remains.
+Historical classification query parameters, SQLite columns and facet index are
+removed. New derived payloads omit `search_provenance`; canonical resource metadata
+is not rewritten. Existing schema-v7 indexes with extra historical columns/payloads
+remain consumable without rebuilding, upgrading or invalidating them.
+No corresponding CLI/MCP classification selector remains; resource-free CLI
+tests reject obsolete options. Ordinary source/model/generation provenance,
+annotations, assignment overlays, exclusion guards and publication/removal recovery
+are preserved.
+
+Requested bounded production read, 2026-12-07: the ready persisted movie index has
+601,442 active silhouettes (569,624 classified valid, 31,812 without historical
+classification, six unverifiable, zero questionable). Gameplay has 5,246 active,
+all historically valid, with zero questionable/unverifiable candidates. The six
+displayed movie identities were selected from that index, not reclassified.
+The existing ordinary removal planner found six selected publications, no dependent
+engravings, direct Book references or pending-operation blockers. Exact removal
+commands are proposed for operator approval; **no deletion was performed**.
+No historical CSV, audit, reconciliation, resource traversal, inference or production
+index rebuild occurred.
+
+Verification: **327 focused tests passed in 8.92 seconds**, including v7 indexes
+with/without historical columns, ordinary provenance, inactive/superseded visibility,
+recorded assignment/exclusion guards, CLI errors, navigation and removal/recovery.
+
 ### V4 — Project
 
 Deferred pending assessment of V3.1/R2 effects. Existing findings remain context,

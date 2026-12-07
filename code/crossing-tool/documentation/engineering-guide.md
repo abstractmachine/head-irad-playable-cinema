@@ -597,16 +597,15 @@ context; consult current controlled APIs before using a historical mutation exam
 - **Derived outputs and indexes**:
   `data/palette.py` (`data/palettes/`, SAM3 via the canonical
   `    `segment_palette(image_pil)` adapter), `services/silhouette*.py` (registered
-  silhouettes and processing bookkeeping), `services/illustration_index.py` (browse index + indexed
-  `search_provenance` for silhouette records),
+  silhouettes and processing bookkeeping), `services/illustration_index.py` (browse index),
   `services/vocabulary_index.py`, `services/frame_embeddings.py`
   (`.npy` + manifest), `services/engraving_*` (immutable registered runs and
   mode-specific published pairs). Preserve curated selections, provenance and
   recovery evidence; reconstructible indexes are rebuilt only by explicit request.
 - **Silhouette lifecycle metadata** lives additively in each canonical catalog object
-  JSON, beside but independent from `search_provenance`. Authoritative canonical
-  `search_provenance` records answer whether current production search returns the
-  historical source shot; `assignment` answers
+  JSON, independent from retained historical `search_provenance` evidence.
+  Historical Valid / Questionable / Unverifiable classification is no longer a
+  browsing/filtering/presentation feature; `assignment` answers
   whether that particular extracted object is the current representation. Missing
   `assignment` is backward-compatible `active`; explicit states are `active`,
   `inactive`, and `superseded`. `human_best` remains an independent artistic
@@ -614,6 +613,11 @@ context; consult current controlled APIs before using a historical mutation exam
   executors are retired; recorded assignments, provenance and journals are not
   rewritten. Ordinary generation and publication use permanent exact-concept
   validation; ordinary removal uses the shared generated-resource lifecycle.
+- **Classification retirement does not require index rebuilding.** Required
+  Illustration schema remains v7. Reads ignore old classification columns; new
+  indexes omit them and omit historical `search_provenance` payloads. Ordinary
+  source/generation provenance is retained. Existing assignment overlays,
+  exclusion guards and canonical read integrity remain independent and enforced.
 - **Shot type is derived index metadata, not catalog lifecycle state.**
   `data.annotate.canonical_shot_type()` is the only canonical conversion of
   `shot.annotation.type`: missing/blank/null values become `<untyped>`, while
@@ -764,10 +768,9 @@ not imply a queue or promotion workflow. No tool ever writes to
 destructive or expensive (annotation, motif generation, palette building, shotlist
 editing, metadata editing, subtitle download, model management, vocabulary rebuild,
 silhouette extraction, embedding index) is **intentionally CLI-only** and must stay
-that way unless the user explicitly asks to add it. The silhouette provenance
-migration is part of that CLI-only set; it reads the completed audit and writes the
-additive `search_provenance` field back into existing silhouette JSON records, then
-rebuilds the browse index.
+that way unless the user explicitly asks to add it. Historical silhouette
+provenance import and classification interfaces are retired; MCP has no equivalent
+classification filter. Ordinary resource provenance is not historical classification.
 
 MCP-specific code is appropriate for FastMCP registration, content-block construction,
 image encoding, JSON/error serialization, cursor tokens, and compact agent-facing
