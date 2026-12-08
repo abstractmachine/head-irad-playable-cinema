@@ -89,7 +89,8 @@ class ThumbnailLoader(QThread):
         records.
     size:
         Thumbnail bounding box in pixels (images are scaled to fit within
-        ``size × size`` while preserving aspect ratio).
+        ``size × size`` while preserving aspect ratio). Zero retains the native
+        resolution for selected-image inspection and pixel picking.
     path_for:
         Optional callable ``(record: dict) -> Path | None`` that resolves each
         record to its PNG path.  Defaults to ``_default_path_for`` which reads
@@ -142,7 +143,8 @@ class ThumbnailLoader(QThread):
 
             try:
                 img = _PIL.open(str(png_path)).convert("RGBA")
-                img.thumbnail((self._size, self._size), _PIL.LANCZOS)
+                if self._size > 0:
+                    img.thumbnail((self._size, self._size), _PIL.LANCZOS)
                 w, h = img.size
                 data = img.tobytes("raw", "RGBA")
                 qimg = QImage(data, w, h, 4 * w, QImage.Format_RGBA8888)

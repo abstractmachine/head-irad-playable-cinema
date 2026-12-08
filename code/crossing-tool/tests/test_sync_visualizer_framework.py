@@ -12,6 +12,7 @@ and kept entirely as-is.
 import pytest
 from PyQt5.QtCore import Qt, QPoint, QPointF
 from PyQt5.QtGui import QKeyEvent, QMouseEvent
+from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 
 from visualizers.sync_visualizer import SyncVisualizerWindow, SyncWorkspace
@@ -132,6 +133,26 @@ def test_zoom_buttons_change_workspace_zoom(app, fake_prefs):
         win.zoom_in_btn.click()
         app.processEvents()
         assert abs(zm.zoom() - initial) < 1e-6
+    finally:
+        win.close()
+
+
+@pytest.mark.parametrize("focus", ["window", "browser"])
+@pytest.mark.parametrize("key,delta", [
+    (Qt.Key_Plus, 0.1), (Qt.Key_Equal, 0.1), (Qt.Key_Minus, -0.1),
+])
+def test_keyboard_zoom_from_window_and_browser(app, fake_prefs, monkeypatch, focus, key, delta):
+    monkeypatch.setattr("visualizers.sync_visualizer._cleanup_audio_loopbacks", lambda: None)
+    win = _make_window(app)
+    try:
+        win.show()
+        manager = win._workspace._zoom_manager
+        manager.set_zoom(0.5)
+        target = win if focus == "window" else win._workspace
+        target.setFocus()
+        QTest.keyClick(target, key, Qt.ControlModifier)
+        assert manager.zoom() == pytest.approx(0.5 + delta)
+        assert fake_prefs["sync_visualizer_zoom"] == pytest.approx(0.5 + delta)
     finally:
         win.close()
 

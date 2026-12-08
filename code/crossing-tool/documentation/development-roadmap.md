@@ -38,11 +38,14 @@ IDs below follow the latest agreed roadmap; earlier conversations grouped naviga
 | R2c | Delete migration engine/CLI and obsolete legacy support | Complete; 967 focused tests passed |
 | R3 | Permanent compound-label correctness across Silhouette, Engraving, Mosaic and Cloud | Complete; 27 focused tests passed |
 | R4 | Invalid-resource cleanup and historical-remediation retirement | Complete through R4f; current population accepted; do not reopen |
-| V3 | Restore fast Mosaic cold startup | Bounded activation/population repairs in V7; production timing not measured |
+| V3 | Restore fast Mosaic cold startup | V7.2 operator-verified; no production timing |
 | V4 | Restore fast Project summary loading | R2b operator-confirmed; hidden launcher-hub work removed in V7 |
-| V5 | Palette and Flipbook lazy loading | V7 source preparation complete; implementation is the next assignment |
+| V5 | Palette and Flipbook lazy loading | Implemented in V8 with selected-resource workers and exposed-cell population |
 | V7 | Loading consistency and unnecessary computational activity | Implemented with focused fixtures; findings below |
 | V7.1 | Explicit Project indexing scopes and thumbnail palette regression | Implemented; no production indexing or cache correction |
+| V7.2 | Mosaic vocabulary population regression and optional selection | Operator-verified; measurements below |
+| V8 | Palette/Flipbook loading and Mosaic keyboard/startup coherence | Implemented with temporary fixtures; operator GUI confirmation pending |
+| V8.1 | Keyboard zoom coherence | Flipbook and Sync window delegation repaired; focused Qt verification below |
 | H2 | Prevent recreation of obsolete catalog roots | Folded into R2 canonical-path cleanup; no production reconciliation |
 | D2 | Incremental documentation modernization | Alongside affected changes |
 | T1 | Misleading retained migration errors in status | Superseded by R2 command-family retirement |
@@ -368,8 +371,8 @@ Operator: Shots and Vocabulary columns load more slowly than before migration. O
 
 ### V5 — Palette and Flipbook
 
-Prepared by V7; substantial implementation remains deferred to the next assignment.
-No Palette/Flipbook loading or rendering changes are included in V7.
+Prepared by V7 and implemented in V8 below. No Palette/Flipbook loading or
+rendering changes were included in V7 or V7.2.
 
 Operator: F8/F9 slow; Palette can hang. Inspect initialization, selected-title loading, grid creation, thumbnails and any eager work. Defer inactive/unselected work; use bounded workers and incremental or virtualized views. Preserve existing palette/motif semantics and exports. No implicit generation.
 
@@ -390,8 +393,9 @@ rebuild, generation, inference or historical work.
   Sort/zoom/geometry/section preferences are restored, not invented persisted
   title/field/query preferences. Retained windows preserve their live controls.
 - Demonstrated GUI-thread work: vocabulary rows were hidden with layout disabled,
-  built in zero-delay batches, then all revealed/laid out at once. Batches now keep
-  layout/painting enabled and yield with a positive timer interval. Completed
+  built in zero-delay batches, then all revealed/laid out at once. V7 changed this
+  to visible batches with layout/painting enabled and a positive timer interval.
+  **That population change regressed large lists and is reverted by V7.2 below.** Completed
   content is retained; interrupted loads restart on reopen, with stale delivery
   rejected. Mosaic's animation timer pauses while hidden and stops on close.
 - F4 without an existing Project creates a hidden launcher hub. Previously its
@@ -503,6 +507,212 @@ documentation. Source-established dashboard palette reads fall from one per
 gameplay item to zero; movie reads remain zero. No production operations or
 automatic commit.
 
+### V7.2 — Mosaic vocabulary population regression
+
+The V7 diff removed `VocabularyTable`'s deferred-layout guard and changed the
+40-row batch timer from zero to one millisecond. Each growing visible batch
+triggered layout/geometry/paint work through the enclosing Inspector/TabPanel
+scroll area. The widget and label construction counts did not change; the
+cumulative presentation work did.
+
+Bounded, foreground, offscreen measurements used the same deterministic 8,400
+terms in a real Mosaic window with vocabulary workers stubbed. Temporary probes
+counted row size-hint/paint calls and layout/resize/paint events on the table's
+ancestor chain, not every internal Qt operation. Times exclude process imports,
+initial window construction and index retrieval. They are fixture measurements,
+not workstation/production timings:
+
+| Population mechanism | Total | Row constructors | Constructor time | Ancestor layout requests | Ancestor resizes | Row paints |
+|---|---:|---:|---:|---:|---:|---:|
+| V7 progressively visible batches | 43.907 s | 8,400 | 0.391 s | 1,476 | 1,916 | 1,526 |
+| Pre-V7 deferred-layout mechanism reproduced | 1.996 s | 8,400 | 0.368 s | 28 | 20 | 7 |
+| Repaired implementation | 2.075 s | 8,400 | 0.388 s | 28 | 20 | 7 |
+
+V7's cumulative batch checkpoints were 5.604 / 20.185 / 43.524 seconds at
+2,800 / 5,600 / 8,400 rows: successive thirds cost approximately 5.6 / 14.6 /
+23.3 seconds. Repaired checkpoints were 0.479 / 0.926 / 1.612 seconds before
+final delivery/layout/paint settled. Each implementation creates 8,400 row
+widgets and 16,800 labels in 210 batches. Measured row `sizeHint` and
+`minimumSizeHint` calls were 8,400 each in V7 versus 16,800 each deferred;
+repeated explicit row size-hint calls are therefore not the explanation.
+Ancestor paint counts were 3,150 versus 858 repaired (including ordinary window
+and loading-indicator activity). Repeated growing layouts/geometry and repainting
+existing rows, rather than additional row construction, explain the regression.
+
+Retrieval was measured separately on persisted temporary canonical/derived
+indexes containing 4,200 terms each, through the real shared service and canonical
+fixture admission. A cold `vocabulary_from_index("--all", sort="count")` took
+**7.105 ms**: two index reads took 0.080 ms within two load/parse/validation calls
+totalling 1.527 ms; one source-context computation took 0.691 ms; two explicit
+freshness comparisons took 0.095 ms; remaining aggregation/sort/dispatch took
+4.791 ms. No freshness contract, index contents or retrieval service was changed.
+
+The repair selectively restores the existing hidden-table/disabled-layout path
+and zero-delay bounded construction. Only the completed table is revealed and
+laid out once; the surrounding controls and SweepBar remain responsive. Clear,
+replacement and cancellation restore layout/updates and discard partial rows.
+Unrelated V7 reopen/request-ID, hidden timer and hidden Project-hub corrections
+remain intact. Illustration already bounds widget construction to indexed pages;
+Catalog constructs its cells then hands them to `FlowWidget.set_cells` for a bulk
+reflow. Mosaic still eagerly constructs offscreen rows for the selected list,
+but the measured two-second repair does not require adding pagination controls,
+rewriting its Inspector design or introducing a new virtualized browser.
+
+Field now defaults to **----** (None): no vocabulary worker/population or loading
+animation starts, and manual search remains available across fields. Selecting
+an actual field or All Fields uses the repaired loading path. The
+`mosaic_vocabulary_field` preference initially stored explicit selection, including
+None; **V8 supersedes this persistence with the operator's fresh-opening defaults**.
+At V7.2, explicit Project/constructor field selection won over that saved value. Shot
+Type may still load its field-choice facets; None never requests vocabulary
+population. Stale requests cannot repopulate the empty table.
+
+The vocabulary path is index/context I/O, Python merge/sort and CPU Qt widget/
+layout/painting work. It does not initialize models, access CUDA, decode frames,
+generate images or compute BEST frames. OpenCV is imported by Mosaic but no
+vocabulary call invokes it. CLIP loading/query-BEST computation remains inside
+the explicit SearchWorker Best branch, not VocabularyWorker or shot-type facets.
+SweepBar remains a 20 ms, two-pixel-strip animation, paused while hidden; the
+repair removes the prolonged population work rather than masking it with None.
+
+Physical fan ownership remains unmeasured. If needed, take one agreed ten-second
+normal activation sample with `pidstat -u -t -p PID 1 10`, plus GPU-process sampling
+such as `nvidia-smi pmon -c 10 -s um` where supported. Correlate Crossing and
+compositor/other-process PIDs to distinguish CPU work, graphics/compositing and
+compute. GPU utilization alone is not proof of inference. No production sample,
+inference, index rebuild, Palette/Flipbook work or automatic commit was performed.
+
+Verification: **147 focused tests passed in 9.55 seconds**, covering the real
+8,400-row population with a ten-second regression ceiling, interrupted population
+replacement/clear, default/saved/explicit field selection, manual search, stale
+result rejection and shared activation/worker lifecycle. Syntax and whitespace
+checks passed. Implementation: **44 lines added / 8 deleted**; tests:
+**132 added / 19 deleted**, separately from documentation. Temporary probes were
+removed; no permanent profiling framework was added.
+
+Operator confirmation before V8: Mosaic opens correctly with None, All Fields and
+individual fields populate very quickly, and Illustration remains almost
+instantaneous. The vocabulary regression is resolved; V8 does not reopen it.
+
+### V8 — Palette/Flipbook loading and Mosaic keyboard/startup coherence
+
+**Mosaic.** Browser keyboard handling already used `ZoomManager`, but the main
+window did not forward zoom keys. The window now uses the same
+`handle_key_event()` path as Catalog/Palette; Plus, Equals and Minus work with
+window, canvas and viewport focus. Buttons, wheel, bounds and zoom preferences
+are unchanged. Fresh/reopened windows default to movie / All Titles / All Shot
+Types / None. The obsolete field preference is no longer read or written.
+Explicit CLI (`--media`, `--filename`, `--shot-type`, `--field`) and in-process
+Project destinations apply together with blocked signals before vocabulary
+retrieval; unspecified controls default. No intermediate vocabulary request is
+issued. F4 raising an open window neither navigates nor reloads it. Geometry,
+panels, zoom and sorting retain existing preferences. Title metadata/combo
+population remains synchronous; the operator-verified vocabulary mechanism is
+unchanged. Generic cross-process singleton raising still cannot deliver new CLI
+selection arguments to an already-running process; no new IPC layer was added.
+
+**Palette.** Previously a zero-delay GUI callback performed metadata/review/frame
+reads and constructed every selected-title frame widget, even in Single Frame.
+Full frame pixmaps decoded during paint; the native selected image and Inspector
+previews could also load while inactive. First show now queues owned read workers
+using existing admission, request-ID and interruption conventions. Only selected
+media metadata and selected-title frame/review data are read. Lightweight frame
+state is still needed for generation controls; full display/preview derivation is
+limited to the selected frame or actually constructed cells. The shared grid
+factory leaves Single Frame's inactive grid empty and materializes exposed All
+Frames cells only. Existing `ThumbnailManager` decodes exposed thumbnails and
+visible previews; larger zoom refreshes undersized thumbnails. Native image
+loading occurs only in Single Frame, preserving pipette pixels. Saved media,
+title, stable shot ID and mode restore before selection display; explicit media
+wins. Loaded raises retain work; interrupted reopen resumes missing work.
+
+**Flipbook.** Metadata/annotation discovery and selected-title joins previously
+ran synchronously at construction, followed by every text/colour page widget.
+Owned workers now perform discovery and the existing selected-title
+`load_flipbook_data` join after showing. The existing per-title loaded state
+retains completed joins. Shared grid factories materialize only exposed page
+widgets, not an entire offscreen hierarchy. Title and relative scroll position
+restore per media scope; viewport population waits for deferred scroll restoration.
+Request IDs reject stale title deliveries; close pauses construction and
+cooperatively cancels reads, and reopening resumes missing work. Title editing
+and PDF export wait for selected-title delivery. The original page painter,
+cover/text composition, canonical title edit service and complete-book PDF
+payload are preserved; export does not depend on materialized cells.
+
+**Shared mechanisms and cost boundaries.** `AspectGridWidget` retains its original
+best-fit geometry and bulk `set_cells` API, adding an optional descriptor factory
+instead of a second browser. Scroll refresh computes exposed indices without
+re-running best-fit layout. Hidden 40-cell batches reveal the completed viewport
+once; deterministic tests assert no per-batch reflow or early reveal. Offscreen
+cells are recycled and partial construction resumes without duplicating live
+cells. At fit-all zoom every descriptor is exposed and still requires a widget:
+this is not claimed as constant-work population. No new cache, loading manager,
+event filter or dispatcher was introduced. Shared thumbnail loading adds only
+size-zero native-image support. No palette algorithms or focus/ambiance semantics
+changed.
+
+Temporary, offscreen fixtures separate worker retrieval from GUI population.
+These are not production timings or before/after speedup claims:
+
+| Fixture | Source-established old widget count | New initial widgets at zoom 3 | Retrieval | GUI population |
+|---|---:|---:|---:|---:|
+| Palette, 1,200 frame descriptors | 1,200, even in Single Frame | 168 in All Frames; zero in inactive Single Frame | 0.7 ms | 7.4 ms |
+| Flipbook, 1,200 shots plus covers | 1,202 | 240 | 11.3 ms | 10.4 ms |
+
+Palette uses temporary JSON-backed frame enumeration with real review/state
+processing; Flipbook uses the real join over temporary annotation JSON with absent
+optional resources. Metadata/path lookup is stubbed, no images or models are
+generated. A separate generic 1,200-record grid constructed 195 initial cells and
+186 at the final viewport in 8.4 ms total GUI fixture time. These counts depend
+on viewport/aspect, not production titles. Old retrieval/layout timings were not
+measured. Existing keyboard/selection, palette review/rendering, title editing,
+loading/error/cancellation and PDF-input tests cover preserved interactions.
+
+Necessary synchronous work remains: metadata combo insertion, visible widget
+construction/painting/scaling, selected Palette display derivation and explicit
+mutation actions; Flipbook font registration, selected-book summaries, font
+metrics and explicit PDF export. Palette's existing frame service may read
+metadata again during selected-title enumeration. Cooperative cancellation cannot
+interrupt a currently blocking filesystem read or image decode; close waits for
+it. No production profiling, corpus traversal, index building, palette generation,
+inference, full suite, background commands or automatic commit was performed.
+
+Implementation counts against HEAD: Mosaic **113 added / 14 deleted**, Palette
+**301 / 71**, Flipbook **179 / 63**, shared grid/thumbnail loader **120 / 8**,
+CLI/Project integration **17 / 12**; total **730 / 168**. Mosaic's figures include
+the pre-existing uncommitted V7.2 work (initially **44 / 8**) and must not be read
+as an exact V8-only attribution. Tests are separate: **774 added / 31 deleted**
+including the pre-existing V7.2 tests and new 570-line loading fixture file.
+Documentation is excluded from implementation/test counts.
+
+Verification: **366 focused loading/keyboard/rendering/lifecycle tests passed in
+18.74 seconds**; **5 selected CLI/Project dispatch tests** and **10 selected
+canonical-admission tests** also passed. The dedicated loading fixtures account
+for 26 of the 366 tests. Python syntax and patch whitespace checks passed.
+No native aborts or incomplete runs occurred in these final checks.
+
+### V8.1 — Keyboard zoom coherence
+
+Flipbook and Sync already delegated browser keyboard zoom to
+`ZoomManager.handle_key_event()`, but their window handlers did not. Focused Qt
+tests reproduced failures for window-focused Ctrl+Plus, Ctrl+Equals and Ctrl+Minus
+in both windows while the corresponding browser-focused cases passed. Both
+window handlers now delegate to their existing browser/workspace manager before
+normal navigation. Catalog, Mosaic and Palette already had the corresponding
+window delegation; no changes were needed there. Other visualizers have no
+existing shared browser-zoom integration and gained no zoom functionality.
+
+Implementation: **4 lines added / 0 deleted**, separate from tests/documentation
+and pre-existing V8 work. Zoom limits (including Sync's 100% ceiling),
+preferences, buttons, wheel handling, navigation and V8 loading are unchanged.
+Shortcut documentation now lists the existing keys and focus behavior.
+Verification: **24 focused Qt keyboard-zoom cases passed in 0.63 seconds**,
+covering Flipbook window/browser/viewport, Sync window/workspace and the existing
+Mosaic window/browser/viewport paths. Python syntax and patch whitespace checks
+passed. The pre-fix run demonstrated six window-focus failures and nine passing
+browser-focus cases across the two corrected visualizers.
+No production operations or automatic commit.
+
 ### H2 — Legacy roots
 
 Canonical-path prevention is included in R2; historical-remediation removal is
@@ -512,7 +722,7 @@ Inspect current path helpers and `.scanned` call sites only. Registered workflow
 
 ## Reference behavior and verification
 
-Illustration/F7, Book/F10 and Sync/F12 open quickly; preserve them. Catalog via Movies/Gameplay headers and Shotlist via Shots header work. F4/F8/F9 open but have startup issues. Use focused fixture tests, then operator-led representative GUI checks where needed. Record cold vs warm behavior and measured timings rather than inventing performance thresholds. Production profiling requires separate agreement and bounded scope.
+Illustration/F7, Book/F10 and Sync/F12 open quickly; preserve them. Catalog via Movies/Gameplay headers and Shotlist via Shots header work. Mosaic/F4 is operator-verified after V7.2; V8 Palette/F8 and Flipbook/F9 await operator GUI confirmation. Use focused fixture tests, then operator-led representative GUI checks where needed. Record cold vs warm behavior and measured timings rather than inventing performance thresholds. Production profiling requires separate agreement and bounded scope.
 
 ## Deferred work
 
@@ -520,5 +730,5 @@ D2: `commands.md`, `project.md`, `mcp.md`, `source.md`, archive and individual v
 
 T1/T2 are superseded by R2 deletion of migration status/finalization machinery;
 do not optimize or requalify the completed workflow. V7's bounded repairs and
-V5 follow-up preparation are recorded above; broader performance work requires separately
+V8's selected-resource/exposed-cell changes are recorded above; broader performance work requires separately
 agreed, bounded verification.

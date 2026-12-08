@@ -16,7 +16,7 @@ crossing visualizer mosaic
 
 A scrollable, zoomable mosaic of video frame thumbnails. Each tile is captioned with the film title and year. Tiles reflow automatically when the window is resized.
 
-- **Zoom**: `Ctrl` + scroll wheel
+- **Zoom**: `Ctrl` + scroll wheel, `Ctrl+Plus` / `Ctrl+Equals` / `Ctrl+Minus`, or Inspector buttons
 - **Pan**: scroll wheel or scrollbars
 
 ### Right — Control Panel
@@ -40,7 +40,9 @@ illustration`; rebuild that index after changing annotation types.
 #### Field
 
 The annotation field to search against (e.g. `objects`, `wearing`, `action`, `humans`),
-or **<All Fields>** to search across every field.
+or **<All Fields>** to search across every field. The default **----** (None)
+leaves indexed Vocabulary empty without a vocabulary request or loading animation;
+manual Search still searches across fields. Field is not restored from preferences.
 
 With a concrete Shot Type selected, Field contains only indexed silhouette fields
 present for that type. Returning to **<All Shot Types>** restores Mosaic's normal
@@ -75,8 +77,9 @@ A worker-loaded list of indexed terms. The selected annotation field determines 
 source automatically: structured fields use canonical vocabulary, while
 `description` and `text` use derived free-text vocabulary. Selecting **<All Fields>**
 merges both indexed families. Derived terms retain their free-text
-provenance and never enter the canonical artifact. The list defaults to **<All Fields>**
-when Mosaic opens and whenever the selected browse field changes. Use the Vocabulary
+provenance and never enter the canonical artifact. The list stays empty with the
+default **----** field; selecting a concrete field or **<All Fields>** loads it.
+Changing the field resets the initial-letter filter to **<A-Z>**. Use the Vocabulary
 sort dropdown to order terms by count, alphabetically, or by count with alphabetical
 ordering inside each equal-count group. Use the following dropdown to show **<A-Z>**
 terms or jump to one initial letter. Click any term to place it in the Search
@@ -92,10 +95,12 @@ Vocabulary table before the next index query starts. Fresh Field choices and the
 **<A-Z>** menu appear only with the replacement vocabulary result, so stale terms
 and filter choices never remain visible during a refresh.
 
-Large **<A-Z>** lists are populated in 40-row GUI-thread batches, with layout and
-painting enabled between batches. The list grows progressively while the
-Vocabulary indicator remains active; it is not hidden until a final full-table
-layout. Index retrieval runs in a worker, not widget construction. If the index is
+Large **<A-Z>** lists are built in 40-row GUI-thread batches with only the table
+hidden and its layout/updates disabled. Navigation and the Vocabulary indicator
+remain visible; the completed table is laid out and revealed once. This restores
+the pre-V7 mechanism: progressively exposing every batch repeatedly relaid out
+the growing Inspector scroll area and caused a large-list regression. Index
+retrieval runs in a worker, not widget construction. If the index is
 missing or stale, Mosaic shows that state instead of scanning annotations; use
 **Rebuild Vocabulary** to rebuild it explicitly through the canonical CLI.
 
@@ -109,17 +114,29 @@ embedding retrieval.
 - Standalone startup uses `run_visualizer_window`; F4 uses the shared
   `KeyboardManager` and `switch_to_visualizer`. Both construct the same
   `MosaicVisualizer` and start vocabulary work from its first show.
+- Opening a closed window without explicit arguments defaults to **movie**,
+  **<All Titles>**, **<All Shot Types>**, and Field **----**. These four controls
+  are not persisted. Geometry, zoom, panel visibility and vocabulary sorting
+  retain their ordinary preferences.
+- Explicit initial scope/title/shot-type/field arguments are applied together,
+  with signals blocked, before initial vocabulary retrieval. Unspecified controls
+  retain their defaults. For example:
+
+  ```
+  crossing visualizer mosaic --media gameplay --filename recording.mp4 --field objects
+  crossing visualizer mosaic --shot-type diegetic --field=--all
+  ```
+
+  Project navigation uses the same atomic selection path. The generic
+  cross-process singleton mechanism raises an already-running Mosaic; it does
+  not deliver new CLI selection arguments to that process.
 - F4 from Project uses its existing launcher. From another visualizer it may
   create a hidden Project launcher hub, but that hub no longer starts dashboard
   statistics/vocabulary loading until Project itself is shown.
 - Raising an existing Mosaic does not reload or reset its controls. Closing
-  invalidates pending requests and joins owned workers. Reopening retains
-  completed content and selection, or restarts interrupted vocabulary/facet work.
-- Window geometry, Inspector sections, zoom and vocabulary sort use existing
-  preferences. Media/title/type/field/query and result selection are retained
-  on the live window; they are not separately restored from persisted browse
-  filters on every activation. Explicit Project field/type navigation still
-  requests its destination scope.
+  invalidates pending requests, joins owned workers and resets the four Inspector
+  controls above. Reopening starts from those defaults unless explicitly navigated;
+  F4 raising an already-open window preserves its current working state.
 - Title metadata/combo construction still runs synchronously. Shot-type queries,
   vocabulary index reads/merge/sort and conditioned facets use existing workers;
   results are guarded by request IDs. Result delivery builds the navigation combo
@@ -135,6 +152,7 @@ embedding retrieval.
 | `Home` | Previous title in scope |
 | `End` | Next title in scope |
 | `PgUp` / `PgDn` | Previous / next annotation field |
+| `Ctrl+Plus` / `Ctrl+Equals` / `Ctrl+Minus` | Zoom in / in / out, from window or browser focus |
 | `Escape` / `Ctrl+Q` / `Ctrl+W` | Close |
 
 ## Requirements

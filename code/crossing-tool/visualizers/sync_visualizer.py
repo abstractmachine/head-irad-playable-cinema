@@ -4991,6 +4991,8 @@ class SyncVisualizerWindow(WindowVisualizer):
     # ------------------------------------------------------------------
 
     def keyPressEvent(self, event) -> None:
+        if self._workspace._zoom_manager.handle_key_event(event, _ZOOM_DEFAULT):
+            return
         if event.key() == Qt.Key_H and not (event.modifiers() & Qt.ControlModifier):
             self._toggle_presentation_mode()
             return

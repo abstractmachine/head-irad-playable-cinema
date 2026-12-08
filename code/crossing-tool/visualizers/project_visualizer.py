@@ -2555,7 +2555,7 @@ class ProjectVisualizer(WindowVisualizer):
         self,
         subcommand: str,
         *,
-        media_type: str = "movie",
+        media_type: str | None = None,
         source_tab: str | None = None,
         field: str | None = None,
         shot_type: str | None = None,
@@ -2569,16 +2569,15 @@ class ProjectVisualizer(WindowVisualizer):
         existing_window = self._windows.get(subcommand)
         if subcommand == "catalog" and existing_window is not None:
             try:
-                existing_window.select_media_type(media_type)
+                existing_window.select_media_type(media_type or "movie")
             except RuntimeError:
                 self._windows.pop(subcommand, None)
         elif subcommand == "mosaic" and existing_window is not None:
             try:
-                existing_window.select_media_type(media_type)
-                if field:
-                    existing_window.select_field(field, preserve_missing=True)
-                if shot_type:
-                    existing_window.select_shot_type(shot_type)
+                if media_type is not None or field or shot_type:
+                    existing_window.navigate_to(
+                        media_type=media_type or "movie", field=field, shot_type=shot_type,
+                    )
             except RuntimeError:
                 self._windows.pop(subcommand, None)
 
@@ -2605,12 +2604,12 @@ class ProjectVisualizer(WindowVisualizer):
         try:
             if subcommand == "shotlist":
                 from visualizers.shot_visualizer import open_shotlist
-                open_shotlist(project_path, media_type=media_type, registry=self._resource_registry)
+                open_shotlist(project_path, media_type=media_type or "movie", registry=self._resource_registry)
                 return
             win = self._create_in_process_window(
                 subcommand,
                 project_path,
-                media_type=media_type,
+                media_type=media_type if subcommand == "palette" else media_type or "movie",
                 source_tab=source_tab,
                 field=field,
                 shot_type=shot_type,
@@ -2648,7 +2647,7 @@ class ProjectVisualizer(WindowVisualizer):
         subcommand: str,
         project_path: str,
         *,
-        media_type: str = "movie",
+        media_type: str | None = "movie",
         source_tab: str | None = None,
         field: str | None = None,
         shot_type: str | None = None,

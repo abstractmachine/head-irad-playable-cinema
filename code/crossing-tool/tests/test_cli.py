@@ -10,6 +10,28 @@ import pytest
 import cli
 
 
+def test_mosaic_initial_navigation_arguments_reach_the_window(monkeypatch, tmp_path):
+    parser = cli.build_parser(read_preferences=False)
+    args = parser.parse_args([
+        "visualizer", "mosaic", "--media", "gameplay", "--filename", "clip.mp4",
+        "--field", "wearing", "--shot-type", "diegetic",
+    ])
+    opened = Mock()
+    monkeypatch.setattr("visualizers.mosaic_visualizer.run_visualizer", opened)
+    monkeypatch.setattr(cli.prefs, "get", lambda *args: str(tmp_path))
+    cli._mosaic_visualizer(args)
+    opened.assert_called_once_with(
+        str(tmp_path), media_type="gameplay", initial_field="wearing",
+        shot_type="diegetic", initial_title="clip.mp4",
+    )
+
+
+def test_palette_default_scope_is_restorable_but_explicit_media_wins():
+    parser = cli.build_parser(read_preferences=False)
+    assert parser.parse_args(["visualizer", "palette"]).media is None
+    assert parser.parse_args(["visualizer", "palette", "--media", "movie"]).media == "movie"
+
+
 @pytest.mark.parametrize("arguments", [
     ["migration", "status"],
     ["index", "annotations", "migrate-names"],

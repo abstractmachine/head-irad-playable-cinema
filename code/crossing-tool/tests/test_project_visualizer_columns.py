@@ -2615,9 +2615,9 @@ def test_project_launch_selects_requested_scope_and_type_in_existing_mosaic(tmp_
     window._windows["mosaic"] = existing_mosaic
     try:
         window._launch("mosaic", media_type="--all", shot_type="graphics")
-        existing_mosaic.select_media_type.assert_called_once_with("--all")
-        existing_mosaic.select_shot_type.assert_called_once_with("graphics")
-        existing_mosaic.select_field.assert_not_called()
+        existing_mosaic.navigate_to.assert_called_once_with(
+            media_type="--all", field=None, shot_type="graphics",
+        )
     finally:
         window.close()
         window.deleteLater()
@@ -2641,9 +2641,12 @@ def test_project_launch_selects_exact_field_in_existing_mosaic(tmp_path,
     try:
         window._launch("mosaic", field="project-only")
 
-        existing_mosaic.select_field.assert_called_once_with(
-            "project-only", preserve_missing=True,
+        existing_mosaic.navigate_to.assert_called_once_with(
+            media_type="movie", field="project-only", shot_type=None,
         )
+        existing_mosaic.reset_mock()
+        window._launch("mosaic")
+        existing_mosaic.navigate_to.assert_not_called()
     finally:
         window.close()
         window.deleteLater()

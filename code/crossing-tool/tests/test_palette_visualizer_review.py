@@ -6,6 +6,16 @@ from PyQt5.QtWidgets import QApplication, QLineEdit
 from data import palette_review as store
 
 
+def _settle(window):
+    from time import monotonic
+    from PyQt5.QtTest import QTest
+
+    deadline = monotonic() + 5
+    while window._loading or window._browser._grid._population_timer.isActive():
+        assert monotonic() < deadline, "Palette loading did not finish"
+        QTest.qWait(1)
+
+
 @pytest.fixture(scope="module")
 def app():
     application = QApplication.instance() or QApplication([])
@@ -45,7 +55,16 @@ def window(app, tmp_path, monkeypatch):
     from visualizers.palette_visualizer import PaletteVisualizerWindow
 
     win = PaletteVisualizerWindow(str(tmp_path))
-    win._load_films()
+    win.show()
+    _settle(win)
+    for name in ("reload", "_load_films"):
+        original = getattr(win, name)
+
+        def loaded(*args, _original=original, **kwargs):
+            _original(*args, **kwargs)
+            _settle(win)
+
+        monkeypatch.setattr(win, name, loaded)
     yield win
     win.close()
 
@@ -1665,6 +1684,7 @@ class TestBrowserGrid:
             for i in range(4)])
         grid = window._browser._grid
         grid.resize(800, 600)
+        _settle(window)
         cells = grid.cells()
         if grid.columns() < 2:
             pytest.skip("single column layout")

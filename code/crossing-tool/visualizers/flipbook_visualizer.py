@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from styles import theme
 
-from PyQt5.QtCore import Qt, QEvent, QSize
+from PyQt5.QtCore import Qt, QEvent, QSize, QThread, pyqtSignal
 from tool.shortcuts import KEY_PREV_TITLE, KEY_NEXT_TITLE
 from visualizers.window_visualizer import WindowVisualizer
 from visualizers.components.aspect_grid import AspectGridWidget
@@ -47,6 +47,7 @@ from visualizers.components.inspector import Inspector
 from visualizers.components.tab_panel import TabPanel
 from visualizers.components.combo_popup import attach_combo_popup
 from visualizers.components.metadata_block import MetadataBlock
+from visualizers.components.deferred import defer_callback
 from PyQt5.QtWidgets import (
     QApplication,
     QComboBox,
@@ -244,6 +245,7 @@ class _FlipbookBrowserPage(QWidget):
         super().__init__(parent)
         self._media_type = media_type
         self._cells: list[_PageCell] = []
+        self._pages: list[dict] = []
 
         from tool import prefs as _prefs
         initial_zoom = float(_prefs.get(_zoom_key(media_type), _ZOOM_DEFAULT) or _ZOOM_DEFAULT)
@@ -277,6 +279,10 @@ class _FlipbookBrowserPage(QWidget):
         self._grid_widget.setStyleSheet(f"background: {theme.CANVAS_BG};")
         self._grid_widget.set_zoom(self._zoom_manager.zoom())
         self._scroll.setWidget(self._grid_widget)
+        self._scroll.verticalScrollBar().valueChanged.connect(self._grid_widget.refresh_visible)
+        self._grid_widget.populationFinished.connect(
+            lambda: setattr(self, "_cells", self._grid_widget.cells()),
+        )
         outer.addWidget(self._scroll)
 
     # ------------------------------------------------------------------ zoom
@@ -289,12 +295,11 @@ class _FlipbookBrowserPage(QWidget):
 
     # ------------------------------------------------------------------ data
     def load_pages(self, pages: list[dict]) -> None:
-        cells = []
-        for page in pages:
-            cell = _PageCell(page)
-            cells.append(cell)
-        self._cells = cells
-        self._grid_widget.set_cells(cells)
+        if pages is self._pages:
+            return
+        self._pages = pages
+        self._cells = []
+        self._grid_widget.set_item_factory(len(pages), lambda index: _PageCell(pages[index]))
 
     # ------------------------------------------------------------ zoom input
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
@@ -312,6 +317,56 @@ class _FlipbookBrowserPage(QWidget):
 # ---------------------------------------------------------------------------
 # Main window
 # ---------------------------------------------------------------------------
+
+class _FlipbookLoadWorker(QThread):
+    loaded = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(self, project_path, media_type, filename="", *, registry=None, parent=None):
+        super().__init__(parent)
+        self.project_path, self.media_type, self.filename = project_path, media_type, filename
+        self.registry = registry
+
+    def run(self) -> None:
+        from tool.project_access import operation
+
+        try:
+            with operation(self.project_path):
+                context = {"registry": self.registry} if self.registry is not None else {}
+                if self.filename:
+                    from generators.flipbook import load_flipbook_data
+                    result = load_flipbook_data(
+                        self.project_path, self.filename, self.media_type, **context,
+                    )
+                else:
+                    from data.metadata import get_metadata
+                    from data.annotate import get_annotation_json_path
+                    from data.resource_locations import resolve_annotation
+
+                    result = []
+                    for meta in get_metadata(self.project_path, media_type=self.media_type):
+                        if self.isInterruptionRequested():
+                            return
+                        filename = meta.get("filename")
+                        if not filename:
+                            continue
+                        path = (
+                            resolve_annotation(self.project_path, filename, self.media_type,
+                                               registry=self.registry, required=False)
+                            if self.registry is not None else
+                            get_annotation_json_path(self.project_path, filename, self.media_type)
+                        )
+                        if path is None or not path.exists():
+                            continue
+                        title = meta.get("title") or Path(filename).stem
+                        year = meta.get("year")
+                        result.append((f"{title} ({year})" if year else title,
+                                       {"filename": filename, "loaded": False}))
+                if not self.isInterruptionRequested():
+                    self.loaded.emit(result)
+        except Exception as error:
+            self.failed.emit(str(error))
+
 
 class FlipbookVisualizerWindow(WindowVisualizer):
     """Main window for the Flipbook Visualizer."""
@@ -331,13 +386,36 @@ class FlipbookVisualizerWindow(WindowVisualizer):
         self._books: list[tuple[str, dict]] = []
         self._current_idx: int = 0
         self._updating_combo: bool = False
+        self._load_request = 0
+        self._loading = False
+        self._discovered = False
+        self._restore_on_show = False
 
         super().__init__(pref_key="window_flipbook")
         self.setWindowTitle("Flipbook")
         self.setMinimumSize(640, 400)
         self.resize(1200, 700)
 
-        self._load_all_movies()
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._browser_page._grid_widget.set_active(True)
+        if self._restore_on_show and self._books:
+            self._restore_on_show = False
+            self._show_movie(self._current_idx)
+            return
+        if not self._loading:
+            if not self._discovered:
+                self._load_all_movies()
+            elif self._books and not self._books[self._current_idx][1].get("loaded"):
+                self._show_movie(self._current_idx)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._restore_on_show = not self._browser_page._grid_widget._active
+        self._save_scroll()
+        self._load_request += 1
+        self._loading = False
+        self._browser_page._grid_widget.set_active(False)
+        super().closeEvent(event)
 
     # ------------------------------------------------------------------
     # WindowVisualizer hooks
@@ -440,44 +518,63 @@ class FlipbookVisualizerWindow(WindowVisualizer):
     # Data loading
 
     def _load_all_movies(self) -> None:
-        from data.metadata import get_metadata
-        from data.annotate import get_annotation_json_path
+        self._request_load()
 
-        meta_entries = get_metadata(self._project_path, media_type=self._media_type)
+    def _request_load(self, filename: str = "") -> None:
+        self._load_request += 1
+        request = self._load_request
+        for worker in self.findChildren(_FlipbookLoadWorker):
+            worker.requestInterruption()
+        self._loading = True
+        self._export_btn.setEnabled(False)
+        self._title_edit.setEnabled(False)
+        self._info_block.set("status", "Loading...")
+        worker = _FlipbookLoadWorker(
+            self._project_path, self._media_type, filename,
+            registry=self._resource_registry, parent=self,
+        )
+        worker.loaded.connect(lambda result: self._on_loaded(result, request, filename))
+        worker.failed.connect(lambda message: self._on_load_failed(message, request))
+        worker.finished.connect(worker.deleteLater)
+        defer_callback(self, lambda: worker.start()
+                       if request == self._load_request and self.isVisible()
+                       else None)
 
-        books: list[tuple[str, dict]] = []
-        for meta in meta_entries:
-            filename = meta.get("filename")
-            if not filename:
-                continue
-            json_path = get_annotation_json_path(
-                self._project_path, filename, self._media_type,
-                **({"registry": self._resource_registry} if self._resource_registry is not None else {}),
-            )
-            if self._resource_registry is not None:
-                from data.resource_locations import resolve_annotation
-                json_path = resolve_annotation(self._project_path, filename, self._media_type, registry=self._resource_registry, required=False)
-            if not json_path.exists():
-                continue
+    def _on_load_failed(self, message: str, request: int) -> None:
+        if request == self._load_request:
+            self._loading = False
+            self._info_block.set("status", f"Error: {message}")
 
-            title = meta.get("title") or Path(filename).stem
-            year  = meta.get("year")
-            label = f"{title} ({year})" if year else title
-            books.append((label, {"filename": filename, "loaded": False}))
-
-        self._books = books
-        self._updating_combo = True
-        self._combo.clear()
-        for label, _ in books:
-            self._combo.addItem(label)
-        self._updating_combo = False
-
-        if books:
-            self._show_movie(0)
-        else:
-            self._info_block.set(
-                "status", "No annotated movies found. Run: crossing annotate shot --all"
-            )
+    def _on_loaded(self, result, request: int, filename: str) -> None:
+        if request != self._load_request:
+            return
+        self._loading = False
+        if not filename:
+            from tool import prefs as _prefs
+            self._books = result
+            self._discovered = True
+            self._updating_combo = True
+            self._combo.clear()
+            selected = _prefs.get(f"flipbook_title_{self._media_type}")
+            index = 0
+            for position, (label, data) in enumerate(self._books):
+                self._combo.addItem(label)
+                if data["filename"] == selected:
+                    index = position
+            self._combo.setCurrentIndex(index if self._books else -1)
+            self._updating_combo = False
+            if self._books:
+                self._show_movie(index)
+            else:
+                self._info_block.set(
+                    "status", "No annotated movies found. Run: crossing annotate shot --all",
+                )
+            return
+        label, data = self._books[self._current_idx]
+        data.update(result)
+        data["loaded"] = True
+        self._books[self._current_idx] = (label, data)
+        self._show_movie(self._current_idx)
 
     def _ensure_loaded(self, idx: int) -> bool:
         """Lazy-load flipbook data for books[idx] if not yet done."""
@@ -487,23 +584,8 @@ class FlipbookVisualizerWindow(WindowVisualizer):
         if data.get("loaded"):
             return True
 
-        filename = data.get("filename", "")
-        try:
-            from generators.flipbook import load_flipbook_data
-            fb = load_flipbook_data(
-                self._project_path, filename, self._media_type,
-                **({"registry": self._resource_registry} if self._resource_registry is not None else {}),
-            )
-            data.update(fb)
-            data["loaded"] = True
-            self._books[idx] = (label, data)
-            return True
-        except FileNotFoundError as exc:
-            self._info_block.set("status", str(exc))
-            return False
-        except Exception as exc:
-            self._info_block.set("status", f"Error: {exc}")
-            return False
+        self._request_load(data.get("filename", ""))
+        return False
 
     # ------------------------------------------------------------------
     # Display
@@ -512,8 +594,16 @@ class FlipbookVisualizerWindow(WindowVisualizer):
         if not self._books or idx < 0 or idx >= len(self._books):
             return
 
+        self._load_request += 1
+        self._loading = False
+        if idx != self._current_idx:
+            self._save_scroll()
         self._current_idx = idx
+        self._updating_combo = True
+        self._combo.setCurrentIndex(idx)
+        self._updating_combo = False
         if not self._ensure_loaded(idx):
+            self._browser_page.load_pages([])
             return
 
         label, data = self._books[idx]
@@ -532,6 +622,23 @@ class FlipbookVisualizerWindow(WindowVisualizer):
             "pages":  str(n_total),
         })
         self._browser_page.load_pages(pages)
+        from tool import prefs as _prefs
+        _prefs.set(f"flipbook_title_{self._media_type}", data.get("filename"))
+        scroll = _prefs.get(f"flipbook_scroll_{self._media_type}_{data.get('filename')}", 0)
+        grid = self._browser_page._grid_widget
+        grid.set_active(False)
+        request = self._load_request
+
+        def restore_scroll():
+            if not self.isVisible() or request != self._load_request:
+                return
+            bar = self._browser_page._scroll.verticalScrollBar()
+            bar.setValue(round(scroll * bar.maximum()))
+            grid.set_active(True)
+
+        defer_callback(self, restore_scroll)
+        self._export_btn.setEnabled(True)
+        self._title_edit.setEnabled(True)
 
         # Populate the title edit with the current film title motif value
         # (the semantic condensation title shown on the front cover), so
@@ -544,6 +651,15 @@ class FlipbookVisualizerWindow(WindowVisualizer):
         self._updating_combo = True
         self._combo.setCurrentIndex(idx)
         self._updating_combo = False
+
+    def _save_scroll(self) -> None:
+        if (self._books and self._books[self._current_idx][1].get("loaded")
+                and self._browser_page._grid_widget._active):
+            from tool import prefs as _prefs
+            filename = self._books[self._current_idx][1].get("filename")
+            bar = self._browser_page._scroll.verticalScrollBar()
+            _prefs.set(f"flipbook_scroll_{self._media_type}_{filename}",
+                       bar.value() / max(1, bar.maximum()))
 
     # ------------------------------------------------------------------
     # PDF export
@@ -655,6 +771,8 @@ class FlipbookVisualizerWindow(WindowVisualizer):
     # Home/End (previous/next title) are specific to this visualizer.
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
+        if self._browser_page.zoom_manager().handle_key_event(event, _ZOOM_DEFAULT):
+            return
         key = event.key()
         mod = event.modifiers()
 

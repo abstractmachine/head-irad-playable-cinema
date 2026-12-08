@@ -89,7 +89,7 @@ def test_mosaic_pending_vocabulary_start_is_cancelled_on_destruction(
 ):
     started = []
     monkeypatch.setattr(VocabularyWorker, "start", lambda worker: started.append(worker))
-    window = MosaicVisualizer(str(tmp_path))
+    window = MosaicVisualizer(str(tmp_path), initial_field="--all")
     window._start_vocabulary_load()
     window.close()
     window.deleteLater()
@@ -790,16 +790,32 @@ def test_mosaic_inspector_shows_stale_and_rebuild_busy_states(
 
 
 def test_large_vocabulary_uses_navigation_and_incremental_population(
-    tmp_path, app, fake_prefs
+    tmp_path, app, fake_prefs, monkeypatch
 ):
-    window = MosaicVisualizer(str(tmp_path))
+    from time import perf_counter
+
+    monkeypatch.setattr(MosaicVisualizer, "_request_shot_type_load", lambda self: None)
+    monkeypatch.setattr(VocabularyWorker, "start", lambda self: None)
+    window = MosaicVisualizer(str(tmp_path), initial_field="--all")
+    window.show()
+    app.processEvents()
     items = [
         {"value": f"item {index}", "count": index}
-        for index in range(VOCABULARY_RENDER_THRESHOLD + 1)
+        for index in range(8400)
     ]
+    row_class = mosaic_mod._VocabRow
+    constructed = []
+
+    def create_row(*args):
+        assert not window.vocab_table._layout.isEnabled()
+        constructed.append(args[0])
+        return row_class(*args)
+
+    monkeypatch.setattr(mosaic_mod, "_VocabRow", create_row)
     window._vocab_loading_bar.start()
     window._vocab_loading_timer.start()
 
+    start = perf_counter()
     window._on_vocab_result({
         "status": "ready",
         "items": items,
@@ -813,20 +829,23 @@ def test_large_vocabulary_uses_navigation_and_incremental_population(
     assert window.vocab_nav_combo.itemData(0) == "--all"
     assert window.vocab_nav_combo.itemData(1) == "i"
     assert window.vocab_table._rows == []
-    assert not window.vocab_table.isHidden()
-    assert window.vocab_table.updatesEnabled()
-    assert window.vocab_table._layout.isEnabled()
+    assert window.vocab_table.isHidden()
+    assert not window.vocab_table.updatesEnabled()
+    assert not window.vocab_table._layout.isEnabled()
     assert window._vocab_loading_bar._active is True
 
     window.vocab_table._population_timer.stop()
     window.vocab_table._append_batch()
     assert len(window.vocab_table._rows) == 40
-    assert window.vocab_table._layout.isEnabled()
+    assert not window.vocab_table._layout.isEnabled()
     assert window._vocab_loading_bar._active
     while window.vocab_table._population_timer.isActive():
         app.processEvents()
+    app.processEvents()
 
     assert len(window.vocab_table._rows) == len(items)
+    assert len(constructed) == len(items)
+    assert perf_counter() - start < 10
     assert not window.vocab_table.isHidden()
     assert window.vocab_table.updatesEnabled()
     assert window.vocab_table._layout.isEnabled()
@@ -834,8 +853,36 @@ def test_large_vocabulary_uses_navigation_and_incremental_population(
     window.close()
 
 
+@pytest.mark.parametrize("replacement", ["clear", "message", "items"])
+def test_vocabulary_cancellation_restores_layout_and_discards_partial_rows(
+    app, replacement,
+):
+    table = mosaic_mod.VocabularyTable()
+    try:
+        table.set_items([{"value": "old", "count": 1}] * 100, incremental=True)
+        table._population_timer.stop()
+        table._append_batch()
+        assert len(table._rows) == 40
+        if replacement == "clear":
+            table.clear()
+        elif replacement == "message":
+            table.set_message("Missing index")
+        else:
+            table.set_items([{"value": "new", "count": 2}])
+        assert not table._population_timer.isActive()
+        assert table._layout.isEnabled()
+        assert table.updatesEnabled()
+        assert not table.isHidden()
+        assert len(table._rows) == (0 if replacement == "clear" else 1)
+        app.processEvents()
+        assert len(table._rows) == (0 if replacement == "clear" else 1)
+    finally:
+        table.close()
+        table.deleteLater()
+
+
 @pytest.mark.parametrize("shot_type", [None, "diegetic"])
-def test_mosaic_reopen_restarts_interrupted_load_but_raise_keeps_completed_state(
+def test_mosaic_reopen_uses_defaults_but_raise_keeps_completed_state(
     tmp_path, app, fake_prefs, monkeypatch, shot_type,
 ):
     from visualizers._window_helpers import raise_existing_window
@@ -862,11 +909,14 @@ def test_mosaic_reopen_restarts_interrupted_load_but_raise_keeps_completed_state
     assert not window.vocab_table._population_timer.isActive()
     window.show()
     app.processEvents()
-    assert window._selected_shot_type() == shot_type
-    assert window.field_combo.currentData() == "wearing"
+    assert window._selected_shot_type() is None
+    assert window.media_type == "movie"
+    assert window.movie_combo.currentData() is None
+    assert window.field_combo.currentData() is None
     assert window.query_input.text() == "retained selection"
     assert window._vocab_request_id > old_request
-    assert window._vocab_loading_bar._active
+    assert not window._vocab_loading_bar._active
+    window.select_field("wearing")
     window._on_vocab_result({"status": "ready", "items": [{"value": "hat", "count": 1}]}, old_request)
     assert not window.vocab_table._rows
     window._on_vocab_result({"status": "ready", "items": [{"value": "coat", "count": 2}]}, window._vocab_request_id)
@@ -879,8 +929,9 @@ def test_mosaic_reopen_restarts_interrupted_load_but_raise_keeps_completed_state
     window.close()
     window.show()
     app.processEvents()
-    assert len(window.vocab_table._rows) == 1
-    assert window._vocab_request_id == completed_request + 1
+    assert window.vocab_table._rows == []
+    assert window.field_combo.currentData() is None
+    assert window._vocab_request_id > completed_request
     window.close()
 
 
@@ -917,9 +968,7 @@ def test_all_annotation_field_starts_vocabulary_worker(tmp_path, monkeypatch, ap
         "_start_vocabulary_load",
         lambda prefix=None, **_kwargs: requested.append(prefix),
     )
-    window.field_combo.setCurrentText("--all")
-
-    window._on_field_changed()
+    window.field_combo.setCurrentIndex(window.field_combo.findData("--all"))
 
     assert requested == [None]
     window.close()
@@ -993,7 +1042,7 @@ def test_media_type_change_clears_dependent_filters_before_facet_worker_starts(
 
         assert len(started) == 1
         assert [window.shot_type_combo.itemData(index) for index in range(window.shot_type_combo.count())] == ["--all"]
-        assert [window.field_combo.itemData(index) for index in range(window.field_combo.count())] == ["--all"]
+        assert [window.field_combo.itemData(index) for index in range(window.field_combo.count())] == [None, "--all"]
         assert not window.shot_type_combo.isEnabled()
         assert not window.field_combo.isEnabled()
         assert window.vocab_nav_combo.count() == 0
@@ -1013,7 +1062,7 @@ def test_first_show_loads_all_field_vocabulary_once(
         "start",
         lambda self: started_fields.append(self.field),
     )
-    window = MosaicVisualizer(str(tmp_path))
+    window = MosaicVisualizer(str(tmp_path), initial_field="--all")
 
     window.show()
     app.processEvents()
@@ -1024,6 +1073,70 @@ def test_first_show_loads_all_field_vocabulary_once(
     assert window.field_combo.currentText() == "<All Fields>"
     assert window.field_combo.currentData() == "--all"
     assert started_fields == ["--all"]
+    window.close()
+
+
+def test_none_field_skips_vocabulary_and_rejects_pending_results(
+    tmp_path, monkeypatch, app, fake_prefs,
+):
+    started = []
+    facet_requests = []
+    monkeypatch.setattr(VocabularyWorker, "start", lambda self: started.append(self))
+    monkeypatch.setattr(
+        ShotTypeFacetWorker, "start",
+        lambda self: facet_requests.append(self.purpose),
+    )
+    monkeypatch.setattr(MosaicVisualizer, "_request_shot_type_load", lambda self: None)
+    window = MosaicVisualizer(str(tmp_path))
+    window.show()
+    app.processEvents()
+    assert window.field_combo.currentText() == "----"
+    assert window.field_combo.currentData() is None
+    assert started == []
+    assert not window._vocab_loading_bar._active
+    assert not window._vocab_loading_timer.isActive()
+    assert window.vocab_table._rows == []
+
+    window.select_field("--all")
+    request = window._vocab_request_id
+    window.field_combo.setCurrentIndex(0)
+    window._on_vocab_result({"status": "ready", "items": [{"value": "old", "count": 1}]}, request)
+    window._on_vocab_error("old error", request)
+    window.vocab_sort_combo.setCurrentIndex(1)
+    window._initial_shot_type_load_started = True
+    window.shot_type_combo.addItem("diegetic", "diegetic")
+    window.shot_type_combo.setCurrentIndex(1)
+    window._set_field_options(["wearing"])
+    app.processEvents()
+    assert window.field_combo.currentData() is None
+    assert window.vocab_table._rows == []
+    assert not window._vocab_loading_bar._active
+    assert not window._vocab_loading_timer.isActive()
+    assert started == []
+    assert facet_requests == ["fields"]
+    window.close()
+
+
+@pytest.mark.parametrize(("saved", "initial", "expected"), [
+    (None, None, None),
+    ("--all", None, None),
+    ("wearing", None, None),
+    ("--all", "objects", "objects"),
+])
+def test_obsolete_vocabulary_preference_is_ignored_and_explicit_field_wins(
+    tmp_path, monkeypatch, app, fake_prefs, saved, initial, expected,
+):
+    fake_prefs["mosaic_vocabulary_field"] = saved
+    started = []
+    monkeypatch.setattr(VocabularyWorker, "start", lambda self: started.append(self.field))
+    monkeypatch.setattr(MosaicVisualizer, "_request_shot_type_load", lambda self: None)
+    window = MosaicVisualizer(str(tmp_path), initial_field=initial)
+    window.show()
+    app.processEvents()
+    assert window.field_combo.currentData() == expected
+    assert started == ([] if expected is None else [expected])
+    window.field_combo.setCurrentIndex(window.field_combo.findData("objects"))
+    assert fake_prefs["mosaic_vocabulary_field"] == saved
     window.close()
 
 
@@ -1094,7 +1207,7 @@ def test_all_shot_type_response_refreshes_field_after_media_change(
     tmp_path, monkeypatch, app, fake_prefs,
 ):
     requested = []
-    window = MosaicVisualizer(str(tmp_path))
+    window = MosaicVisualizer(str(tmp_path), initial_field="--all")
     monkeypatch.setattr(
         window,
         "_start_vocabulary_load",
@@ -1119,7 +1232,7 @@ def test_all_shot_type_response_refreshes_field_after_media_change(
 def test_vocabulary_reload_clears_and_shows_loading_before_worker_starts(
     tmp_path, monkeypatch, app, fake_prefs
 ):
-    window = MosaicVisualizer(str(tmp_path))
+    window = MosaicVisualizer(str(tmp_path), initial_field="--all")
     window.vocab_table.set_items([{"value": "horse", "count": 1}])
     started = []
     monkeypatch.setattr(VocabularyWorker, "start", lambda self: started.append(self))
@@ -1345,7 +1458,7 @@ def test_shot_type_facet_worker_uses_indexed_fields_and_vocabulary(tmp_path, mon
 def test_mosaic_concrete_shot_type_narrows_field_choices_from_index(
     tmp_path, app, fake_prefs, monkeypatch,
 ):
-    window = MosaicVisualizer(str(tmp_path))
+    window = MosaicVisualizer(str(tmp_path), initial_field="--all")
     requested = []
     monkeypatch.setattr(
         window,
@@ -1360,7 +1473,7 @@ def test_mosaic_concrete_shot_type_narrows_field_choices_from_index(
 
         window._set_field_options(["wearing"])
         assert [window.field_combo.itemData(index) for index in range(window.field_combo.count())] == [
-            "--all", "wearing",
+            None, "--all", "wearing",
         ]
         assert requested[-1] == ("vocabulary", "--all")
     finally:
@@ -1370,7 +1483,7 @@ def test_mosaic_concrete_shot_type_narrows_field_choices_from_index(
 def test_mosaic_all_shot_types_keeps_existing_annotation_field_choices(
     tmp_path, app, fake_prefs, monkeypatch,
 ):
-    window = MosaicVisualizer(str(tmp_path))
+    window = MosaicVisualizer(str(tmp_path), initial_field="--all")
     requested = []
     monkeypatch.setattr(
         window,
@@ -1381,7 +1494,7 @@ def test_mosaic_all_shot_types_keeps_existing_annotation_field_choices(
         window._initial_shot_type_load_started = True
         window._on_shot_type_changed()
         assert [window.field_combo.itemData(index) for index in range(window.field_combo.count())] == [
-            "--all", "setting", "objects", "wearing", "action", "humans", "animals", "text", "description",
+            None, "--all", "setting", "objects", "wearing", "action", "humans", "animals", "text", "description",
         ]
         assert requested == [None]
     finally:
@@ -1585,6 +1698,10 @@ def test_mosaic_vocabulary_selection_distinguishes_structured_and_typed_queries(
             return False
     monkeypatch.setattr(mosaic, "SearchWorker", Worker)
     window = MosaicVisualizer(str(tmp_path))
+    window.query_input.setText("manual query")
+    window._on_search()
+    assert calls[-1]["field"] is None
+    assert calls[-1]["exact_concept"] is False
     window.field_combo.setCurrentIndex(window.field_combo.findData("wearing"))
     window._on_vocab_item_clicked("fur hat")
     window._on_search()

@@ -182,6 +182,7 @@ class VocabularyTable(QWidget):
         self._population_timer = QTimer(self)
         self._population_timer.setSingleShot(True)
         self._population_timer.timeout.connect(self._append_batch)
+        self._population_deferred_layout = False
 
     def clear(self) -> None:
         self._population_timer.stop()
@@ -191,6 +192,7 @@ class VocabularyTable(QWidget):
             self._layout.removeWidget(row)
             row.deleteLater()
         self._rows = []
+        self._finish_deferred_layout()
 
     def set_message(self, text: str) -> None:
         self.clear()
@@ -209,9 +211,23 @@ class VocabularyTable(QWidget):
         self.clear()
         self._pending_items = list(items)
         if incremental:
+            self._population_deferred_layout = True
+            self.setUpdatesEnabled(False)
+            self.hide()
+            self._layout.setEnabled(False)
             self._population_timer.start(0)
         else:
             self._append_batch(len(self._pending_items))
+
+    def _finish_deferred_layout(self) -> None:
+        if not self._population_deferred_layout:
+            return
+        self._population_deferred_layout = False
+        self._layout.setEnabled(True)
+        self.show()
+        self.setUpdatesEnabled(True)
+        self.updateGeometry()
+        self.update()
 
     def _append_batch(self, batch_size: int = 40) -> None:
         last_idx = len(self._pending_items) - 1
@@ -225,9 +241,10 @@ class VocabularyTable(QWidget):
             self._rows.append(row)
         self._pending_index = stop
         if self._pending_index < len(self._pending_items):
-            self._population_timer.start(1)
+            self._population_timer.start(0)
         else:
             self._pending_items = []
+            self._finish_deferred_layout()
             self.population_finished.emit()
 
 
@@ -1265,7 +1282,7 @@ class MosaicVisualizer(WindowVisualizer):
         media_type: str = "movie",
         shot_type: Optional[str] = None,
         initial_field: Optional[str] = None,
-        *, registry=None,
+        *, registry=None, initial_title: Optional[str] = None,
     ):
         # Instance attributes must be set before super().__init__() since the
         # base class calls create_browser()/create_inspector() synchronously.
@@ -1278,12 +1295,13 @@ class MosaicVisualizer(WindowVisualizer):
         self._vocab_rebuild_worker: Optional[VocabularyIndexWorker] = None
         self._vocab_request_id = 0
         self._initial_vocab_load_started = False
+        self._scope_titles_pending = False
         self._shot_type_worker: Optional[ShotTypeWorker] = None
         self._shot_type_request_id = 0
         self._initial_shot_type_load_started = False
         self._shot_types_loaded = False
         self._pending_shot_type = shot_type
-        self._pending_field = initial_field or None
+        self._pending_field = initial_field
         self._refresh_fields_after_shot_type_load = False
         self._shot_type_facet_worker: Optional[ShotTypeFacetWorker] = None
         self._shot_type_facet_request_id = 0
@@ -1297,12 +1315,15 @@ class MosaicVisualizer(WindowVisualizer):
         self.setWindowTitle("Mosaic")
         self.resize(1440, 900)
 
-        self._populate_movies()
+        self._select_scope(media_type, initial_title)
         if shot_type:
             self.select_shot_type(shot_type)
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        if self._scope_titles_pending:
+            self._select_scope("movie", None)
+            self._scope_titles_pending = False
         if self._vocab_loading_bar._active:
             self._vocab_loading_timer.start()
         if not self._initial_shot_type_load_started:
@@ -1330,6 +1351,25 @@ class MosaicVisualizer(WindowVisualizer):
         self._vocab_request_id += 1
         self._shot_type_request_id += 1
         self._shot_type_facet_request_id += 1
+        self._pending_field = None
+        self._pending_shot_type = None
+        for combo in (self.media_type_combo, self.movie_combo, self.shot_type_combo, self.field_combo):
+            combo.blockSignals(True)
+        self.media_type = "movie"
+        self.media_type_combo.setCurrentIndex(self.media_type_combo.findData("movie"))
+        self.movie_combo.clear()
+        add_combo_all_item(self.movie_combo)
+        self.movie_combo.setItemText(0, "<All Titles>")
+        self._reset_shot_type_options()
+        self.field_combo.setCurrentIndex(0)
+        self._set_field_options(ANNOTATION_FIELDS[1:], reload=False)
+        for combo in (self.media_type_combo, self.movie_combo, self.shot_type_combo, self.field_combo):
+            combo.blockSignals(False)
+        self.vocab_table.clear()
+        self._initial_vocab_load_started = False
+        self._initial_shot_type_load_started = False
+        self._shot_types_loaded = False
+        self._scope_titles_pending = True
         super().closeEvent(event)
 
     def create_browser(self) -> QWidget:
@@ -1413,6 +1453,7 @@ class MosaicVisualizer(WindowVisualizer):
         field_layout.setContentsMargins(0, 0, 0, 0)
         field_layout.setSpacing(theme.SECTION_GAP)
         self.field_combo = QComboBox()
+        self.field_combo.addItem("----", userData=None)
         for f in ANNOTATION_FIELDS:
             if f == "--all":
                 add_combo_all_item(self.field_combo, user_data="--all")
@@ -1751,12 +1792,17 @@ class MosaicVisualizer(WindowVisualizer):
 
     def _reset_field_options(self) -> None:
         """Show only the generic Field while its fresh facet loads."""
+        selected = self._pending_field or (
+            "--all" if self.field_combo.currentData() else None
+        )
         self.field_combo.blockSignals(True)
         self.field_combo.clear()
+        self.field_combo.addItem("----", userData=None)
         self.field_combo.addItem("<All Fields>", userData="--all")
-        if self._pending_field:
-            self.field_combo.addItem(self._pending_field, userData=self._pending_field)
-            self.field_combo.setCurrentIndex(1)
+        if selected:
+            if self.field_combo.findData(selected) < 0:
+                self.field_combo.addItem(selected, userData=selected)
+            self.field_combo.setCurrentIndex(self.field_combo.findData(selected))
         else:
             self.field_combo.setCurrentIndex(0)
         self.field_combo.setEnabled(False)
@@ -1813,27 +1859,31 @@ class MosaicVisualizer(WindowVisualizer):
         value = self.shot_type_combo.currentData()
         return None if value in (None, "", "--all") else str(value)
 
-    def _set_field_options(self, fields: list[str]) -> None:
+    def _set_field_options(self, fields: list[str], *, reload: bool = True) -> None:
         """Populate Field from the active type scope without altering Field semantics."""
-        selected = self._pending_field or self.field_combo.currentData() or "--all"
+        selected = self._pending_field or self.field_combo.currentData()
         present = {str(field) for field in fields if field and field != "--all"}
         ordered = [field for field in ANNOTATION_FIELDS[1:] if field in present]
         ordered.extend(sorted(present - set(ordered), key=str.casefold))
         self.field_combo.blockSignals(True)
         self.field_combo.clear()
+        self.field_combo.addItem("----", userData=None)
         self.field_combo.addItem("<All Fields>", userData="--all")
         for field in ordered:
             self.field_combo.addItem(field, userData=field)
-        if selected != "--all" and self.field_combo.findData(selected) < 0:
+        if selected and selected != "--all" and self.field_combo.findData(selected) < 0:
             self.field_combo.addItem(selected, userData=selected)
         index = self.field_combo.findData(selected)
         self.field_combo.setCurrentIndex(max(0, index))
         self.field_combo.setEnabled(True)
         self.field_combo.blockSignals(False)
         self._pending_field = None
-        self._on_field_changed()
+        if reload:
+            self._on_field_changed()
 
     def _request_shot_type_facets(self, purpose: str, prefix: str = "--all") -> None:
+        if purpose == "vocabulary" and not self.field_combo.currentData():
+            return
         shot_type = self._selected_shot_type()
         if shot_type is None:
             return
@@ -1905,6 +1955,38 @@ class MosaicVisualizer(WindowVisualizer):
         self.media_type_combo.setCurrentIndex(index)
         return True
 
+    def navigate_to(
+        self, *, media_type: str = "movie", field: Optional[str] = None,
+        shot_type: Optional[str] = None, filename: Optional[str] = None,
+    ) -> None:
+        """Apply an explicit opening destination before issuing one vocabulary request."""
+        self._vocab_request_id += 1
+        self._shot_type_facet_request_id += 1
+        self._stop_vocab_loading()
+        self.vocab_table.clear()
+        self._pending_field = field
+        self._pending_shot_type = shot_type
+        self._scope_titles_pending = False
+        self._initial_vocab_load_started = False
+        self._initial_shot_type_load_started = False
+        self._shot_types_loaded = False
+        self._select_scope(media_type, filename)
+        self._reset_shot_type_options()
+        self.field_combo.blockSignals(True)
+        self.field_combo.setCurrentIndex(0)
+        self.field_combo.blockSignals(False)
+        if shot_type:
+            self._reset_field_options()
+        else:
+            self._set_field_options(ANNOTATION_FIELDS[1:], reload=False)
+        if shot_type:
+            self.select_shot_type(shot_type)
+        if self.isVisible():
+            self._initial_shot_type_load_started = True
+            self._request_shot_type_load()
+            if shot_type is None:
+                self._on_field_changed()
+
     def select_field(self, field: str, *, preserve_missing: bool = False) -> bool:
         """Select one annotation field through the normal combo path."""
         index = self.field_combo.findData(field)
@@ -1936,11 +2018,16 @@ class MosaicVisualizer(WindowVisualizer):
         self.media_type = media_type
         self.media_type_combo.blockSignals(False)
         # Repopulate titles for this type, then select the right entry
+        self.movie_combo.blockSignals(True)
+        self.movie_combo.clear()
+        add_combo_all_item(self.movie_combo)
+        self.movie_combo.setItemText(0, "<All Titles>")
         self._populate_movies()
         if filename is not None:
             idx = self.movie_combo.findData(filename)
             if idx >= 0:
                 self.movie_combo.setCurrentIndex(idx)
+        self.movie_combo.blockSignals(False)
 
     def _populate_movies(self) -> None:
         """Populate movie_combo from project metadata for the current media type."""
@@ -2197,12 +2284,12 @@ class MosaicVisualizer(WindowVisualizer):
 
     def _on_field_changed(self) -> None:
         field = self.field_combo.currentData()
+        self._pending_field = None
         self._begin_vocabulary_reload(reset_navigation=True)
         if not field:
             return
         if self._selected_shot_type() is None:
             self._start_vocabulary_load()
-            self._pending_field = None
         else:
             self._request_shot_type_facets("vocabulary")
 
@@ -2218,6 +2305,9 @@ class MosaicVisualizer(WindowVisualizer):
             self.vocab_nav_combo.setVisible(False)
             self.vocab_nav_combo.blockSignals(False)
         self.vocab_rebuild_btn.setEnabled(False)
+        if not self.field_combo.currentData():
+            self._stop_vocab_loading()
+            return
         self._vocab_loading_bar.start()
         if self.isVisible():
             self._vocab_loading_timer.start()
@@ -2416,6 +2506,8 @@ class MosaicVisualizer(WindowVisualizer):
         return super().eventFilter(obj, event)
 
     def keyPressEvent(self, event) -> None:
+        if self.canvas._zoom_manager.handle_key_event(event, DEFAULT_TILE_SIZE):
+            return
         key = event.key()
         if key == KEY_PREV_TITLE:
             idx = self.movie_combo.currentIndex()
@@ -2441,10 +2533,17 @@ class MosaicVisualizer(WindowVisualizer):
 # Public launcher
 # ---------------------------------------------------------------------------
 
-def run_visualizer(project_path: str, media_type: str = "movie", *, registry=None) -> None:
+def run_visualizer(
+    project_path: str, media_type: str = "movie", *, registry=None,
+    initial_field: Optional[str] = None, shot_type: Optional[str] = None,
+    initial_title: Optional[str] = None,
+) -> None:
     """Create the QApplication (if needed) and launch the visualizer window."""
     from visualizers.launcher import run_visualizer_window
     run_visualizer_window(
         "mosaic",
-        lambda: MosaicVisualizer(project_path, media_type=media_type, registry=registry),
+        lambda: MosaicVisualizer(
+            project_path, media_type=media_type, registry=registry,
+            initial_field=initial_field, shot_type=shot_type, initial_title=initial_title,
+        ),
     )

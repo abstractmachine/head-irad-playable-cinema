@@ -14,6 +14,15 @@ from PyQt5.QtWidgets import QApplication
 from visualizers.flipbook_visualizer import FlipbookVisualizerWindow
 
 
+def _settle(window):
+    from time import monotonic
+    from PyQt5.QtTest import QTest
+    deadline = monotonic() + 5
+    while window._loading:
+        assert monotonic() < deadline
+        QTest.qWait(1)
+
+
 @pytest.fixture
 def app():
     instance = QApplication.instance()
@@ -72,6 +81,7 @@ def test_enter_saves_title_and_exits_editing(app, fake_prefs, fake_movie, tmp_pa
     win = FlipbookVisualizerWindow(str(tmp_path), media_type="movie")
     win.show()
     app.processEvents()
+    _settle(win)
 
     win._title_edit.setFocus()
     assert win._title_edit.hasFocus()
@@ -90,6 +100,7 @@ def test_enter_with_empty_title_still_exits_editing(app, fake_prefs, fake_movie,
     win = FlipbookVisualizerWindow(str(tmp_path), media_type="movie")
     win.show()
     app.processEvents()
+    _settle(win)
 
     win._title_edit.setFocus()
     win._title_edit.setText("   ")

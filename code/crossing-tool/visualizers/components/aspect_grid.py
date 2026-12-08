@@ -19,12 +19,15 @@ absorb the zoom instead, mirroring `FlowWidget`/Metadata's zoom model.
 from __future__ import annotations
 
 import math
-from typing import List, Optional
+from typing import Callable, List, Optional
 
+from PyQt5.QtCore import QRect, QTimer, pyqtSignal
 from PyQt5.QtWidgets import QWidget, QSizePolicy
 
 
 class AspectGridWidget(QWidget):
+    populationFinished = pyqtSignal()
+
     def __init__(
         self,
         aspect: float = 16 / 9,
@@ -39,12 +42,21 @@ class AspectGridWidget(QWidget):
         self._margin = margin
         self._zoom = 1.0
         self._columns = 1
+        self._item_count = 0
+        self._factory: Optional[Callable[[int], QWidget]] = None
+        self._indexed_cells: dict[int, QWidget] = {}
+        self._pending_indices: list[int] = []
+        self._pending_index = 0
+        self._cell_rect = (0, 0, 1, 1)
+        self._population_timer = QTimer(self)
+        self._population_timer.setSingleShot(True)
+        self._population_timer.timeout.connect(self._append_cells)
+        self._active = True
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     # ------------------------------------------------------------------ cells
     def set_cells(self, cells: List[QWidget]) -> None:
-        for cell in self._cells:
-            cell.setParent(None)
+        self.clear_cells()
         self._cells = list(cells)
         for cell in self._cells:
             cell.setParent(self)
@@ -52,13 +64,97 @@ class AspectGridWidget(QWidget):
         self.request_reflow()
 
     def clear_cells(self) -> None:
-        for cell in self._cells:
-            cell.setParent(None)
+        cells = self.cells()
+        self._population_timer.stop()
+        self._pending_indices = []
+        self._factory = None
+        self._item_count = 0
+        self._indexed_cells = {}
+        for cell in cells:
+            cell.hide()
             cell.deleteLater()
         self._cells = []
         self.request_reflow()
 
+    def set_item_factory(self, count: int, factory: Callable[[int], QWidget]) -> None:
+        """Keep the original grid geometry but construct only exposed cells."""
+        self.clear_cells()
+        self._item_count = count
+        self._factory = factory
+        self.request_reflow()
+
+    def set_active(self, active: bool) -> None:
+        self._active = active
+        if active:
+            self.request_reflow()
+        else:
+            self._population_timer.stop()
+
+    def cell(self, index: int) -> Optional[QWidget]:
+        return self._indexed_cells.get(index)
+
+    def item_rect(self, index: int) -> QRect:
+        x0, y0, width, height = self._cell_rect
+        row, col = divmod(index, self.columns())
+        return QRect(x0 + col * (width + self._gap),
+                     y0 + row * (height + self._gap), width, height)
+
+    def refresh_visible(self) -> None:
+        if self._factory is None or not self._active or not self.isVisible():
+            return
+        viewport = self.parentWidget()
+        if viewport is None:
+            return
+        visible = QRect(-self.x(), -self.y(), viewport.width(), viewport.height())
+        _, y0, _, height = self._cell_rect
+        first_row = max(0, (visible.top() - y0) // (height + self._gap))
+        last_row = max(first_row, (visible.bottom() - y0) // (height + self._gap))
+        wanted = {
+            index for index in range(
+                first_row * self.columns(),
+                min(self._item_count, (last_row + 1) * self.columns()),
+            )
+            if self.item_rect(index).intersects(visible)
+        }
+        for index in self._indexed_cells.keys() - wanted:
+            cell = self._indexed_cells.pop(index)
+            cell.hide()
+            cell.deleteLater()
+        self._cells = [self._indexed_cells[index] for index in sorted(self._indexed_cells)]
+        for index, cell in self._indexed_cells.items():
+            cell.setGeometry(self.item_rect(index))
+        self._pending_indices = sorted(wanted - self._indexed_cells.keys())
+        self._pending_index = 0
+        if self._pending_indices:
+            self._population_timer.start(0)
+        else:
+            for cell in self._cells:
+                cell.show()
+            self.populationFinished.emit()
+
+    def _append_cells(self) -> None:
+        if not self._active or self._factory is None or not self.isVisible():
+            return
+        stop = min(self._pending_index + 40, len(self._pending_indices))
+        batch = self._pending_indices[self._pending_index:stop]
+        for index in batch:
+            cell = self._factory(index)
+            cell.setParent(self)
+            cell.setGeometry(self.item_rect(index))
+            self._indexed_cells[index] = cell
+        self._pending_index = stop
+        if stop < len(self._pending_indices):
+            self._population_timer.start(0)
+        else:
+            # Reveal a completed viewport once, never a growing hierarchy.
+            self._cells = self.cells()
+            for cell in self._cells:
+                cell.show()
+            self.populationFinished.emit()
+
     def cells(self) -> List[QWidget]:
+        if self._factory is not None:
+            return [self._indexed_cells[index] for index in sorted(self._indexed_cells)]
         return list(self._cells)
 
     def columns(self) -> int:
@@ -92,8 +188,16 @@ class AspectGridWidget(QWidget):
         super().resizeEvent(event)
         self._reflow()
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.refresh_visible()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._population_timer.stop()
+        super().hideEvent(event)
+
     def _reflow(self) -> None:
-        n = len(self._cells)
+        n = self._item_count if self._factory is not None else len(self._cells)
         if n == 0:
             self.setMinimumHeight(1)
             return
@@ -156,6 +260,12 @@ class AspectGridWidget(QWidget):
         # Centre vertically when everything fits; otherwise anchor to the
         # top so a wrapping QScrollArea scrolls down through the overflow.
         y0 = self._margin + max(0, (H - grid_h) // 2) if grid_h <= H else self._margin
+
+        if self._factory is not None:
+            self._cell_rect = (int(x0), int(y0), cell_w, cell_h)
+            self.setMinimumHeight(max(1, int(grid_h + 2 * self._margin)))
+            self.refresh_visible()
+            return
 
         for i, cell in enumerate(self._cells):
             row, col = divmod(i, cols)

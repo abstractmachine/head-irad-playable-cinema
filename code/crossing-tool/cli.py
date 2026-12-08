@@ -3875,6 +3875,9 @@ def _mosaic_visualizer(args):
     run_visualizer(
         prefs.get("path"),
         media_type=normalize_media_type(getattr(args, "media", "movie")) or "movie",
+        initial_field=getattr(args, "field", None),
+        shot_type=getattr(args, "shot_type", None),
+        initial_title=getattr(args, "filename", None),
         **({"registry": args.resource_registry} if getattr(args, "resource_registry", None) else {}),
     )
 
@@ -8490,7 +8493,7 @@ def _palette_visualizer(args):
     from visualizers.palette_visualizer import run_visualizer
     run_visualizer(
         prefs.get("path"),
-        media_type=normalize_media_type(getattr(args, "media", "movie")) or "movie",
+        media_type=normalize_media_type(getattr(args, "media", None)),
     )
 
 
@@ -11516,6 +11519,9 @@ def build_parser(*, read_preferences=True):
         help="Open the interactive mosaic explorer GUI",
     )
     _add_media_arg(p_vis_mosaic)
+    p_vis_mosaic.add_argument("--field", default=None, help="Initial annotation field (--all for all fields)")
+    p_vis_mosaic.add_argument("--shot-type", default=None, help="Initial exact shot type")
+    p_vis_mosaic.add_argument("--filename", default=None, help="Initial title filename")
 
     visualizer_sub.add_parser(
         "cloud",
@@ -11549,7 +11555,7 @@ def build_parser(*, read_preferences=True):
         "palette",
         help="Browse per-shot foreground/background colour palettes",
     )
-    _add_media_arg(p_vis_palette)
+    _add_media_arg(p_vis_palette, default=None)
 
     p_vis_flipbook = visualizer_sub.add_parser(
         "flipbook",

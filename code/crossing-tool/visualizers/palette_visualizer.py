@@ -63,6 +63,8 @@ from visualizers.components.shortcut_button import ShortcutButton
 from visualizers.components.tab_panel import TabPanel
 from visualizers.components.timeline_scrubber import TimelineHitArea, TimelineScrollBar
 from visualizers.components.zoom_manager import ZoomManager
+from visualizers.components.deferred import defer_callback
+from visualizers.components.thumbnail_manager import ThumbnailManager
 
 _DEFAULT_ASPECT = 16 / 9
 # Canonical browser spacing, as used by Metadata's thumbnail grid.
@@ -328,6 +330,48 @@ def paint_preview(painter, rect, quadrants, *, numbers: bool = False,
 # Workers
 # ---------------------------------------------------------------------------
 
+def _update_frame_display(item: dict, entry: dict) -> None:
+    item.update(
+        state=store.frame_state(entry),
+        choices=store.selectable_choices(entry),
+        final=entry.get("final_palette") or {},
+        display=display_palette(entry),
+        preview=preview_quadrants(entry),
+    )
+
+
+class _PaletteLoadWorker(QThread):
+    loaded = pyqtSignal(dict)
+    failed = pyqtSignal(str)
+
+    def __init__(self, project_path: str, media_type: str, filename: str = "", parent=None):
+        super().__init__(parent)
+        self.project_path, self.media_type, self.filename = project_path, media_type, filename
+
+    def run(self) -> None:
+        from tool.project_access import operation
+
+        try:
+            with operation(self.project_path):
+                if not self.filename:
+                    from data.metadata import get_metadata
+                    result = {"films": get_metadata(self.project_path, media_type=self.media_type)}
+                else:
+                    from services.palette_review import list_frames
+                    record = store.load_review(self.project_path, self.filename, self.media_type)
+                    frames = list_frames(self.project_path, self.filename, self.media_type)
+                    for item in frames:
+                        if self.isInterruptionRequested():
+                            return
+                        entry = (record.get("frames") or {}).get(item["shot_id"]) or {}
+                        item["state"] = store.frame_state(entry)
+                    result = {"record": record, "frames": frames, "aspect": frame_aspect(frames)}
+                if not self.isInterruptionRequested():
+                    self.loaded.emit(result)
+        except Exception as error:
+            self.failed.emit(str(error))
+
+
 class _GenerationWorker(QThread):
     """Runs proposal generation off the GUI thread, for one media item."""
 
@@ -447,6 +491,7 @@ class _FrameCell(QWidget):
         self._index = index
         self._item = item
         self._pixmap: Optional[QPixmap] = None
+        self._thumbnail_size = 0
         self._show_palette = True
         self._show_image = True
         self._selected = False
@@ -479,9 +524,6 @@ class _FrameCell(QWidget):
         super().mouseDoubleClickEvent(event)
 
     def _load_pixmap(self) -> Optional[QPixmap]:
-        if self._pixmap is None and self._item.get("available"):
-            pixmap = QPixmap(self._item["image"])
-            self._pixmap = pixmap if not pixmap.isNull() else QPixmap()
         if self._pixmap is not None and not self._pixmap.isNull():
             return self._pixmap
         return None
@@ -556,6 +598,7 @@ class _PreviewCell(_FrameCell):
         self.set_visibility(palette, image)
         self._aspect = _DEFAULT_ASPECT
         self.setCursor(Qt.ArrowCursor)
+        self._thumbnails = ThumbnailManager(self)
 
     def set_aspect(self, aspect: float) -> None:
         aspect = float(aspect)
@@ -565,8 +608,26 @@ class _PreviewCell(_FrameCell):
 
     def set_item(self, item: dict) -> None:
         # A preview follows the selection, so the cached frame cannot survive it.
-        self._pixmap = None
+        changed = item.get("image") != self._item.get("image")
+        if changed:
+            self._pixmap = None
         super().set_item(item)
+        if changed:
+            self._thumbnails.stop()
+            self._load_image()
+
+    def _load_image(self) -> None:
+        if (self.isVisible() and self._show_image and self._item.get("available")
+                and self._pixmap is None):
+            self._thumbnails.start(
+                [self._item], max(1, self.width(), self.height()),
+                path_for=lambda item: Path(item["image"]),
+                apply_callback=lambda _index, image: self._set_image(image),
+            )
+
+    def _set_image(self, image: QImage) -> None:
+        self._pixmap = QPixmap.fromImage(image)
+        self.update()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         event.ignore()
@@ -583,6 +644,11 @@ class _PreviewCell(_FrameCell):
         # A collapsed section is hidden, and Qt sends no resizeEvent to a hidden
         # widget, so without this the first expand lays out at a stale height.
         self._fit()
+        self._load_image()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._thumbnails.stop()
+        super().hideEvent(event)
 
     def _fit(self) -> None:
         height = max(1, int(self.width() / self._aspect))
@@ -622,6 +688,9 @@ class _FrameCanvas(QLabel):
 
     def set_frame(self, path: str | None) -> None:
         image = QImage(path) if path else None
+        self.set_image(image)
+
+    def set_image(self, image: QImage | None) -> None:
         self._image = image if image is not None and not image.isNull() else None
         self._pixmap = QPixmap.fromImage(self._image) if self._image else None
         self._blobs, self._selected = [], set()
@@ -835,6 +904,12 @@ class _PaletteBrowserPage(QWidget):
         super().__init__(parent)
         self._media_type = media_type
         self._cells: list[_FrameCell] = []
+        self._frames: list[dict] = []
+        self._record: dict | None = None
+        self._current = -1
+        self._thumbnails = ThumbnailManager(self)
+        self._selected_image = ThumbnailManager(self)
+        self._image_path: str | None = None
         self._show_palette, self._show_image = True, True
 
         from tool import prefs as _prefs
@@ -865,6 +940,8 @@ class _PaletteBrowserPage(QWidget):
                                       margin=_MARGIN)
         self._grid.set_zoom(self._zoom_manager.zoom())
         self._scroll.setWidget(self._grid)
+        self._scroll.verticalScrollBar().valueChanged.connect(self._grid.refresh_visible)
+        self._grid.populationFinished.connect(self._load_visible_images)
 
         self._canvas = _FrameCanvas()
 
@@ -903,36 +980,124 @@ class _PaletteBrowserPage(QWidget):
 
     def set_mode(self, mode: str) -> None:
         self._stack.setCurrentIndex(0 if mode == MODE_ALL else 1)
+        self._grid.set_active(mode == MODE_ALL)
+        if mode == MODE_SINGLE:
+            self._thumbnails.stop()
+            self._load_selected_image()
+        else:
+            self._selected_image.stop()
 
-    def set_frames(self, frames: list[dict]) -> None:
-        self._grid.set_aspect(frame_aspect(frames))
-        cells = []
-        for index, item in enumerate(frames):
-            cell = _FrameCell(index, item)
-            cell.set_visibility(self._show_palette, self._show_image)
-            cell.clicked.connect(self.frame_selected.emit)
-            cell.double_clicked.connect(self.frame_activated.emit)
-            cells.append(cell)
-        self._cells = cells
-        self._grid.set_cells(cells)
+    def set_frames(
+        self, frames: list[dict], *, aspect: float | None = None, record: dict | None = None,
+    ) -> None:
+        self.stop_loading()
+        self._frames = frames
+        self._record = record
+        self._current = -1
+        self._cells = []
+        self._grid.set_aspect(frame_aspect(frames) if aspect is None else aspect)
+        self._grid.set_item_factory(len(frames), self._create_cell)
+        self._grid.set_active(self.mode() == MODE_ALL)
         self._scrub_bar.blockSignals(True)
         self._scrub_bar.setRange(0, max(0, len(frames) - 1))
         self._scrub_bar.setPageStep(max(1, len(frames) // 20))
         self._scrub_bar.blockSignals(False)
 
+    def _create_cell(self, index: int) -> _FrameCell:
+        if self._record is not None:
+            item = self._frames[index]
+            _update_frame_display(
+                item, (self._record.get("frames") or {}).get(item["shot_id"]) or {},
+            )
+        cell = _FrameCell(index, self._frames[index])
+        cell.set_visibility(self._show_palette, self._show_image)
+        cell.set_selected(index == self._current)
+        cell.clicked.connect(self.frame_selected.emit)
+        cell.double_clicked.connect(self.frame_activated.emit)
+        return cell
+
+    def _load_visible_images(self) -> None:
+        self._cells = self._grid.cells()
+        if not self._show_image or self.mode() != MODE_ALL:
+            return
+        cells = [cell for cell in self._cells
+                 if cell._item.get("available") and (
+                     cell._pixmap is None or cell._thumbnail_size <
+                     round(max(cell.width(), cell.height()) * self.devicePixelRatioF()))]
+        if not cells:
+            return
+        size = round(max(max(cell.width(), cell.height()) for cell in cells)
+                     * self.devicePixelRatioF())
+        self._thumbnails.start(
+            [cell._item for cell in cells],
+            size,
+            path_for=lambda item: Path(item["image"]),
+            apply_callback=lambda index, image: self._apply_thumbnail(cells[index], image, size),
+        )
+
+    def _apply_thumbnail(self, cell: _FrameCell, image: QImage, size: int) -> None:
+        if self._grid.cell(cell._index) is not cell:
+            return
+        cell._pixmap = QPixmap.fromImage(image)
+        cell._thumbnail_size = size
+        cell.update()
+
+    def _load_selected_image(self) -> None:
+        self._selected_image.stop()
+        if self.mode() == MODE_SINGLE and 0 <= self._current < len(self._frames):
+            item = self._frames[self._current]
+            if self._image_path == item.get("image") and self._canvas._image is not None:
+                return
+            self._canvas.set_image(None)
+            self._image_path = item.get("image")
+            if item.get("available"):
+                self._selected_image.start(
+                    [item], 0, path_for=lambda frame: Path(frame["image"]),
+                    apply_callback=lambda _index, image: self._canvas.set_image(image),
+                )
+
+    def stop_loading(self) -> None:
+        self._thumbnails.stop()
+        self._selected_image.stop()
+        self._grid.set_active(False)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._grid.set_active(self.mode() == MODE_ALL)
+        if self.mode() == MODE_SINGLE:
+            self._load_selected_image()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self.stop_loading()
+        super().hideEvent(event)
+
     def set_current(self, index: int) -> None:
-        for position, cell in enumerate(self._cells):
-            cell.set_selected(position == index)
-        if 0 <= index < len(self._cells):
-            self._scroll.ensureWidgetVisible(self._cells[index])
+        previous = self._grid.cell(self._current)
+        if previous is not None:
+            previous.set_selected(False)
+        changed = self._current != index
+        self._current = index
+        cell = self._grid.cell(index)
+        if cell is not None:
+            cell.set_selected(True)
+        if self.mode() == MODE_ALL and 0 <= index < len(self._frames):
+            if cell is not None:
+                self._scroll.ensureWidgetVisible(cell)
+            else:
+                rect = self._grid.item_rect(index)
+                self._scroll.ensureVisible(rect.center().x(), rect.center().y())
+            self._grid.refresh_visible()
+        if changed and self.mode() == MODE_SINGLE:
+            self._load_selected_image()
         self._scrub_bar.blockSignals(True)
         self._scrub_bar.setValue(index)
         self._scrub_bar.blockSignals(False)
 
     def update_frame(self, index: int, item: dict) -> None:
         """Repaint one cell without rebuilding the whole grid."""
-        if 0 <= index < len(self._cells):
-            self._cells[index].set_item(item)
+        cell = self._grid.cell(index)
+        if cell is not None:
+            cell.set_item(item)
 
     def columns(self) -> int:
         """Grid columns, so the window can step a whole row with Up/Down."""
@@ -943,6 +1108,10 @@ class _PaletteBrowserPage(QWidget):
         for cell in self._cells:
             cell.set_visibility(palette, image)
         self._canvas.set_visibility(palette, image)
+        if image:
+            self._load_visible_images()
+        else:
+            self._thumbnails.stop()
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         if obj is self._scroll.viewport() and event.type() == QEvent.Wheel:
@@ -959,8 +1128,10 @@ class PaletteVisualizerWindow(WindowVisualizer):
     """Generate, review, correct and author two-colour palettes for one movie."""
 
     @project_operation
-    def __init__(self, project_path: str, media_type: str = "movie") -> None:
+    def __init__(self, project_path: str, media_type: str | None = None) -> None:
+        from tool import prefs as _prefs
         self._project_path = project_path
+        media_type = media_type or _prefs.get("palette_media_type", "movie")
         self._media_type = media_type if media_type in ("movie", "gameplay") else "movie"
         self._films: list[dict] = []
         self._filename = ""
@@ -974,13 +1145,82 @@ class PaletteVisualizerWindow(WindowVisualizer):
         self._mask_worker: Optional[_MaskWorker] = None
         self._pick_role: str | None = None
         self._previews: dict[str, _PreviewCell] = {}
+        self._load_request = 0
+        self._loading = False
+        self._discovered = False
+        self._loaded = False
 
         super().__init__(pref_key="window_palette")
         self.setWindowTitle("Palette")
         self.setMinimumSize(720, 480)
         self.resize(1280, 780)
-        self.set_mode(MODE_ALL)
-        QTimer.singleShot(0, self._load_films)
+        self.set_mode(_prefs.get("palette_mode", MODE_ALL))
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not self._loading and not self._loaded:
+            if self._discovered:
+                self.reload()
+            else:
+                self._load_films()
+
+    def _request_load(self, filename: str = "") -> None:
+        self._load_request += 1
+        request = self._load_request
+        for worker in self.findChildren(_PaletteLoadWorker):
+            worker.requestInterruption()
+        self._loading = True
+        self._refresh_inspector()
+        worker = _PaletteLoadWorker(self._project_path, self._media_type, filename, self)
+        worker.loaded.connect(lambda result: self._on_loaded(result, request))
+        worker.failed.connect(lambda message: self._on_load_failed(message, request))
+        worker.finished.connect(worker.deleteLater)
+        self._info.set("state", "Loading...")
+        defer_callback(self, lambda: worker.start()
+                       if request == self._load_request and self.isVisible()
+                       else None)
+
+    def _on_load_failed(self, message: str, request: int) -> None:
+        if request == self._load_request:
+            self._loading = False
+            self._info.set("state", f"Error: {message}")
+
+    def _on_loaded(self, result: dict, request: int) -> None:
+        from tool import prefs as _prefs
+        if request != self._load_request:
+            return
+        self._loading = False
+        if "films" in result:
+            self._discovered = True
+            self._films = result["films"]
+            self._updating = True
+            self._film_combo.clear()
+            for entry in self._films:
+                title = entry.get("title") or Path(entry.get("filename", "?")).stem
+                year = entry.get("year", "")
+                self._film_combo.addItem(f"{title} ({year})" if year else title,
+                                         userData=entry.get("filename", ""))
+            selected = self._film_combo.findData(_prefs.get(f"palette_title_{self._media_type}"))
+            self._film_combo.setCurrentIndex(max(0, selected) if self._films else -1)
+            self._updating = False
+            if self._films:
+                self._on_film_changed(self._film_combo.currentIndex())
+            else:
+                self._loaded = True
+                self._refresh_inspector()
+            return
+        self._record, self._frames = result["record"], result["frames"]
+        self._loaded = True
+        self._browser._grid.set_active(self.mode() == MODE_ALL)
+        self._browser.set_frames(self._frames, aspect=result["aspect"], record=self._record)
+        self._browser._grid.set_active(self.mode() == MODE_ALL)
+        for preview in self._previews.values():
+            preview.set_aspect(result["aspect"])
+        saved = _prefs.get(f"palette_frame_{self._media_type}_{self._filename}")
+        if saved:
+            self._current = next((index for index, item in enumerate(self._frames)
+                                  if item["shot_id"] == saved), self._current)
+        self._select_frame(self._current)
 
     # ------------------------------------------------------------------ shell
     def create_browser(self) -> QWidget:
@@ -1183,63 +1423,50 @@ class PaletteVisualizerWindow(WindowVisualizer):
     def _on_media_type_changed(self, media_type: str) -> None:
         if self._updating or media_type == self._media_type:
             return
+        self._save_selection()
         self._media_type = media_type
+        from tool import prefs as _prefs
+        _prefs.set("palette_media_type", media_type)
+        self._filename = ""
+        self._discovered = False
         self._load_films()
 
     def _load_films(self) -> None:
-        from data.metadata import get_metadata
-
-        try:
-            self._films = get_metadata(self._project_path, media_type=self._media_type)
-        except Exception:
-            self._films = []
-        self._updating = True
+        self._loaded = False
+        self._films = []
+        self._film_combo.blockSignals(True)
         self._film_combo.clear()
-        for entry in self._films:
-            title = entry.get("title") or Path(entry.get("filename", "?")).stem
-            year = entry.get("year", "")
-            self._film_combo.addItem(f"{title} ({year})" if year else title,
-                                     userData=entry.get("filename", ""))
-        self._updating = False
-        if self._films:
-            self._film_combo.setCurrentIndex(0)
-            self._on_film_changed(0)
-            return
-        self._filename = ""
-        self._frames = []
-        self._record = {}
+        self._film_combo.blockSignals(False)
+        self._frames, self._record = [], {}
         self._browser.set_frames([])
-        self._refresh_inspector()
+        self._request_load()
 
     def _on_film_changed(self, index: int) -> None:
         if self._updating or index < 0:
             return
+        self._save_selection()
         self._filename = self._film_combo.itemData(index) or ""
+        from tool import prefs as _prefs
+        _prefs.set(f"palette_title_{self._media_type}", self._filename)
         self._current = 0
+        self._frames = []
         self.reload()
 
-    def reload(self) -> None:
-        from services import palette_review
+    def _save_selection(self) -> None:
+        from tool import prefs as _prefs
+        _prefs.set("palette_media_type", self._media_type)
+        item = self.current_frame()
+        if self._filename and item:
+            _prefs.set(f"palette_frame_{self._media_type}_{self._filename}", item["shot_id"])
 
+    def reload(self) -> None:
         if not self._filename:
             return
-        self._record = store.load_review(
-            self._project_path, self._filename, self._media_type)
-        frames = palette_review.list_frames(
-            self._project_path, self._filename, self._media_type)
-        for item in frames:
-            entry = (self._record.get("frames") or {}).get(item["shot_id"]) or {}
-            item["state"] = store.frame_state(entry)
-            item["choices"] = store.selectable_choices(entry)
-            item["final"] = entry.get("final_palette") or {}
-            item["display"] = display_palette(entry)
-            item["preview"] = preview_quadrants(entry)
-        self._frames = frames
-        self._browser.set_frames(frames)
-        for preview in self._previews.values():
-            preview.set_aspect(frame_aspect(frames))
-        self._current = min(self._current, max(0, len(frames) - 1))
-        self._select_frame(self._current)
+        self._save_selection()
+        self._loaded = False
+        self._frames, self._record = [], {}
+        self._browser.set_frames([])
+        self._request_load(self._filename)
 
     def current_frame(self) -> dict | None:
         if 0 <= self._current < len(self._frames):
@@ -1257,10 +1484,10 @@ class PaletteVisualizerWindow(WindowVisualizer):
             self._refresh_inspector()
             return
         self._current = max(0, min(int(index), len(self._frames) - 1))
+        _update_frame_display(self._frames[self._current], self._entry())
         self._browser.set_current(self._current)
         item = self.current_frame()
         canvas = self._browser.canvas()
-        canvas.set_frame(item["image"] if item and item.get("available") else None)
         canvas.set_palette((item or {}).get("display") or {})
         canvas.set_preview((item or {}).get("preview") or [])
         self._refresh_inspector()
@@ -1483,15 +1710,12 @@ class PaletteVisualizerWindow(WindowVisualizer):
         if reload_record:
             self._record = store.load_review(
                 self._project_path, self._filename, self._media_type)
+        self._browser._record = self._record
         entry = (self._record.get("frames") or {}).get(shot_id) or {}
         for index, item in enumerate(self._frames):
             if item["shot_id"] != shot_id:
                 continue
-            item["state"] = store.frame_state(entry)
-            item["choices"] = store.selectable_choices(entry)
-            item["final"] = entry.get("final_palette") or {}
-            item["display"] = display_palette(entry)
-            item["preview"] = preview_quadrants(entry)
+            _update_frame_display(item, entry)
             self._browser.update_frame(index, item)
             if index == self._current:
                 canvas = self._browser.canvas()
@@ -1583,6 +1807,8 @@ class PaletteVisualizerWindow(WindowVisualizer):
         """Single entry point for both the S/A keys and the View buttons."""
         self._browser.set_mode(mode)
         current = self._browser.mode()
+        from tool import prefs as _prefs
+        _prefs.set("palette_mode", current)
         for name, button in self._mode_btns.items():
             button.setChecked(name == current)
 
@@ -1657,6 +1883,10 @@ class PaletteVisualizerWindow(WindowVisualizer):
         super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        self._save_selection()
+        self._load_request += 1
+        self._loading = False
+        self._browser.stop_loading()
         for worker in (self._worker, self._mask_worker):
             if worker is not None and worker.isRunning():
                 if hasattr(worker, "cancel"):
@@ -1697,7 +1927,7 @@ def build_blobs(masks: list) -> list[dict]:
     return blobs
 
 
-def run_visualizer(project_path: str, media_type: str = "movie") -> None:
+def run_visualizer(project_path: str, media_type: str | None = None) -> None:
     """Create QApplication (if needed) and open the palette visualizer."""
     from visualizers.launcher import run_visualizer_window
 

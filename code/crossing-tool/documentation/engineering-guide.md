@@ -429,11 +429,27 @@ tabs, request guards and bounded population rather than adding a parallel framew
 
 Treat index I/O/JSON/sorting, image decoding/scaling, GUI widget construction/layout
 and Qt/compositor rendering as separate costs. A background service does not make
-its GUI result slot asynchronous. Avoid hiding an unbounded table with layout
-disabled until a single final reveal. Yield between bounded row batches.
+its GUI result slot asynchronous. For Mosaic's size-to-content Inspector table,
+yield between bounded construction batches with the table hidden and its layout/
+updates disabled, then reveal it once. Keep navigation and the section SweepBar
+visible. V7's progressively visible batches repeatedly relaid out the growing
+scroll area; V7.2 restores the earlier efficient mechanism. Use existing paginated
+or virtualized views for equivalent browsers, not a new loading framework.
+
+Palette and Flipbook reuse `AspectGridWidget.set_item_factory`: descriptor count
+preserves the original best-fit geometry, but only exposed widgets are constructed.
+Inactive Palette content stays unconstructed. Exposed cells are created in hidden
+40-cell batches and revealed together; scrolling recycles offscreen widgets without
+reflowing the entire descriptor set. Default fit-all zoom legitimately exposes all
+cells. Batching alone is not lazy loading. Reuse shared `ThumbnailManager` for
+exposed image decoding; its loader accepts size zero for a native-resolution
+selected image (needed by Palette's pipette), not for grid thumbnails.
 
 Raise is not reload. Retained closed windows must resume interrupted work without
 discarding completed content or selection (Book and Catalog illustrate this).
+Mosaic's four Inspector scope/title/type/field controls are an explicit exception
+on close: reopen uses movie/All Titles/All Shot Types/None unless navigated with
+arguments. An ordinary F4 raise still preserves its live working state.
 Hidden Project launcher hubs must not start dashboard data workers. Stop loading
 indicators on completion/error/cancellation and pause window-owned animation timers
 while hidden. Shared `SweepBar.tick()` ignores invisible bars; its painting is

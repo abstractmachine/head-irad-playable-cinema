@@ -2,6 +2,12 @@
 
 The synchronizer syncs up live and recorded video input with pre-recorded video playback. It eventually could sync other types of input↔output.
 
+## Zoom shortcuts
+
+`Ctrl+Plus` / `Ctrl+Equals` zoom in and `Ctrl+Minus` zooms out with either window
+or workspace focus. These use the same zoom state as Inspector buttons and
+`Ctrl+scrollwheel`. Zoom remains limited to 10%-100%, with 100% as the default;
+zooming in at 100% intentionally does nothing.
 
 ## Dev Notes
 
