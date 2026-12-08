@@ -124,12 +124,10 @@ def test_get_live_project_columns_does_not_traverse_annotations(tmp_path, monkey
             {
                 "index": 0, "title": "a.mp4", "filename": "a.mp4",
                 "media_type": "movie", "media_id": "",
-                "thumbnail_foreground_rgb": None,
             },
             {
                 "index": 1, "title": "b.mp4", "filename": "b.mp4",
                 "media_type": "movie", "media_id": "",
-                "thumbnail_foreground_rgb": None,
             },
         ],
     }
@@ -139,7 +137,6 @@ def test_get_live_project_columns_does_not_traverse_annotations(tmp_path, monkey
         "items": [{
             "index": 0, "title": "c.mp4", "filename": "c.mp4",
             "media_type": "gameplay", "media_id": "",
-            "thumbnail_foreground_rgb": None,
         }],
     }
     assert by_id["silhouettes"].datavis == {
@@ -199,7 +196,6 @@ def test_media_item_payload_counts_reuse_the_loaded_metadata_collections(monkeyp
         "filename": "movie-0.mp4",
         "media_type": "movie",
         "media_id": "tmdb_0",
-        "thumbnail_foreground_rgb": None,
     }
     assert by_id["gameplay"].count == 2
     assert by_id["gameplay"].datavis["count"] == len(by_id["gameplay"].datavis["items"]) == 2
@@ -209,11 +205,10 @@ def test_media_item_payload_counts_reuse_the_loaded_metadata_collections(monkeyp
         "filename": "gameplay-b.mp4",
         "media_type": "gameplay",
         "media_id": "game_b",
-        "thumbnail_foreground_rgb": None,
     }
 
 
-def test_media_items_project_cached_thumbnail_foregrounds_only_for_gameplay(tmp_path,
+def test_project_media_items_never_read_thumbnail_palettes(tmp_path,
     monkeypatch,
 ):
     import data.palette as palette_mod
@@ -226,28 +221,13 @@ def test_media_items_project_cached_thumbnail_foregrounds_only_for_gameplay(tmp_
             "filename": "gameplay.mp4", "title": "Gameplay", "media_id": "game_id",
         }],
     }
-    palettes = {
-        ("movie_id", "movie"): {
-            "source": "thumbnail",
-            "thumbnail": {"foreground": {"rgb": [12, 34, 56]}},
-        },
-        ("game_id", "gameplay"): {
-            "source": "thumbnail",
-            "thumbnail": {"foreground": {"rgb": [210, 98, 7]}},
-        },
-    }
-    lookups = []
-
     monkeypatch.setattr(
         corpus_stats_mod, "load_json_metadata",
         lambda _project_path, media_type: metadata[media_type],
     )
     monkeypatch.setattr(
         palette_mod, "load_thumbnail_palette",
-        lambda project_path, media_id, media_type: (
-            lookups.append((project_path, media_id, media_type))
-            or palettes[(media_id, media_type)]
-        ),
+        lambda *_args: pytest.fail("Project read a thumbnail palette"),
     )
     monkeypatch.setattr(
         corpus_stats_mod, "get_illustration_stats",
@@ -257,45 +237,8 @@ def test_media_items_project_cached_thumbnail_foregrounds_only_for_gameplay(tmp_
     columns = get_live_project_columns(str(tmp_path))
     by_id = {column.id: column for column in columns}
 
-    assert by_id["movies"].datavis["items"][0]["thumbnail_foreground_rgb"] is None
-    assert by_id["gameplay"].datavis["items"][0]["thumbnail_foreground_rgb"] == [
-        210, 98, 7,
-    ]
-    assert lookups == [(str(tmp_path), "game_id", "gameplay")]
-
-
-def test_missing_thumbnail_palettes_remain_explicit_without_extraction(tmp_path, monkeypatch):
-    import data.palette as palette_mod
-
-    monkeypatch.setattr(
-        corpus_stats_mod, "load_json_metadata",
-        lambda _project_path, media_type: [{
-            "filename": f"{media_type}.mp4",
-            "title": media_type.title(),
-            "media_id": f"{media_type}_id",
-        }],
-    )
-    monkeypatch.setattr(
-        palette_mod, "load_thumbnail_palette", lambda *_args: None,
-    )
-    monkeypatch.setattr(
-        palette_mod, "create_thumbnail_palette",
-        lambda *_args, **_kwargs: pytest.fail("GUI data refresh triggered extraction"),
-    )
-    monkeypatch.setattr(
-        corpus_stats_mod, "get_illustration_stats",
-        lambda _path: {"state": "ready", "count": 0, "labels": {}},
-    )
-
-    columns = get_live_project_columns(str(tmp_path))
-    media_items = [
-        item
-        for column in columns[:2]
-        for item in column.datavis["items"]
-    ]
-
-    assert media_items
-    assert all(item["thumbnail_foreground_rgb"] is None for item in media_items)
+    for column in ("movies", "gameplay"):
+        assert "thumbnail_foreground_rgb" not in by_id[column].datavis["items"][0]
 
 
 def test_get_live_project_columns_without_project_path_are_unavailable():
@@ -952,7 +895,7 @@ def test_project_visualizer_headers_appear_immediately_in_loading_state(tmp_path
         window.close()
 
 
-def test_project_tools_section_contains_two_by_two_tool_buttons(tmp_path,
+def test_project_tools_section_contains_scoped_actions_and_index_all(tmp_path,
     app, fake_prefs, monkeypatch,
 ):
     fake_prefs["path"] = str(tmp_path)
@@ -973,14 +916,16 @@ def test_project_tools_section_contains_two_by_two_tool_buttons(tmp_path,
         assert window.rebuild_vocabulary_btn.isEnabled()
         assert window.index_illustrations_btn.text() == "Index Illustrations"
         assert window.index_illustrations_btn.isEnabled()
-        assert window.index_all_btn.text() == "Index"
+        assert window.index_statistics_btn.text() == "Index Statistics"
+        assert window.index_all_btn.text() == "Index All"
         assert window.index_all_btn.isEnabled()
         buttons_layout = window._tools_buttons_widget.layout()
-        assert buttons_layout.count() == 4
+        assert buttons_layout.count() == 5
         assert buttons_layout.itemAtPosition(0, 0).widget() is window.thumbnail_palettes_btn
         assert buttons_layout.itemAtPosition(0, 1).widget() is window.rebuild_vocabulary_btn
         assert buttons_layout.itemAtPosition(1, 0).widget() is window.index_illustrations_btn
-        assert buttons_layout.itemAtPosition(1, 1).widget() is window.index_all_btn
+        assert buttons_layout.itemAtPosition(1, 1).widget() is window.index_statistics_btn
+        assert buttons_layout.itemAtPosition(2, 0).widget() is window.index_all_btn
         assert buttons_layout.columnStretch(0) == buttons_layout.columnStretch(1) == 1
         assert not window._thumbnail_palette_poll_timer.isActive()
         assert not window._vocabulary_poll_timer.isActive()
@@ -1084,6 +1029,59 @@ def test_vocabulary_cli_uses_canonical_argv_and_current_project(tmp_path, monkey
             "stderr": subprocess.STDOUT,
         },
     )]
+
+
+def test_statistics_cli_uses_only_stats_force(tmp_path, monkeypatch):
+    from visualizers.project_visualizer import _CLI_PATH, _start_statistics_cli
+    calls = []
+    monkeypatch.setattr(
+        "visualizers.project_visualizer.subprocess.Popen",
+        lambda argv, **kwargs: calls.append((argv, kwargs)),
+    )
+    output = object()
+    _start_statistics_cli(str(tmp_path), output)
+    assert calls == [(
+        [sys.executable, str(_CLI_PATH), "index", "stats", "--force"],
+        {"cwd": str(tmp_path), "stdout": output, "stderr": subprocess.STDOUT},
+    )]
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_index_statistics_runs_alone_and_reports_failure(
+    tmp_path, app, fake_prefs, monkeypatch, returncode,
+):
+    import visualizers.project_visualizer as project_mod
+    fake_prefs["path"] = str(tmp_path)
+    process = SimpleNamespace(poll=lambda: returncode)
+    launches = []
+    def start(project_path, output):
+        launches.append(project_path)
+        output.write(b"statistics output")
+        return process
+    monkeypatch.setattr(project_mod, "_start_statistics_cli", start)
+    for name in ("_start_thumbnail_palette_cli", "_start_vocabulary_cli", "_start_illustration_cli"):
+        monkeypatch.setattr(project_mod, name, lambda *_args: pytest.fail("unrelated indexing"))
+    window = project_mod.ProjectVisualizer()
+    refreshes, failures = [], []
+    monkeypatch.setattr(window, "_start_project_columns_load", lambda **kwargs: refreshes.append(kwargs))
+    monkeypatch.setattr(window, "_report_tools_failure", lambda *args: failures.append(args))
+    try:
+        QTest.mouseClick(window.index_statistics_btn, Qt.LeftButton)
+        assert launches == [str(tmp_path)]
+        assert window.index_statistics_btn.text() == "indexing"
+        assert not window.index_all_btn.isEnabled()
+        window._on_index_all()
+        assert launches == [str(tmp_path)]
+        window._poll_index_all_cli()
+        assert window.index_statistics_btn.text() == "Index Statistics"
+        assert window.index_all_btn.isEnabled()
+        assert not window._tools_loading_bar._active
+        assert refreshes == ([{"force": True}] if returncode == 0 else [])
+        assert failures == ([] if returncode == 0 else [
+            ("Indexing failed", "Statistics failed:\n\nstatistics output"),
+        ])
+    finally:
+        window.close()
 
 
 def test_illustration_cli_uses_both_media_and_current_project(tmp_path, monkeypatch):
@@ -1577,6 +1575,10 @@ def test_index_all_runs_every_index_in_order_then_refreshes(tmp_path,
         "visualizers.project_visualizer._start_illustration_cli",
         lambda project_path, output: launch("illustration"),
     )
+    monkeypatch.setattr(
+        "visualizers.project_visualizer._start_statistics_cli",
+        lambda project_path, output: launch("statistics"),
+    )
 
     window = ProjectVisualizer()
     refreshes = []
@@ -1616,8 +1618,12 @@ def test_index_all_runs_every_index_in_order_then_refreshes(tmp_path,
 
         launches[-1][2].returncode = 0
         window._poll_index_all_cli()
+        assert launches[-1][:2] == ("statistics", None)
+        assert refreshes == []
+        launches[-1][2].returncode = 0
+        window._poll_index_all_cli()
 
-        assert window.index_all_btn.text() == "Index"
+        assert window.index_all_btn.text() == "Index All"
         assert window.index_all_btn.isEnabled()
         assert window.thumbnail_palettes_btn.isEnabled()
         assert window.rebuild_vocabulary_btn.isEnabled()
@@ -1675,6 +1681,10 @@ def test_index_all_continues_after_failure_then_reports_without_refresh(tmp_path
     monkeypatch.setattr(
         "visualizers.project_visualizer._start_illustration_cli", fake_illustration,
     )
+    monkeypatch.setattr(
+        "visualizers.project_visualizer._start_statistics_cli",
+        lambda project, output: fake_illustration(project, output),
+    )
     messages = []
     monkeypatch.setattr(
         "visualizers.project_visualizer.QMessageBox.critical",
@@ -1701,8 +1711,10 @@ def test_index_all_continues_after_failure_then_reports_without_refresh(tmp_path
 
         launches[-1][2].returncode = 0
         window._poll_index_all_cli()
+        launches[-1][2].returncode = 0
+        window._poll_index_all_cli()
 
-        assert window.index_all_btn.text() == "Index"
+        assert window.index_all_btn.text() == "Index All"
         assert window.index_all_btn.isEnabled()
         assert window.thumbnail_palettes_btn.isEnabled()
         assert window.rebuild_vocabulary_btn.isEnabled()
@@ -1845,6 +1857,7 @@ def test_project_media_datavis_uses_canonical_horizontal_content_gutters(tmp_pat
 
     window = ProjectVisualizer()
     try:
+        window.show()
         movies = window._project_column_widgets["movies"]
         gameplay = window._project_column_widgets["gameplay"]
         shots = window._project_column_widgets["shots"]
@@ -1856,7 +1869,6 @@ def test_project_media_datavis_uses_canonical_horizontal_content_gutters(tmp_pat
             id="gameplay", title="Gameplay", count=2,
             datavis=_media_items_datavis(2, "gameplay"), state="ready",
         ))
-        window.show()
 
         left_inset, right_inset = _project_datavis_horizontal_insets()
         assert right_inset + _PROJECT_COLUMN_SPACING + left_inset == theme.INSPECTOR_GAP
@@ -2011,12 +2023,13 @@ def test_gameplay_media_items_render_two_equal_contiguous_alternating_cells(app)
         app.processEvents()
 
 
-def test_movies_media_items_ignore_cached_thumbnail_foreground(app):
+@pytest.mark.parametrize("media_type", ["movie", "gameplay"])
+def test_media_items_ignore_obsolete_thumbnail_foreground(app, media_type):
     from visualizers.project_visualizer import _ProjectDatavisWidget
 
     datavis = _ProjectDatavisWidget()
     try:
-        payload = _media_items_datavis(2)
+        payload = _media_items_datavis(2, media_type)
         payload["items"][0]["thumbnail_foreground_rgb"] = [12, 34, 56]
         payload["items"][1]["thumbnail_foreground_rgb"] = None
         datavis.resize(140, theme.INSPECTOR_GAP + 200)
@@ -2030,7 +2043,7 @@ def test_movies_media_items_ignore_cached_thumbnail_foreground(app):
         assert image.pixelColor(x, first.y()) == QColor(theme.CELL_BG)
         assert image.pixelColor(x, second.y()) == QColor(theme.PANEL_BG)
 
-        replacement = _media_items_datavis(1)
+        replacement = _media_items_datavis(1, media_type)
         replacement["items"][0]["thumbnail_foreground_rgb"] = None
         datavis.set_datavis(replacement)
         app.processEvents()
@@ -2044,24 +2057,32 @@ def test_movies_media_items_ignore_cached_thumbnail_foreground(app):
         app.processEvents()
 
 
-def test_gameplay_media_items_use_cached_thumbnail_foreground_and_missing_default(app):
+@pytest.mark.parametrize("media_type", ["movie", "gameplay"])
+def test_project_neutral_rendering_leaves_existing_palettes_untouched(tmp_path, app, media_type):
+    from data.palette import save_thumbnail_palette
     from visualizers.project_visualizer import _ProjectDatavisWidget
 
+    metadata = [
+        {"filename": "first.mp4", "media_id": "game_first"},
+        {"filename": "second.mp4", "media_id": "game_second"},
+    ]
+    cache = save_thumbnail_palette(str(tmp_path), "game_first", media_type, {
+        "source": "thumbnail", "method": "semantic-figure",
+        "thumbnail": {"foreground": {"rgb": [2, 3, 4]}},
+    })
+    original = cache.read_bytes()
     datavis = _ProjectDatavisWidget()
+    datavis.resize(140, theme.INSPECTOR_GAP + 200)
+    datavis.show()
     try:
-        payload = _media_items_datavis(2, "gameplay")
-        payload["items"][0]["thumbnail_foreground_rgb"] = [12, 34, 56]
-        payload["items"][1]["thumbnail_foreground_rgb"] = None
-        datavis.resize(140, theme.INSPECTOR_GAP + 200)
-        datavis.set_datavis(payload)
-        datavis.show()
-        app.processEvents()
+        def display():
+            datavis.set_datavis(corpus_stats_mod._media_items_datavis(metadata, media_type))
+            app.processEvents()
+            image = datavis.grab().toImage()
+            return [image.pixelColor(datavis.width() // 2, cell.y()) for cell in datavis._media_item_cells]
 
-        first, second = datavis._media_item_cells
-        image = datavis.grab().toImage()
-        x = datavis.width() // 2
-        assert image.pixelColor(x, first.y()) == QColor(12, 34, 56)
-        assert image.pixelColor(x, second.y()) == QColor(theme.PANEL_BG)
+        assert display() == [QColor(theme.CELL_BG), QColor(theme.PANEL_BG)]
+        assert cache.read_bytes() == original
     finally:
         datavis.close()
         datavis.deleteLater()
@@ -3792,7 +3813,7 @@ def test_project_visualizer_splitter_has_no_extra_browser_inspector_gap(tmp_path
         app.processEvents()
 
 
-def test_project_visualizer_construction_starts_exactly_one_initial_worker(tmp_path,
+def test_project_visualizer_hidden_hub_defers_dashboard_until_shown(tmp_path,
     app, fake_prefs, monkeypatch,
 ):
     fake_prefs["path"] = str(tmp_path)
@@ -3806,6 +3827,11 @@ def test_project_visualizer_construction_starts_exactly_one_initial_worker(tmp_p
 
     window = ProjectVisualizer()
     try:
+        assert starts == []
+        assert window._project_columns_worker is None
+        assert not window._column_loading_timer.isActive()
+        window.show()
+        app.processEvents()
         assert starts == [1]
         assert window._project_load_generation == 1
         assert window._project_load_state == "loading"
@@ -3852,6 +3878,7 @@ def test_project_visualizer_show_does_not_restart_running_initial_load(tmp_path,
 
     window = ProjectVisualizer()
     try:
+        window.show()
         assert worker_started.wait(1), "Project worker did not start"
         worker = window._project_columns_worker
         assert worker.isRunning()
@@ -3892,6 +3919,7 @@ def test_project_visualizer_show_hide_does_not_restart_loaded_initial_load(tmp_p
 
     window = ProjectVisualizer()
     try:
+        window.show()
         window._on_columns_tier_ready(window._project_load_generation, [
             ProjectColumn(
                 id=col_id, title=title, count=1,
@@ -4172,6 +4200,7 @@ def test_project_visualizer_ignores_stale_generation_tier_failure(tmp_path,
 
     window = ProjectVisualizer()
     try:
+        window.show()
         current_generation = window._project_load_generation
         current_worker = window._project_columns_worker
         window._on_columns_tier_failed(
@@ -4200,6 +4229,7 @@ def test_project_visualizer_rejects_older_generation_without_affecting_current_l
 
     window = ProjectVisualizer()
     try:
+        window.show()
         current_generation = window._project_load_generation
         current_worker = window._project_columns_worker
         window._on_columns_tier_ready(current_generation - 1, [
@@ -4315,6 +4345,7 @@ def test_project_visualizer_current_generation_tier_updates_only_matching_column
 
     window = ProjectVisualizer()
     try:
+        window.show()
         live_columns = [
             ProjectColumn(id="movies", title="Movies", count=12, datavis={"kind": "empty"}, state="ready"),
             ProjectColumn(id="gameplay", title="Gameplay", count=3, datavis={"kind": "empty"}, state="ready"),
@@ -4393,6 +4424,7 @@ def test_project_visualizer_worker_populates_columns_end_to_end(tmp_path, app, f
 
     window = ProjectVisualizer()
     try:
+        window.show()
         assert window._project_columns_worker.wait(5000), "worker did not finish in time"
         app.processEvents()
 
@@ -4418,6 +4450,7 @@ def test_project_visualizer_browse_restarts_column_loading(app, fake_prefs, monk
 
     window = ProjectVisualizer()
     try:
+        window.show()
         assert window._project_columns_worker.wait(5000)
         app.processEvents()
 

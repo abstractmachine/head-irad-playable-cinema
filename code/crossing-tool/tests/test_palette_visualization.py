@@ -418,7 +418,7 @@ def test_failed_semantic_target_records_empty_pipeline_without_fake_images(
     assert not (output_dir / "game_test_12345678_group_palette.png").exists()
 
 
-def test_non_visualized_creation_keeps_existing_extractor_call(tmp_path, monkeypatch):
+def test_non_visualized_creation_uses_image_only_extractor(tmp_path, monkeypatch):
     metadata = {
         "filename": "session.mp4",
         "media_id": "game_test_12345678",
@@ -433,7 +433,7 @@ def test_non_visualized_creation_keeps_existing_extractor_call(tmp_path, monkeyp
     monkeypatch.setattr(
         palette_mod, "_resolve_thumbnail_annotation", lambda *_args: SEMANTIC_ANNOTATION
     )
-    monkeypatch.setattr(palette_mod, "_extract_fg_bg_full", extractor)
+    monkeypatch.setattr(palette_mod, "_extract_thumbnail_colours", extractor)
     monkeypatch.setattr(
         palette_mod, "_load_palette_segmenter", lambda *_args: object()
     )
@@ -442,15 +442,11 @@ def test_non_visualized_creation_keeps_existing_extractor_call(tmp_path, monkeyp
         str(tmp_path), metadata["filename"], "gameplay", metadata=metadata
     )
 
-    assert extractor.call_args.kwargs == {
-        "annotation": SEMANTIC_ANNOTATION,
-        "segmenter": extractor.call_args.kwargs["segmenter"],
-    }
-    assert "diagnostic_capture" not in extractor.call_args.kwargs
+    extractor.assert_called_once_with(source_path)
     assert not (tmp_path / "outputs" / "test" / "palette").exists()
 
 
-def test_visualize_does_not_recompute_current_cache_without_force(
+def test_visualize_runs_separately_and_preserves_display_cache(
     tmp_path, monkeypatch,
 ):
     metadata = {
@@ -471,10 +467,13 @@ def test_visualize_does_not_recompute_current_cache_without_force(
     monkeypatch.setattr(
         palette_mod, "_load_palette_segmenter", lambda *_args: object()
     )
+    monkeypatch.setattr(palette_mod, "_write_palette_diagnostic_success", lambda *_args: [])
 
     palette_mod.create_thumbnail_palette(
         str(tmp_path), metadata["filename"], "gameplay", metadata=metadata
     )
+    cache_path = palette_mod.get_thumbnail_palette_path(str(tmp_path), metadata["media_id"], "gameplay")
+    before = cache_path.read_bytes()
     summary = palette_mod.create_thumbnail_palette(
         str(tmp_path),
         metadata["filename"],
@@ -483,8 +482,9 @@ def test_visualize_does_not_recompute_current_cache_without_force(
         visualize=True,
     )
 
-    assert summary["cached"] is True
+    assert summary["cached"] is False
     assert extractor.call_count == 1
+    assert cache_path.read_bytes() == before
     assert not (tmp_path / "outputs" / "test" / "palette").exists()
 
 
@@ -567,11 +567,10 @@ def test_visualize_is_forwarded_for_all_gameplay(tmp_path, monkeypatch, capsys):
 
 
 def test_visualize_requires_thumbnail(capsys):
-    args = cli_mod.build_parser().parse_args(
-        "index palette create --title Session --visualize".split()
-    )
+    with pytest.raises(SystemExit) as failure:
+        cli_mod.build_parser().parse_args(
+            "index palette create --title Session --visualize".split()
+        )
 
-    with pytest.raises(SystemExit):
-        cli_mod._index_palette_create(args)
-
+    assert failure.value.code == 2
     assert "--visualize requires --thumbnail" in capsys.readouterr().err

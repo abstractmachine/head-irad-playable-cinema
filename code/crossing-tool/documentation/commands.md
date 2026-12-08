@@ -695,6 +695,15 @@ crossing index stats --force --json       # rebuild and print the cached values 
 # that the cache is missing/stale. It never silently rebuilds.
 crossing index stats
 
+# Existing Catalog thumbnails: image-only display colours, no annotations,
+# shotlists, segmentation model or BEST-frame palette generation.
+crossing index palette create --thumbnail --all --media movie
+crossing index palette create --thumbnail --all --media gameplay
+# Project rectangle styling is independent of these palettes; no rebuild is needed.
+# Explicit semantic diagnostics remain separate, require annotated source
+# imagery/models, and do not write display-colour caches:
+crossing index palette create --thumbnail --media gameplay --title '<filename>' --visualize
+
 # Inspect index status without modifying files
 crossing index audit
 crossing index audit <filename_substring>
@@ -717,11 +726,15 @@ crossing index vocabulary --family derived    # free-text candidates only
 # These are separate from typed lexical search (`crossing search text ...`)
 # and semantic embedding retrieval (`crossing search "..."`).
 
-# Rebuild both queryable SQLite browse indexes used by Illustration.
+# Rebuild Illustration's queryable SQLite browse indexes (default: both families).
 # The UI traverses indexed facets and page slices rather than source datasets.
 crossing index illustration
 crossing index illustration --media gameplay
 crossing index illustration --media both       # movies and gameplay
+crossing index illustration --media movie --kind silhouettes
+crossing index illustration --media gameplay --kind engravings
+# --kind {silhouettes,engravings,both} changes only the requested families;
+# --media independently selects movie, gameplay or both. No other index is rebuilt.
 
 # Query the canonical active Illustration population without scanning catalog JSON.
 # These commands are read-only; inactive/superseded historical assets are excluded.
@@ -765,7 +778,7 @@ Committed annotation JSON edits and annotated-media membership changes stale the
 dependent indexes. Full statistics also depend on embedding inventory.
 Publication and actual source retrieval retain their integrity checks.
 
-The [R2b metadata conversion](index-freshness-refresh.md) is operator-confirmed
+The [R2b metadata conversion](archive/index-freshness-refresh.md) is operator-confirmed
 completed; its executable helpers are retired. Ordinary reads neither convert
 freshness evidence nor rebuild contents.
 

@@ -338,9 +338,6 @@ class _CanvasWidget(QLabel):
 
         pix = self._get_scaled_pixmap()
         if pix is None:
-            painter.setPen(QColor(theme.TEXT_DIM))
-            painter.setFont(QFont(theme.FAMILY_UI, theme.BASE_PT))
-            painter.drawText(self.rect(), Qt.AlignCenter, "No frame loaded")
             painter.end()
             return
 

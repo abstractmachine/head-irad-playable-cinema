@@ -45,24 +45,18 @@ SEMANTIC_ANNOTATION = {
 
 
 @pytest.fixture(autouse=True)
-def compatible_sam(monkeypatch):
-    segmenter = SimpleNamespace(segment_concept=lambda _image, _concept: [])
-    monkeypatch.setattr(
-        palette_mod,
-        "_load_palette_segmenter",
-        lambda _project_path, _verbose=False: segmenter,
-    )
-    monkeypatch.setattr(
-        palette_mod,
-        "_resolve_thumbnail_annotation",
-        lambda *_args: SEMANTIC_ANNOTATION,
-    )
+def forbid_semantic_dependencies(monkeypatch):
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("Display thumbnail extraction requested semantic/shot dependencies")
+    for name in ("_load_palette_segmenter", "_resolve_thumbnail_annotation",
+                 "read_shotlist", "load_annotation_items", "_extract_fg_bg_full"):
+        monkeypatch.setattr(palette_mod, name, forbidden)
 
 
 @pytest.fixture
 def extractor(monkeypatch):
     mock = MagicMock(return_value=(FOREGROUND, BACKGROUND, DIAGNOSTICS))
-    monkeypatch.setattr(palette_mod, "_extract_fg_bg_full", mock)
+    monkeypatch.setattr(palette_mod, "_extract_thumbnail_colours", mock)
     return mock
 
 
@@ -140,7 +134,7 @@ def _batch_summary(media_type):
 
 
 def test_thumbnail_flag_parses():
-    assert _parse("index palette create --thumbnail").thumbnail is True
+    assert _parse("index palette create --thumbnail --all").thumbnail is True
 
 
 def test_thumbnail_title_parses():
@@ -195,21 +189,24 @@ def test_thumbnail_palette_uses_exact_metadata_viewer_source(tmp_path, extractor
     )
 
     assert extractor.call_args.args[0] == expected
-    assert extractor.call_args.kwargs["annotation"] == SEMANTIC_ANNOTATION
+    assert extractor.call_args.kwargs == {}
 
 
-def test_thumbnail_palette_passes_resolved_annotation_to_extractor(
-    tmp_path, extractor,
+@pytest.mark.parametrize("media_type", ["movie", "gameplay"])
+def test_metadata_thumbnail_without_shotlist_or_annotations_uses_image_only(
+    tmp_path, media_type,
 ):
-    metadata = _metadata()
-    _write_thumbnail(tmp_path, metadata)
-
-    create_thumbnail_palette(
-        str(tmp_path), metadata["filename"], metadata["media_type"],
-        metadata=metadata,
+    metadata = _metadata(media_type=media_type)
+    source = _write_thumbnail(tmp_path, metadata, (160, 80, 30))
+    expected_rgb = list(Image.open(source).convert("RGB").getpixel((0, 0)))
+    result = create_thumbnail_palette(
+        str(tmp_path), metadata["filename"], media_type, metadata=metadata,
     )
-
-    assert extractor.call_args.kwargs["annotation"] == SEMANTIC_ANNOTATION
+    cached = load_thumbnail_palette(str(tmp_path), metadata["media_id"], media_type)
+    assert result["processed"] == 1
+    assert cached["thumbnail"]["foreground"]["rgb"] == expected_rgb
+    assert not (tmp_path / "data" / "shotlists").exists()
+    assert not (tmp_path / "data" / "annotations").exists()
 
 
 def test_movie_thumbnail_palette_is_stored_under_movie_identity(tmp_path, extractor):
@@ -270,7 +267,7 @@ def test_movie_and_gameplay_thumbnail_palettes_cannot_overwrite_each_other(
     assert gameplay_path.exists()
 
 
-def test_thumbnail_palette_reuses_existing_figure_ground_result(tmp_path, extractor):
+def test_thumbnail_palette_records_display_extraction_provenance(tmp_path, extractor):
     metadata = _metadata()
     _write_thumbnail(tmp_path, metadata)
 
@@ -280,11 +277,31 @@ def test_thumbnail_palette_reuses_existing_figure_ground_result(tmp_path, extrac
 
     cached = load_thumbnail_palette(str(tmp_path), metadata["media_id"], "movie")
     assert cached["schema_version"] == 2
-    assert cached["analysis_version"] == "semantic-v1"
-    assert cached["method"] == "semantic-figure"
+    assert cached["analysis_version"] == "thumbnail-v1"
+    assert cached["method"] == "thumbnail-quantized"
+    assert "semantic_input" not in cached
     assert cached["thumbnail"]["foreground"] == FOREGROUND
     assert cached["thumbnail"]["background"] == BACKGROUND
     assert cached["thumbnail"]["diagnostics"] == DIAGNOSTICS
+
+
+def test_semantic_display_cache_is_replaced_only_for_selected_thumbnail(tmp_path):
+    metadata = _metadata()
+    source = _write_thumbnail(tmp_path, metadata)
+    path = get_thumbnail_palette_path(str(tmp_path), metadata["media_id"], "movie")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        "source": "thumbnail", "method": "semantic-figure",
+        "schema_version": 2, "analysis_version": "semantic-v1",
+        "source_image": palette_mod._thumbnail_source_fingerprint(str(tmp_path), source),
+        "thumbnail": {"foreground": {"rgb": [1, 1, 1]}},
+    }))
+    unrelated = path.with_name("unrelated.json")
+    unrelated.write_text('{"untouched":true}')
+    result = create_thumbnail_palette(str(tmp_path), metadata["filename"], metadata=metadata)
+    assert not result["cached"]
+    assert json.loads(path.read_text())["method"] == "thumbnail-quantized"
+    assert unrelated.read_text() == '{"untouched":true}'
 
 
 def test_existing_best_frame_palette_is_unchanged(tmp_path, extractor):

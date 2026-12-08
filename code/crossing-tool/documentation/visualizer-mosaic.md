@@ -92,12 +92,41 @@ Vocabulary table before the next index query starts. Fresh Field choices and the
 **<A-Z>** menu appear only with the replacement vocabulary result, so stale terms
 and filter choices never remain visible during a refresh.
 
-Large **<A-Z>** lists are built in background-sized GUI batches: the dropdown and Vocabulary loading indicator remain visible, while the completed table is laid out once to avoid repeatedly resizing the Inspector. If the vocabulary index is missing or stale, Mosaic shows that state instead of scanning annotations; use **Rebuild Vocabulary** in the Tools section to rebuild it through the canonical CLI index command.
+Large **<A-Z>** lists are populated in 40-row GUI-thread batches, with layout and
+painting enabled between batches. The list grows progressively while the
+Vocabulary indicator remains active; it is not hidden until a final full-table
+layout. Index retrieval runs in a worker, not widget construction. If the index is
+missing or stale, Mosaic shows that state instead of scanning annotations; use
+**Rebuild Vocabulary** to rebuild it explicitly through the canonical CLI.
 
 Canonical and derived browse vocabulary are distinct from the typed free-text
 **Search** workflow and from semantic retrieval. Searching a selected term still uses
 the normal Mosaic annotation search; choosing an annotation field does not trigger
 embedding retrieval.
+
+## Activation and loading lifecycle
+
+- Standalone startup uses `run_visualizer_window`; F4 uses the shared
+  `KeyboardManager` and `switch_to_visualizer`. Both construct the same
+  `MosaicVisualizer` and start vocabulary work from its first show.
+- F4 from Project uses its existing launcher. From another visualizer it may
+  create a hidden Project launcher hub, but that hub no longer starts dashboard
+  statistics/vocabulary loading until Project itself is shown.
+- Raising an existing Mosaic does not reload or reset its controls. Closing
+  invalidates pending requests and joins owned workers. Reopening retains
+  completed content and selection, or restarts interrupted vocabulary/facet work.
+- Window geometry, Inspector sections, zoom and vocabulary sort use existing
+  preferences. Media/title/type/field/query and result selection are retained
+  on the live window; they are not separately restored from persisted browse
+  filters on every activation. Explicit Project field/type navigation still
+  requests its destination scope.
+- Title metadata/combo construction still runs synchronously. Shot-type queries,
+  vocabulary index reads/merge/sort and conditioned facets use existing workers;
+  results are guarded by request IDs. Result delivery builds the navigation combo
+  and vocabulary widgets on the GUI thread. Batches yield between row groups.
+- Hiding Mosaic stops its sweep timer; showing resumes it only if loading.
+  Success, error and close stop the loading indicator. Ordinary opening does not
+  invoke search, query-BEST frame inference, exports or vocabulary rebuilding.
 
 ## Keyboard Shortcuts
 

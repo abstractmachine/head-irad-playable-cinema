@@ -813,11 +813,16 @@ def test_large_vocabulary_uses_navigation_and_incremental_population(
     assert window.vocab_nav_combo.itemData(0) == "--all"
     assert window.vocab_nav_combo.itemData(1) == "i"
     assert window.vocab_table._rows == []
-    assert window.vocab_table.isHidden()
-    assert not window.vocab_table.updatesEnabled()
-    assert not window.vocab_table._layout.isEnabled()
+    assert not window.vocab_table.isHidden()
+    assert window.vocab_table.updatesEnabled()
+    assert window.vocab_table._layout.isEnabled()
     assert window._vocab_loading_bar._active is True
 
+    window.vocab_table._population_timer.stop()
+    window.vocab_table._append_batch()
+    assert len(window.vocab_table._rows) == 40
+    assert window.vocab_table._layout.isEnabled()
+    assert window._vocab_loading_bar._active
     while window.vocab_table._population_timer.isActive():
         app.processEvents()
 
@@ -826,6 +831,56 @@ def test_large_vocabulary_uses_navigation_and_incremental_population(
     assert window.vocab_table.updatesEnabled()
     assert window.vocab_table._layout.isEnabled()
     assert window._vocab_loading_bar._active is False
+    window.close()
+
+
+@pytest.mark.parametrize("shot_type", [None, "diegetic"])
+def test_mosaic_reopen_restarts_interrupted_load_but_raise_keeps_completed_state(
+    tmp_path, app, fake_prefs, monkeypatch, shot_type,
+):
+    from visualizers._window_helpers import raise_existing_window
+
+    workers = []
+    monkeypatch.setattr(VocabularyWorker, "start", lambda worker: workers.append(worker))
+    monkeypatch.setattr(MosaicVisualizer, "_request_shot_type_load", lambda window: None)
+    window = MosaicVisualizer(str(tmp_path), shot_type=shot_type, initial_field="wearing")
+    window._shot_types_loaded = True
+    window._initial_shot_type_load_started = True
+    if shot_type:
+        window.shot_type_combo.addItem(shot_type, shot_type)
+        window.shot_type_combo.blockSignals(True)
+        window.shot_type_combo.setCurrentIndex(1)
+        window.shot_type_combo.blockSignals(False)
+        monkeypatch.setattr(window, "_request_shot_type_facets", lambda *_args: None)
+    window.show()
+    app.processEvents()
+    window.query_input.setText("retained selection")
+    old_request = window._vocab_request_id
+    assert window._vocab_loading_timer.isActive()
+    window.close()
+    assert not window._vocab_loading_timer.isActive()
+    assert not window.vocab_table._population_timer.isActive()
+    window.show()
+    app.processEvents()
+    assert window._selected_shot_type() == shot_type
+    assert window.field_combo.currentData() == "wearing"
+    assert window.query_input.text() == "retained selection"
+    assert window._vocab_request_id > old_request
+    assert window._vocab_loading_bar._active
+    window._on_vocab_result({"status": "ready", "items": [{"value": "hat", "count": 1}]}, old_request)
+    assert not window.vocab_table._rows
+    window._on_vocab_result({"status": "ready", "items": [{"value": "coat", "count": 2}]}, window._vocab_request_id)
+    assert len(window.vocab_table._rows) == 1
+    assert not window._vocab_loading_timer.isActive()
+    completed_request = window._vocab_request_id
+    assert raise_existing_window("mosaic")
+    app.processEvents()
+    assert window._vocab_request_id == completed_request
+    window.close()
+    window.show()
+    app.processEvents()
+    assert len(window.vocab_table._rows) == 1
+    assert window._vocab_request_id == completed_request + 1
     window.close()
 
 

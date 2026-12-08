@@ -182,11 +182,9 @@ class VocabularyTable(QWidget):
         self._population_timer = QTimer(self)
         self._population_timer.setSingleShot(True)
         self._population_timer.timeout.connect(self._append_batch)
-        self._population_deferred_layout = False
 
     def clear(self) -> None:
         self._population_timer.stop()
-        self._finish_deferred_layout()
         self._pending_items = []
         self._pending_index = 0
         for row in self._rows:
@@ -211,23 +209,9 @@ class VocabularyTable(QWidget):
         self.clear()
         self._pending_items = list(items)
         if incremental:
-            self._population_deferred_layout = True
-            self.setUpdatesEnabled(False)
-            self.setVisible(False)
-            self._layout.setEnabled(False)
             self._population_timer.start(0)
         else:
             self._append_batch(len(self._pending_items))
-
-    def _finish_deferred_layout(self) -> None:
-        if not self._population_deferred_layout:
-            return
-        self._population_deferred_layout = False
-        self._layout.setEnabled(True)
-        self.setVisible(True)
-        self.setUpdatesEnabled(True)
-        self.updateGeometry()
-        self.update()
 
     def _append_batch(self, batch_size: int = 40) -> None:
         last_idx = len(self._pending_items) - 1
@@ -241,10 +225,9 @@ class VocabularyTable(QWidget):
             self._rows.append(row)
         self._pending_index = stop
         if self._pending_index < len(self._pending_items):
-            self._population_timer.start(0)
+            self._population_timer.start(1)
         else:
             self._pending_items = []
-            self._finish_deferred_layout()
             self.population_finished.emit()
 
 
@@ -1298,6 +1281,7 @@ class MosaicVisualizer(WindowVisualizer):
         self._shot_type_worker: Optional[ShotTypeWorker] = None
         self._shot_type_request_id = 0
         self._initial_shot_type_load_started = False
+        self._shot_types_loaded = False
         self._pending_shot_type = shot_type
         self._pending_field = initial_field or None
         self._refresh_fields_after_shot_type_load = False
@@ -1319,14 +1303,30 @@ class MosaicVisualizer(WindowVisualizer):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        if self._vocab_loading_bar._active:
+            self._vocab_loading_timer.start()
         if not self._initial_shot_type_load_started:
             self._initial_shot_type_load_started = True
             self._request_shot_type_load()
-        if not self._initial_vocab_load_started and self._selected_shot_type() is None:
+        if not self._initial_vocab_load_started and (
+            self._selected_shot_type() is None or self._shot_types_loaded
+        ):
             self._initial_vocab_load_started = True
-            self._on_field_changed()
+            if self._selected_shot_type() is not None and not self.field_combo.isEnabled():
+                self._on_shot_type_changed()
+            else:
+                self._on_field_changed()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._vocab_loading_timer.stop()
+        super().hideEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if self._vocab_loading_bar._active:
+            self._initial_vocab_load_started = False
+            self.vocab_table.clear()
+        self._initial_shot_type_load_started = self._shot_types_loaded
+        self._stop_vocab_loading()
         self._vocab_request_id += 1
         self._shot_type_request_id += 1
         self._shot_type_facet_request_id += 1
@@ -1709,6 +1709,7 @@ class MosaicVisualizer(WindowVisualizer):
         """Called when the media type combo changes."""
         self.media_type = media_type
         self._refresh_fields_after_shot_type_load = True
+        self._shot_types_loaded = False
         self.canvas.clear()
         self._current_results = []
         self._update_result_controls()
@@ -1765,6 +1766,7 @@ class MosaicVisualizer(WindowVisualizer):
         """Refresh available shot types for the current media scope off-thread."""
         if not hasattr(self, "shot_type_combo"):
             return
+        self._shot_types_loaded = False
         self._shot_type_request_id += 1
         request_id = self._shot_type_request_id
         worker = ShotTypeWorker(self.project_path, self.media_type, parent=self)
@@ -1781,6 +1783,7 @@ class MosaicVisualizer(WindowVisualizer):
     def _on_shot_type_values_loaded(self, values: list, request_id: int) -> None:
         if request_id != self._shot_type_request_id:
             return
+        self._shot_types_loaded = True
         selected = self._pending_shot_type or self.shot_type_combo.currentData() or "--all"
         refresh_fields = (
             selected != "--all" or self._refresh_fields_after_shot_type_load
@@ -2205,6 +2208,7 @@ class MosaicVisualizer(WindowVisualizer):
 
     def _begin_vocabulary_reload(self, *, reset_navigation: bool) -> None:
         """Clear stale vocabulary UI and invalidate any earlier async result."""
+        self._initial_vocab_load_started = True
         self._vocab_request_id += 1
         self._shot_type_facet_request_id += 1
         self.vocab_table.clear()
@@ -2215,7 +2219,8 @@ class MosaicVisualizer(WindowVisualizer):
             self.vocab_nav_combo.blockSignals(False)
         self.vocab_rebuild_btn.setEnabled(False)
         self._vocab_loading_bar.start()
-        self._vocab_loading_timer.start()
+        if self.isVisible():
+            self._vocab_loading_timer.start()
 
     def _start_vocabulary_load(self, prefix: Optional[str] = None) -> None:
         field = self.field_combo.currentData()

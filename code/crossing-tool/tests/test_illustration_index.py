@@ -701,6 +701,48 @@ def test_parser_exposes_illustration_index_command():
     args = cli.build_parser().parse_args(["index", "illustration", "--media", "gameplay"])
     assert args.index_subcommand == "illustration"
     assert args.media == "gameplay"
+    assert args.kind == "both"
+
+
+@pytest.mark.parametrize("kind", ["silhouettes", "engravings"])
+@pytest.mark.parametrize("media, expected_media", [
+    ("movie", ["movie"]), ("gameplay", ["gameplay"]), ("both", ["movie", "gameplay"]),
+])
+def test_cli_illustration_rebuild_is_family_and_media_scoped(tmp_path, kind, media, expected_media):
+    args = cli.build_parser().parse_args([
+        "index", "illustration", "--media", media, "--kind", kind,
+        "--resource-registry", "selected.sqlite3",
+    ])
+    with (
+        patch.object(cli.prefs, "get", return_value=str(tmp_path)),
+        patch.object(illustration_index_mod, "rebuild_all") as both,
+        patch.object(illustration_index_mod, "rebuild_index", return_value={"status": "ready", "count": 2}) as selected,
+    ):
+        args.func(args)
+    both.assert_not_called()
+    assert selected.call_args_list == [
+        call(str(tmp_path), kind, scope, registry="selected.sqlite3") for scope in expected_media
+    ]
+
+
+def test_cli_illustration_selected_failure_is_reported(tmp_path, capsys):
+    with (
+        patch.object(cli.prefs, "get", return_value=str(tmp_path)),
+        patch.object(illustration_index_mod, "rebuild_index", return_value={"status": "stale", "count": 0}),
+        pytest.raises(SystemExit) as failure,
+    ):
+        cli._index_illustration(Namespace(media="movie", kind="silhouettes"))
+    assert failure.value.code == 1
+    assert "silhouettes: index changed while rebuilding" in capsys.readouterr().err
+
+
+def test_cli_illustration_invalid_kind_shows_contextual_help(capsys):
+    with pytest.raises(SystemExit) as failure:
+        cli.build_parser().parse_args(["index", "illustration", "--kind", "frames"])
+    assert failure.value.code == 2
+    error = capsys.readouterr().err
+    assert "--kind {silhouettes,engravings,both}" in error
+    assert "--media" in error
 
 
 def test_cli_illustration_index_rebuilds_both_media_types(tmp_path, capsys):

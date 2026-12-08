@@ -25,6 +25,11 @@ change to metadata semantics.
 
 The browser shows a grid of thumbnails using the canonical Crossing thumbnail cell styling. Movies use poster images; gameplay uses first-frame or existing gameplay thumbnails.
 
+Displaying these images requires neither a palette nor shot annotations or a
+shotlist. Project's movie and gameplay rectangles use neutral grey styling,
+independent of palette caches. Explicit thumbnail-colour indexing remains
+separate from browsing. See [Project Tools](visualizer-project.md#tools).
+
 The inspector contains one collapsible section, `Info`, using the shared inspector table contract.
 
 ## Navigation

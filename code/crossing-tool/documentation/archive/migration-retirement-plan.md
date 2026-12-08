@@ -1,5 +1,7 @@
 # R2c - Completed migration infrastructure retirement
 
+> Historical record only, not current engineering instructions. Consult only when explicitly investigating historical implementation decisions; do not execute archived procedures. Current authority: [AGENTS.md](../../AGENTS.md), [engineering guide](../engineering-guide.md) and [roadmap](../development-roadmap.md).
+
 The media-first migration is completed and released. The operator removed the
 obsolete silhouette/engraving catalog trees, confirmed R2a canonical-context
 normalization and confirmed R2b production freshness-metadata refresh. Ordinary
@@ -137,7 +139,7 @@ catalog-layout resolver modules to zero. Canonical consumption retains R2b's zer
 annotation/embedding payload authentication for valid persisted-index reads; this
 is not a new R2c timing measurement. No production metadata refresh is needed.
 
-See the [roadmap](development-roadmap.md#r2c--physical-migration-retirement) for
+See the [roadmap](../development-roadmap.md#r2c--physical-migration-retirement) for
 verification status and the qualitative operator GUI observations. They are not
 instrumented performance measurements or R2c GUI certification.
 

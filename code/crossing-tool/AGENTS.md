@@ -6,6 +6,7 @@ Crossing is the Python CLI, Qt visualizer and MCP application for Playable Cinem
 
 - Work from `code/crossing-tool/` in the `head-irad-playable-cinema` repository.
 - Read [development roadmap](documentation/development-roadmap.md) for current tasks and [engineering guide](documentation/engineering-guide.md) for relevant subsystem conventions. Read only the sections needed for the assignment.
+- This file, the engineering guide and the roadmap are authoritative for current development. Completed transitional documents in `documentation/archive/` are historical records, not active instructions. Consult them only when explicitly investigating historical implementation decisions; do not revisit, revalidate or execute archived procedures during ordinary development.
 - On the Crossing workstation the source is `/home/cowpoke/playable/head-irad-playable-cinema/code/crossing-tool/`; production is `/home/cowpoke/playable/dead-crossing/`. Never hardcode these paths into application code.
 - Current source and tests establish implementation details. This file establishes working policy. Older documentation may describe legacy or fixture-only behavior; do not treat it as current production authority. Report conflicts rather than guessing.
 
@@ -84,6 +85,16 @@ records current dependency evidence. Apply equivalent reasoning to other indexes
 full corpus statistics depend on embedding inventory, but text vocabulary does not.
 
 ## Visualizers
+
+### Preserve established visual design
+
+Crossing's visual appearance and interaction design are intentional operator
+decisions. Preserve them during optimization, refactoring and bug fixes unless a
+design change is explicitly requested. Establish intended behavior from existing
+implementations, shared styles, documentation and Git history; distinguish
+rendering defects from incorrect source or derived data. Reuse shared components
+and styles, and report ambiguity rather than making unsolicited design decisions.
+See [engineering principles](documentation/engineering-guide.md#preserve-established-visual-design).
 
 Structured vocabulary selection matches whole field-normalized labels, never
 joined list entries or substrings of longer concepts. Reuse shared search's exact

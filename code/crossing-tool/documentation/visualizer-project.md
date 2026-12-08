@@ -17,6 +17,10 @@ The browser columns are, in order: **Movies**, **Gameplay**, **Shots**,
 **Vocabulary**, **Silhouettes**, and **Engravings**.
 
 Movie and gameplay items use the shared yellow selection highlight on hover.
+Movie and gameplay rectangles share the established alternating neutral grey
+theme styling. Project does not read cached thumbnail foreground colours or
+include them in its media-item statistics payloads. Existing palette artifacts
+are left untouched; no regeneration or deletion is needed for this styling.
 Click or double-click an item to open it in the Shotlist visualizer with its
 own media type selected. A title appears directly in its cell when its
 word-wrapped layout fits the available height. Compact cells instead show the
@@ -50,9 +54,11 @@ After manually editing shot annotation JSON, rebuild this cache with:
 crossing index stats --force
 ```
 
-This is the simple Project-browser refresh command. The Project visualizer does
-not traverse annotations or rebuild statistics itself. Close and reopen the
-Project visualizer after the command if it is already open.
+This is the simple Project-browser statistics refresh command. **Index
+Statistics** runs it off the GUI thread through the canonical CLI and refreshes
+the columns afterward. It does not rebuild vocabulary, thumbnails, Illustration
+indexes or semantic palettes. With no `--force`, `crossing index stats` only reads
+the cache and reports missing/stale state.
 
 This command only rebuilds Project corpus statistics. If the edited annotation
 text must also be reflected in semantic search, update that media type's search
@@ -154,22 +160,55 @@ Set the default **Type** (`movie` or `gameplay`) and click **Import** to run the
 
 ### Tools
 
-The four Tools actions run through the canonical CLI and show a loading indicator
+The five Tools actions run through the canonical CLI and show a loading indicator
 on the section header while they work:
 
 | Button | Action |
 |---|---|
-| Index Thumbnails | Builds missing thumbnail palettes for movie and gameplay media, then refreshes the Project browser. |
+| Index Thumbnails | Runs `crossing index palette create --thumbnail --all --media movie`, then `--media gameplay`. Extracts bounded image-only display colours from existing Catalog thumbnails; reuses current caches. No shotlists, annotations or models are needed. |
 | Index Vocabulary | Rebuilds movie and gameplay vocabulary data with `crossing index vocabulary --all --force`, then refreshes the Project browser. |
 | Index Illustrations | Rebuilds the Silhouette and Engraving browse indexes with `crossing index illustration --media both`, then refreshes the Project browser. |
-| Index | Runs Index Thumbnails, Index Vocabulary, and Index Illustrations in sequence, then refreshes the Project browser once. |
+| Index Statistics | Runs only `crossing index stats --force`, then refreshes the Project browser. Use this for `STATS STALE`. |
+| Index All | Explicitly runs Thumbnails (movie, gameplay), Vocabulary, Illustrations, then Statistics, and refreshes the Project browser once. This is not a statistics-only refresh. |
 
-The buttons are arranged in two rows: Thumbnails/Vocabulary, then
-Illustrations/Index. Only one Tools action runs at a time. While it runs, the pressed button reads
+The scoped buttons remain paired: Thumbnails/Vocabulary, then
+Illustrations/Statistics. Index All spans the final row. Only one Tools action
+runs at a time. While it runs, the pressed button reads
 **indexing** and the section header animates. CLI failures are written to
 `outputs/logs/log-YYYY-MM-DD-HH-MM-SS.txt` and opened with the operating
 system's default text viewer, without silently falling back to a GUI-side
 annotation traversal.
+
+Statistics depend on Illustration index revisions as well as annotation/index
+state. Removing silhouettes and rebuilding Illustration can therefore stale the
+shared statistics cache; both Shots and Vocabulary report `STATS STALE` until it
+is refreshed. This does not itself mean that vocabulary needs rebuilding.
+
+### Thumbnail colours and semantic palettes
+
+Catalog displays existing poster/gameplay images without needing palettes.
+Neither movie nor gameplay rectangles in Project consume thumbnail palette
+colours. Explicit thumbnail indexing remains available; its cache is
+`data/palettes/<media_type>/thumbnail/<media_id>.json`, selected through the
+metadata's immutable `media_id`. It does not rewrite the metadata or thumbnail.
+
+Ordinary thumbnail indexing uses Pillow image reduction/quantization and the
+existing NumPy perceptual ranking/colour-output helpers. It is not cinematic
+figure/ground analysis. Cinematic BEST-frame palettes still require actual shot
+annotations and semantic segmentation; those requirements are unchanged.
+An incomplete gameplay collection with no shotlist can still be browsed and have
+its existing thumbnail indexed. Indexing never creates a shotlist.
+
+Explicit `--thumbnail --visualize` retains semantic diagnostics and their
+annotation/model requirements, but writes diagnostic artifacts only, never
+display-colour caches. An older semantic thumbnail cache is replaced by the
+image-only method only when that thumbnail is explicitly indexed, not on reads.
+
+The final V7.1 design decision supersedes the earlier gameplay palette-colour
+mapping and proposed cache correction. The colour dependency is removed, not
+masked by a fallback or brightness clamp. Layout, typography, proportions,
+selection and yellow hover highlighting are unchanged. Palette methodology is
+reserved for separate Palette research.
 
 ### Visualizers
 

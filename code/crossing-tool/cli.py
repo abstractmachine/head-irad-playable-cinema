@@ -5539,10 +5539,11 @@ def _silhouette_active_discovery(args):
 
 
 def _index_illustration(args):
-    """Rebuild both derived browse indexes used by Illustration."""
-    from services.illustration_index import rebuild_all
+    """Rebuild only the requested Illustration families and media scopes."""
+    from services.illustration_index import rebuild_all, rebuild_index
 
     project_path = prefs.get("path")
+    kind = getattr(args, "kind", "both")
     media = getattr(args, "media", "movie")
     media_types = (
         ("movie", "gameplay")
@@ -5550,8 +5551,12 @@ def _index_illustration(args):
         else (normalize_media_type(media),)
     )
     for media_type in media_types:
-        results = rebuild_all(project_path, media_type, **({"registry": args.resource_registry} if getattr(args, "resource_registry", None) else {}))
-        for source in ("silhouettes", "engravings"):
+        context = {"registry": args.resource_registry} if getattr(args, "resource_registry", None) else {}
+        results = (
+            rebuild_all(project_path, media_type, **context)
+            if kind == "both" else {kind: rebuild_index(project_path, kind, media_type, **context)}
+        )
+        for source in results:
             result = results[source]
             if result.get("status") != "ready":
                 print(f"✗ {source}: index changed while rebuilding", file=sys.stderr)
@@ -9951,9 +9956,13 @@ def build_parser(*, read_preferences=True):
 
     p_index_illustration = index_sub.add_parser(
         "illustration",
-        help="Rebuild the Silhouette and Engraving browse indexes",
+        help="Rebuild selected Illustration browse indexes",
     )
     p_index_illustration.set_defaults(func=cmd_index)
+    p_index_illustration.add_argument(
+        "--kind", choices=("silhouettes", "engravings", "both"), default="both",
+        help="Resource families to rebuild (default: both)",
+    )
     p_index_illustration.add_argument("--resource-registry", default=None, metavar="DATABASE", help="Explicit resource registry for derived index rebuilding; never adopt or migrate")
     _add_media_arg(p_index_illustration, allow_both=True)
 
@@ -10621,14 +10630,13 @@ def build_parser(*, read_preferences=True):
     )
     p_index_palette_create.add_argument(
         "--thumbnail", action="store_true",
-        help="Extract one foreground/background palette from each Metadata Viewer thumbnail",
+        help="Extract image-only display colours from Catalog thumbnails; no shotlist, annotation or model",
     )
     p_index_palette_create.add_argument(
         "--visualize", action="store_true",
         help=(
-            "Write pre-crop source, palette, semantic-overlay, and diagnostic "
-            "JSON artifacts under outputs/tests/palette (requires --thumbnail; "
-            "cached items still require --force to recompute)"
+            "Run semantic diagnostics under outputs/tests/palette without changing "
+            "display-colour caches (requires --thumbnail and an annotated source image)"
         ),
     )
     p_index_palette_create.add_argument(
@@ -12155,7 +12163,7 @@ def build_parser(*, read_preferences=True):
     p_catalog_set.add_argument("--approved-resource-edit", action="store_true", help="Approve descriptive edits while preserving registered media identity and filename")
     p_index_frame_embed.add_argument("--approved-resource-edit", action="store_true", help="Approve controlled registered frame artifact publication")
     for context_parser in (p_cloud, p_flipbook, p_index_vocabulary, p_index_stats, p_eng_list, p_eng_remove, p_sil_remove, p_eng_doctor, p_sync_fm, p_sil_clear, p_annotate_remove, p_annotate_validate, p_sl_scene_detect, p_eng_review, p_catalog, p_index_frame_embed):
-        context_parser.add_argument("--resource-registry", default=None, metavar="PATH", help="Explicit committed resource registry (legacy defaults remain unchanged)")
+        context_parser.add_argument("--resource-registry", default=None, metavar="PATH", help="Explicit committed resource registry")
     for retirement_parser in (p_sil_clear, p_annotate_remove):
         retirement_parser.add_argument("--apply", action="store_true", help="Request controlled registered execution (currently explicitly deferred)")
     for name in ("project", "cloud", "sync", "segmentation", "shotlist", "mosaic", "flipbook"):

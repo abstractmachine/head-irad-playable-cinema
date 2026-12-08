@@ -57,7 +57,7 @@ class SweepBar(QWidget):
         self.update()
 
     def tick(self) -> None:
-        if self._active:
+        if self._active and self.isVisible():
             # t runs from 0 → 1+STRIPE_RATIO so the stripe fully exits on the right
             self._t += self._STEP
             if self._t > 1.0 + self._STRIPE_RATIO:

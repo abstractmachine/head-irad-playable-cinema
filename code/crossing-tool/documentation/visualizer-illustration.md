@@ -10,6 +10,11 @@ Open it with:
 crossing visualizer illustration
 ```
 
+Explicitly refresh only a changed family with
+`crossing index illustration --media movie --kind silhouettes` (or
+`--kind engravings`). Omitting `--kind` rebuilds both; `--media both` selects
+both movie and gameplay scopes. Browsing never rebuilds these indexes.
+
 ## Layout
 
 ### Left — Thumbnail Grid

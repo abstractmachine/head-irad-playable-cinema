@@ -99,6 +99,15 @@ def _start_illustration_cli(
     )
 
 
+def _start_statistics_cli(project_path: str, output_stream) -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, str(_CLI_PATH), "index", "stats", "--force"],
+        cwd=project_path,
+        stdout=output_stream,
+        stderr=subprocess.STDOUT,
+    )
+
+
 def _start_untyped_audit_cli(
     project_path: str,
     source: str,
@@ -752,7 +761,6 @@ class _MediaItemCell(QWidget):
     def __init__(self, color: str, parent=None) -> None:
         super().__init__(parent)
         self.item: dict = {}
-        self._default_color = color
         self._item_color = color
         self._title = ""
         self._title_is_visible = False
@@ -774,21 +782,6 @@ class _MediaItemCell(QWidget):
         self._hovered = self.underMouse()
         self._title_label.clear()
         self._title_label.hide()
-        rgb = item.get("thumbnail_foreground_rgb")
-        color = self._default_color
-        if (
-            item.get("media_type") == "gameplay"
-            and isinstance(rgb, list)
-            and len(rgb) == 3
-            and all(
-                isinstance(channel, int)
-                and not isinstance(channel, bool)
-                and 0 <= channel <= 255
-                for channel in rgb
-            )
-        ):
-            color = f"rgb({rgb[0]}, {rgb[1]}, {rgb[2]})"
-        self._item_color = color
         self._apply_style()
 
     def update_title_visibility(self) -> None:
@@ -1322,6 +1315,7 @@ class ProjectVisualizer(WindowVisualizer):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._shown_as_project = True
+        self._start_project_columns_load()
 
     def closeEvent(self, event) -> None:
         if self._backup_active:
@@ -1835,13 +1829,21 @@ class ProjectVisualizer(WindowVisualizer):
         )
         buttons_layout.addWidget(self.index_illustrations_btn, 1, 0)
 
-        self.index_all_btn = QPushButton("Index")
+        self.index_statistics_btn = QPushButton("Index Statistics")
+        self.index_statistics_btn.clicked.connect(self._on_index_statistics)
+        self.index_statistics_btn.setStyleSheet(theme.action_button_stylesheet())
+        self.index_statistics_btn.setSizePolicy(
+            QSizePolicy.Expanding, QSizePolicy.Fixed,
+        )
+        buttons_layout.addWidget(self.index_statistics_btn, 1, 1)
+
+        self.index_all_btn = QPushButton("Index All")
         self.index_all_btn.clicked.connect(self._on_index_all)
         self.index_all_btn.setStyleSheet(theme.action_button_stylesheet())
         self.index_all_btn.setSizePolicy(
             QSizePolicy.Expanding, QSizePolicy.Fixed,
         )
-        buttons_layout.addWidget(self.index_all_btn, 1, 1)
+        buttons_layout.addWidget(self.index_all_btn, 2, 0, 1, 2)
         sec.add_widget(self._tools_buttons_widget)
 
         self._tools_loading_bar = SweepBar(self)
@@ -1880,6 +1882,7 @@ class ProjectVisualizer(WindowVisualizer):
             self.thumbnail_palettes_btn,
             self.rebuild_vocabulary_btn,
             self.index_illustrations_btn,
+            self.index_statistics_btn,
             self.index_all_btn,
         ):
             button.setEnabled(False)
@@ -1894,10 +1897,12 @@ class ProjectVisualizer(WindowVisualizer):
         self.thumbnail_palettes_btn.setText("Index Thumbnails")
         self.rebuild_vocabulary_btn.setText("Index Vocabulary")
         self.index_illustrations_btn.setText("Index Illustrations")
-        self.index_all_btn.setText("Index")
+        self.index_statistics_btn.setText("Index Statistics")
+        self.index_all_btn.setText("Index All")
         self.thumbnail_palettes_btn.setEnabled(True)
         self.rebuild_vocabulary_btn.setEnabled(True)
         self.index_illustrations_btn.setEnabled(True)
+        self.index_statistics_btn.setEnabled(True)
         self.index_all_btn.setEnabled(True)
         self.project_browse_btn.setEnabled(True)
 
@@ -2146,6 +2151,22 @@ class ProjectVisualizer(WindowVisualizer):
         self._start_project_columns_load(force=True)
 
     def _on_index_all(self) -> None:
+        self._start_index_queue([
+            ("Movie thumbnails", "thumbnail", "movie"),
+            ("Gameplay thumbnails", "thumbnail", "gameplay"),
+            ("Vocabulary", "vocabulary", None),
+            ("Illustrations", "illustration", None),
+            ("Statistics", "statistics", None),
+        ], self.index_all_btn)
+
+    def _on_index_statistics(self) -> None:
+        self._start_index_queue(
+            [("Statistics", "statistics", None)], self.index_statistics_btn,
+        )
+
+    def _start_index_queue(
+        self, steps: list[tuple[str, str, str | None]], active_button: QPushButton,
+    ) -> None:
         if self._tools_indexing():
             return
 
@@ -2160,14 +2181,9 @@ class ProjectVisualizer(WindowVisualizer):
             _prefs.set("path", project_path)
 
         self._index_all_project_path = project_path
-        self._index_all_queue = [
-            ("Movie thumbnails", "thumbnail", "movie"),
-            ("Gameplay thumbnails", "thumbnail", "gameplay"),
-            ("Vocabulary", "vocabulary", None),
-            ("Illustrations", "illustration", None),
-        ]
+        self._index_all_queue = list(steps)
         self._index_all_errors = []
-        self._begin_tools_indexing(self.index_all_btn)
+        self._begin_tools_indexing(active_button)
         self._index_all_poll_timer.start()
         self._start_next_index_all_cli()
 
@@ -2194,10 +2210,16 @@ class ProjectVisualizer(WindowVisualizer):
                 process = _start_vocabulary_cli(
                     self._index_all_project_path, output,
                 )
-            else:
+            elif kind == "illustration":
                 process = _start_illustration_cli(
                     self._index_all_project_path, output,
                 )
+            elif kind == "statistics":
+                process = _start_statistics_cli(
+                    self._index_all_project_path, output,
+                )
+            else:
+                raise ValueError(f"Unknown Project indexing step: {kind}")
         except Exception as exc:
             output.close()
             self._index_all_errors.append(
@@ -2376,7 +2398,6 @@ class ProjectVisualizer(WindowVisualizer):
         self._column_loading_timer.setInterval(20)
         self._column_loading_timer.timeout.connect(self._tick_column_loading_bars)
 
-        self._start_project_columns_load()
         return w
 
     def _open_media_item_in_shotlist(self, item: dict) -> None:

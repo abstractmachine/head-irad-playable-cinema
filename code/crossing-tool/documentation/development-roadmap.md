@@ -2,6 +2,12 @@
 
 Status baseline: 2026-12-06, supplemented by operator-confirmed R2a/R2b deployment and GUI observations. R2c is source/fixture work, not a new production audit.
 
+Current development authority is [AGENTS.md](../AGENTS.md), the
+[engineering guide](engineering-guide.md) and this roadmap. Completed transitional
+documents under `archive/` are historical records, not active instructions.
+Consult them only when explicitly investigating historical implementation decisions;
+do not revisit, revalidate or execute archived procedures during ordinary development.
+
 ## Completed work
 
 - Stage 2B.3d media-first migration (`media-first-stage-2b3d`): status reported maintenance `open`, phase/status `released`, approval `completed`, workflow `Completed and reopened`. All 669,634 moves, 668,681 transforms and 15 index outputs completed; 668,004 silhouette identities published, 46 excluded. Historical BEST failure text persisted in status; it was previously authenticated as retained historical text, not current graph rejection.
@@ -10,7 +16,7 @@ Status baseline: 2026-12-06, supplemented by operator-confirmed R2a/R2b deployme
 - CLI1: canonical CLI invocation validation is committed, as reported by the operator. Missing/invalid subcommands, required arguments and conditional invocation errors use complete contextual help and exit status 2; operational failures remain distinct.
 - V2.1: Catalog keyboard zoom is operator-verified; the broader V1/V2 GUI confirmations remain separate.
 - V3.1: vocabulary/cached-summary execution-path simplification is implemented and focused-fixture tested (258 passing tests); no later operator confirmation is recorded.
-- R1: [migration-retirement dependency and deletion plan](migration-retirement-plan.md) completed from source and existing reports. No removal implementation or production qualification.
+- R1: [migration-retirement dependency and deletion plan](archive/migration-retirement-plan.md) completed from source and existing reports. No removal implementation or production qualification.
 - R2a: permanent admission detached from completed migration evidence; explicit control-metadata normalization implemented. Focused admission, real publication recovery and unchanged vocabulary tests: 332 passed. Operator reports successful production normalization (`normalized: true`); no additional GUI verification is inferred.
 - R2b: dependency-scoped vocabulary/statistics consumption and publication invalidation implemented; 295 focused tests passed. Production freshness-metadata refresh and ordinary Project/Mosaic operation are operator-confirmed.
 
@@ -31,10 +37,12 @@ IDs below follow the latest agreed roadmap; earlier conversations grouped naviga
 | R2b | Consume persisted indexes with dependency-scoped freshness | Production metadata refresh and GUI operation operator-confirmed |
 | R2c | Delete migration engine/CLI and obsolete legacy support | Complete; 967 focused tests passed |
 | R3 | Permanent compound-label correctness across Silhouette, Engraving, Mosaic and Cloud | Complete; 27 focused tests passed |
-| R4 | Invalid-resource cleanup and historical-remediation retirement | R4a–R4c complete; R4d/e removes seven remediation modules and exclusive workflows; assignment/exclusion guards retained |
-| V3 | Restore fast Mosaic cold startup | Deferred until architectural simplification effects are assessed |
-| V4 | Restore fast Project summary loading | Deferred until architectural simplification effects are assessed |
-| V5 | Palette and Flipbook lazy loading | Deferred until architectural simplification effects are assessed |
+| R4 | Invalid-resource cleanup and historical-remediation retirement | Complete through R4f; current population accepted; do not reopen |
+| V3 | Restore fast Mosaic cold startup | Bounded activation/population repairs in V7; production timing not measured |
+| V4 | Restore fast Project summary loading | R2b operator-confirmed; hidden launcher-hub work removed in V7 |
+| V5 | Palette and Flipbook lazy loading | V7 source preparation complete; implementation is the next assignment |
+| V7 | Loading consistency and unnecessary computational activity | Implemented with focused fixtures; findings below |
+| V7.1 | Explicit Project indexing scopes and thumbnail palette regression | Implemented; no production indexing or cache correction |
 | H2 | Prevent recreation of obsolete catalog roots | Folded into R2 canonical-path cleanup; no production reconciliation |
 | D2 | Incremental documentation modernization | Alongside affected changes |
 | T1 | Misleading retained migration errors in status | Superseded by R2 command-family retirement |
@@ -71,8 +79,8 @@ passed. This confirmation does not change the broader V1/V2 confirmation state.
 
 ### V3 — Mosaic
 
-Deferred. The source execution-path audit is complete; do not repeat it. Assess
-the effects of V3.1 and R2 before undertaking further startup/UI performance work.
+The bounded V7 activation/population repairs below supersede the earlier deferral.
+No production timing or broader startup rewrite is claimed.
 
 Operator: F4 cold startup very slow, fans accelerate during default `<All Titles>` / `<All Shot Types>` / `<All Fields>` / `<A-Z>` vocabulary loading; warm F4 works. Actual GPU/model activity unverified. Measure admission/resource reads, vocabulary merge/facets, GUI row creation/layout and any frame/model work separately. Existing docs describe worker-loaded indexed vocabulary, batched rows and no raw annotation fallback. Restore those properties before designing new infrastructure. Illustration is the fast reference. Keep structured/derived vocabulary and shot-type semantics intact.
 
@@ -119,7 +127,7 @@ production profiling or migration operations.
 
 ### R1–R4 — Architectural retirement and correctness
 
-[R1](migration-retirement-plan.md) separates completed migration execution from
+[R1](archive/migration-retirement-plan.md) separates completed migration execution from
 permanent project identity/locking, registry publication/allocation, atomic writes
 and interrupted ordinary publication recovery. It inventories whole modules,
 embedded branches, CLI/tests and legacy paths with source line estimates.
@@ -130,7 +138,7 @@ receipts/graph journals using existing context/state; narrow vocabulary/summary
 freshness to relevant committed source evidence; remove the migration command
 family/engine and disentangle legacy callers. R2a is implemented, including explicit
 normalization using existing exclusive ownership and atomic control-state writes;
-the operator reports the [production procedure](canonical-admission-normalization.md)
+the operator reports the [production procedure](archive/canonical-admission-normalization.md)
 completed successfully.
 Existing publication journals/recovery and historical assignment/exclusion state
 remain intact.
@@ -149,7 +157,7 @@ Implemented: registered vocabulary checks only committed JSON dependencies;
 statistics consult their relevant commitments and persisted-index/dirty evidence.
 Embedding-only publication no longer invalidates Illustration or marks text-derived
 media resources dirty. Full statistics still depend on embedding inventory.
-The [freshness-metadata conversion](index-freshness-refresh.md) is operator-confirmed
+The [freshness-metadata conversion](archive/index-freshness-refresh.md) is operator-confirmed
 completed. R2c removes the temporary conversion APIs and historical token/stamp
 reconstruction. No obsolete-token fallback is retained in ordinary reads.
 
@@ -173,10 +181,9 @@ operator-confirmed.
 
 These are qualitative operator observations, not instrumented performance
 measurements. The remaining Mosaic issue concerns inconsistent activation/loading,
-not the previously identified corpus-wide source authentication. Defer further
-visualizer performance work until migration and historical-remediation retirement
-are complete. Trace existing execution paths and reuse working mechanisms before
-considering additional workers, caches or loading abstractions.
+not the previously identified corpus-wide source authentication. V7 addresses
+source-demonstrated activation/population inconsistencies below; no new cache,
+worker manager or loading abstraction is introduced.
 
 ### R2c — Physical migration retirement
 
@@ -195,7 +202,7 @@ Changed Python files compile and permanent CLI/services import without retired
 modules. This is fixture verification, not a full regression suite or R2c GUI
 confirmation. No production access or index refresh is required or performed.
 
-See the [retirement inventory](migration-retirement-plan.md) for retained permanent
+See the [retirement inventory](archive/migration-retirement-plan.md) for retained permanent
 contracts and precise R3/R4 historical dependencies. No production resource or
 historical evidence deletion, index rebuild or visualizer lifecycle change is
 included.
@@ -232,7 +239,7 @@ No production evidence was read, reconciled or deleted in R3.
 
 ### R4a — Bounded cleanup planning
 
-Source-only [cleanup and code-removal plan](historical-remediation-retirement-plan.md)
+Source-only [cleanup and code-removal plan](archive/historical-remediation-retirement-plan.md)
 completed. Recorded audit categories are questionable/unverifiable, not automatic
 confirmed-invalid deletion authority; exact populations await an operator-approved
 narrow evidence query. Canonical physical retirement is not implemented: location
@@ -278,7 +285,7 @@ rebuild or corpus traversal was performed for removal verification.
 ### R4d/e — Historical remediation implementation retired
 
 Removed all seven whole-module candidates from the
-[retirement inventory](historical-remediation-retirement-plan.md): semantic
+[retirement inventory](archive/historical-remediation-retirement-plan.md): semantic
 provenance import, canonical-search audit/import, recheck, archive planner/executor
 and archive-reference compatibility. Their exclusive CLI registrations/handlers,
 tests and current documentation are removed. Silhouette curation retains ordinary
@@ -353,17 +360,148 @@ recorded assignment/exclusion guards, CLI errors, navigation and removal/recover
 
 ### V4 — Project
 
-Deferred pending assessment of V3.1/R2 effects. Existing findings remain context,
+R2b loading is operator-confirmed above. V7 prevents hidden launcher hubs from
+starting unrelated dashboard workers. Existing earlier findings remain context,
 not an instruction to repeat the completed audit.
 
 Operator: Shots and Vocabulary columns load more slowly than before migration. Other navigation works. Trace cached corpus statistics and vocabulary readers and repeated admission/freshness work. No automatic rebuild or annotation traversal. Show unavailable/stale states honestly and keep GUI responsive. Compare with fast Illustration summary columns.
 
 ### V5 — Palette and Flipbook
 
-Deferred pending assessment of architectural simplification. No Palette rendering
-or visualizer loading changes are included in R1/R2.
+Prepared by V7; substantial implementation remains deferred to the next assignment.
+No Palette/Flipbook loading or rendering changes are included in V7.
 
 Operator: F8/F9 slow; Palette can hang. Inspect initialization, selected-title loading, grid creation, thumbnails and any eager work. Defer inactive/unselected work; use bounded workers and incremental or virtualized views. Preserve existing palette/motif semantics and exports. No implicit generation.
+
+### V7 — Loading consistency and bounded compute inspection
+
+Implemented ordinary development only; no production access, profiling, index
+rebuild, generation, inference or historical work.
+
+- CLI2: `index illustration --kind {silhouettes,engravings,both}` defaults to
+  `both`. Existing `rebuild_all` still shares annotation lookup for both families;
+  single-family requests call existing `rebuild_index`. Media selection remains
+  independent. Obsolete resource-registry help wording is removed.
+- Cloud and Segmentation empty browser canvases now paint only their normal grey
+  background. Loading/error/Inspector messages are unchanged.
+- Mosaic activation paths are documented in [Mosaic](visualizer-mosaic.md#activation-and-loading-lifecycle).
+  Standalone and F4 reach the same window and show-time workers; shared raising
+  does not reload. Explicit Project field/type navigation still changes scope.
+  Sort/zoom/geometry/section preferences are restored, not invented persisted
+  title/field/query preferences. Retained windows preserve their live controls.
+- Demonstrated GUI-thread work: vocabulary rows were hidden with layout disabled,
+  built in zero-delay batches, then all revealed/laid out at once. Batches now keep
+  layout/painting enabled and yield with a positive timer interval. Completed
+  content is retained; interrupted loads restart on reopen, with stale delivery
+  rejected. Mosaic's animation timer pauses while hidden and stops on close.
+- F4 without an existing Project creates a hidden launcher hub. Previously its
+  constructor started one dashboard worker plus its sweep timer, competing with
+  the requested browser. Now a never-shown hub starts **zero** dashboard workers;
+  the first actual Project show starts **one**, without restarting on raise.
+- Shared SweepBar skips hidden animation/update requests. It paints a two-pixel
+  strip at owner-driven intervals (usually 20 ms), not the full browser. Other
+  owners' hidden timers may still wake; no new timer-management system is added.
+
+These are source-established mechanisms and fixture behavior, not a measured
+attribution of the operator's exact two-second delay. Title metadata/combo work
+still runs synchronously; large vocabulary row construction remains GUI work.
+Worker JSON reads/merge/sort can compete for CPU/GIL even without inference.
+
+**Compute findings.** The inspected Project/Mosaic/Cloud/Illustration/Palette/
+Flipbook opening paths do not call model loaders, CUDA discovery, segmentation,
+embedding inference or BEST generation. Project lists local model filenames,
+not model weights. Mosaic reads persisted vocabulary/Illustration facets; query
+BEST is an explicit Search-worker branch. Cloud generation is explicit CPU word
+layout/rendering. Illustration browsing uses indexed pages and image thumbnails;
+its 400 ms generation-button and 2 s batch-count timers start only on explicit
+generation. Palette's generation worker loads configured models, and its manual
+segmentation worker loads SAM, only when requested. Its ordinary frame listing
+uses deterministic BEST paths and existence checks, not BEST computation.
+Flipbook joins existing annotations/palettes/motifs and paints text/colours.
+Book's 40 ms spinner is generation-scoped; its rendering is CPU/PDF/image work.
+OpenCV/NumPy/PIL imports or Qt graphics/compositing are not evidence of inference.
+Sync's configured live-model activity remains intentional and unchanged.
+
+Physical fan attribution is unresolved: no workstation measurements were made.
+If needed, agree on one ten-second normal activation sample: per-process/thread
+CPU (`pidstat -u -t -p PID 1 10`) alongside GPU process activity
+(`nvidia-smi pmon -c 10 -s um`, where supported), including compositor/other-process
+activity. Correlate PIDs before attributing GPU work to Crossing; GPU utilization
+alone does not establish AI inference. No animation A/B test is requested.
+
+**Smallest V5 follow-up (reuse first).**
+
+| Visualizer | Current bounded findings | Next implementation |
+|---|---|---|
+| Palette | Constructor queues `_load_films` at zero delay; this is still GUI work and not a paint guarantee. It reads metadata, selects the first title, synchronously loads review/shotlist/frame existence state, builds every frame cell, and decodes selected-frame/previews. Grid images decode lazily during paint, but full pixmaps are smooth-scaled on each paint. Other titles' frames are not eagerly loaded. | Start selected-title data retrieval after showing, using existing QThread/request-ID cancellation conventions. Keep `AspectGridWidget`, selection and scrub semantics; populate a bounded page/batches as Illustration does. Use shared `ThumbnailManager`/`ThumbnailLoader` for current-page QImages and selected previews rather than decoding in paint. Do not initialize models. |
+| Flipbook | Constructor synchronously reads title metadata and checks annotation paths for every title, then loads only the first title's annotation/palette/motif/shotlist join. `_ensure_loaded` already retains per-title data. Every page becomes a QWidget synchronously. Pages are text/colour, not image thumbnails; `processEvents()` is in explicit PDF export, not startup. | Defer title discovery and the selected-title join through existing workers; keep `_ensure_loaded`'s selected-title semantics and add stale-result guards. Reuse bounded population/`AspectGridWidget`, not an image loader for text pages. Preserve motif editing and PDF export. |
+
+Both currently start at the first title; only geometry/zoom and existing UI
+preferences are persisted, not a stored title/frame selection. Retain live
+selection when reopening. Illustration's indexed pages/lazy tabs and Book's
+composition of `IllustrationBrowser`/`EngravingSource` are working references;
+reuse their selection-scoped loading, not a new lazy-loading architecture.
+
+**Verification:** 160 focused CLI/Qt/worker-lifecycle tests passed in 7.71 seconds;
+Python syntax and whitespace checks passed. A broader Project selection exposed
+the existing `test_refresh_corpus_stats_cache_writes_and_load_reads_it_back`
+fixture's missing canonical registry. It fails identically with the committed
+statistics service; that unrelated fixture is unchanged. Implementation:
+43 lines added / 35 deleted; tests: 166 added / 5 deleted.
+
+### V7.1 — Project indexing scopes and thumbnail palette regression
+
+Implemented with temporary fixtures only. The former generic Index queued four
+CLI invocations (movie thumbnails, gameplay thumbnails, vocabulary, Illustration)
+but **zero** statistics refreshes. Thus attempting to repair `STATS STALE` invoked
+unrelated thumbnail analysis and still omitted the needed cache publication.
+Index Statistics now dispatches exactly one `index stats --force` invocation.
+The existing batch is named Index All, retains its four steps and adds Statistics
+last (five CLI invocations). These are source-established counts, not production
+measurements. The existing subprocess queue, polling, error log and column worker
+are reused; no indexing manager is added.
+
+Thumbnail extraction incorrectly required semantic categories: movie posters
+were rejected because they have no per-image shot annotation; gameplay thumbnail
+annotation lookup required the source video timestamp and shotlist. Ordinary
+thumbnail extraction now uses bounded Pillow quantization and existing NumPy
+perceptual ranking/colour-output helpers. Cinematic BEST-frame semantic extraction
+is unchanged and still fails explicitly on missing semantic input/model results.
+Explicit thumbnail semantic diagnostics do not write display-colour caches.
+No shotlist or annotation is generated for incomplete media.
+
+The original colour trace identified a gameplay-only dependency on cached
+`thumbnail.foreground.rgb`. The operator's final design correction supersedes the
+earlier decision to retain that mapping: all movie and gameplay rectangles now
+share the established neutral grey movie rendering. The palette lookup helper,
+per-item RGB statistics field and renderer override are removed. Layout,
+typography, proportions, selection and hover behavior are preserved.
+
+No palette artifacts are regenerated or deleted. Earlier proposed cache
+correction/quarantine is unnecessary and withdrawn. Index Statistics, Index All
+and the other V7.1 indexing scopes are unchanged. No palette methodology changes
+are included in this final correction; future work returns to visualizer loading.
+
+Initial V7.1 verification: **136 focused tests passed in 3.13 seconds**, including real
+temporary statistics publication without shotlists/unrelated generation,
+image-only movie/gameplay thumbnails without annotations, semantic requirements,
+diagnostic non-publication, Project action dispatch/failure handling and cached
+colour rendering. Syntax and whitespace checks passed. V7.1 implementation:
+**122 lines added / 81 deleted**; tests: **228 added / 81 deleted**, excluding
+pre-existing V7/archive work and documentation.
+
+The figures above describe the initial V7.1 implementation, before the final
+neutral-grey correction.
+
+Final correction verification: **72 focused tests passed** in two bounded
+foreground runs (70 in 2.08 seconds; 2 persisted-palette fixtures in 0.10 seconds).
+Coverage includes neutral pixels for both media types, unchanged palette bytes,
+no palette retrieval, media-item layout/title/interaction behavior and preserved
+indexing scopes. Syntax and whitespace checks passed. Correction-only
+implementation delta: **2 lines added / 49 deleted**, excluding tests and
+documentation. Source-established dashboard palette reads fall from one per
+gameplay item to zero; movie reads remain zero. No production operations or
+automatic commit.
 
 ### H2 — Legacy roots
 
@@ -381,6 +519,6 @@ Illustration/F7, Book/F10 and Sync/F12 open quickly; preserve them. Catalog via 
 D2: `commands.md`, `project.md`, `mcp.md`, `source.md`, archive and individual visualizer docs contain mixed historical/current descriptions. Update affected sections with verified code, not a wholesale rewrite.
 
 T1/T2 are superseded by R2 deletion of migration status/finalization machinery;
-do not optimize or requalify the completed workflow. V3/V4/V5 remain deferred
-until architectural simplification effects can be assessed with separately
+do not optimize or requalify the completed workflow. V7's bounded repairs and
+V5 follow-up preparation are recorded above; broader performance work requires separately
 agreed, bounded verification.

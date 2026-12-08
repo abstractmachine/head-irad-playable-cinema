@@ -7,6 +7,57 @@ from unittest.mock import Mock
 from visualizers import launcher
 
 
+@pytest.mark.parametrize("canvas_type", ["cloud", "segmentation"])
+def test_empty_browser_canvas_is_uniform_neutral_background(canvas_type):
+    from PyQt5.QtWidgets import QApplication
+    from PyQt5.QtGui import QColor
+    from styles import theme
+
+    app = QApplication.instance() or QApplication([])
+    if canvas_type == "cloud":
+        from visualizers.cloud_visualizer import _CloudCanvas
+        canvas = _CloudCanvas()
+    else:
+        from visualizers.segmentation_visualizer import _CanvasWidget
+        canvas = _CanvasWidget()
+    canvas.resize(420, 320)
+    image = canvas.grab().toImage()
+    background = QColor(theme.CANVAS_BG)
+    assert all(image.pixelColor(x, y) == background
+               for y in range(image.height()) for x in range(image.width()))
+    canvas.close()
+    canvas.deleteLater()
+    app.processEvents()
+
+
+def test_sweep_bar_does_not_animate_or_schedule_paints_while_hidden(monkeypatch):
+    from PyQt5.QtWidgets import QApplication
+    from visualizers.components.sweep_bar import SweepBar
+
+    app = QApplication.instance() or QApplication([])
+    bar = SweepBar()
+    bar.start()
+    update = Mock()
+    monkeypatch.setattr(bar, "update", update)
+    bar.tick()
+    assert bar._t == 0
+    update.assert_not_called()
+    bar.show()
+    app.processEvents()
+    bar.tick()
+    assert bar._t > 0
+    assert update.called
+    bar.hide()
+    update.reset_mock()
+    phase = bar._t
+    bar.tick()
+    assert bar._t == phase
+    update.assert_not_called()
+    bar.close()
+    bar.deleteLater()
+    app.processEvents()
+
+
 @pytest.mark.parametrize(
     "platform, session, desktop, display, override, expected",
     [

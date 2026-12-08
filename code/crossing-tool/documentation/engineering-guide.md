@@ -17,7 +17,7 @@ Engraving backends (OpenAI and local Qwen) remain independent implementations sh
 - Visualizer framework, navigation and shared components: §§3–6; `inspector-grid.md`, `visualizers.md`, `shortcuts.md`.
 - Project and Mosaic performance: `visualizer-project.md`, `visualizer-mosaic.md`; Illustration reference: `visualizer-illustration.md` (indexed facets, visible pages, lazy tabs, worker cancellation). Cached statistics and vocabulary are read-only on browsing; no hidden rebuilds. Preserve canonical/derived vocabulary distinction and shot-type-conditioned Illustration facets.
 - Data and CLI/MCP: §§7–9, `commands.md`, `project.md`, `mcp.md`. These documents mix historical and current descriptions; `source.md` is known stale.
-- Architectural retirement: [retirement inventory](migration-retirement-plan.md), [completed R2a record](canonical-admission-normalization.md) and [completed R2b record](index-freshness-refresh.md). R3/R4 remain separate.
+- Historical reference only: [retirement inventory](archive/migration-retirement-plan.md), [completed R2a record](archive/canonical-admission-normalization.md), [completed R2b record](archive/index-freshness-refresh.md) and [remediation retirement record](archive/historical-remediation-retirement-plan.md). These are archived records, not active engineering instructions. Consult only when explicitly investigating historical implementation decisions; do not revisit, revalidate or execute archived procedures during ordinary development. AGENTS.md, this guide and the roadmap remain authoritative for current development.
 - Tests and prior engineering decisions: §§10–15. Old mandatory full-suite rules are superseded by AGENTS.md. Historical audit and backup procedures are not ordinary development prerequisites.
 
 ---
@@ -233,7 +233,7 @@ Builders recheck dependencies before index publication. Ordinary loaders neither
 refresh freshness metadata nor rebuild contents.
 
 Old tokens are stale, not a second accepted token scheme.
-The [one-time metadata conversion](index-freshness-refresh.md) is operator-confirmed
+The [one-time metadata conversion](archive/index-freshness-refresh.md) is operator-confirmed
 completed and its implementation retired. Actual dependency changes require an
 explicit existing rebuild command, not historical token reconstruction.
 
@@ -296,8 +296,8 @@ before-images and ordinary interrupted-publication recovery. Reads require a
 committed source; an absent optional destination is not permission to consume
 uncommitted payloads.
 
-The [R2a conversion](canonical-admission-normalization.md) and
-[R2b conversion](index-freshness-refresh.md) are operator-confirmed completed.
+The [R2a conversion](archive/canonical-admission-normalization.md) and
+[R2b conversion](archive/index-freshness-refresh.md) are operator-confirmed completed.
 Their functions, reserved scope and historical freshness reconstruction are
 retired. No replacement conversion layer exists. Current registered producers
 and discovery use media-first destinations and exact current publication paths;
@@ -417,6 +417,46 @@ because `WindowVisualizer` is deliberately kept generic. Don't treat this as a s
 canonical pattern — it's a one-off, documented exception for one visualizer's specific
 visual requirement.
 
+### Responsive browsing and activation
+
+Opening Project, Mosaic, Cloud, Illustration, Palette or Flipbook is browsing:
+never implicitly generate resources, initialize unrelated models, compute BEST
+frames or rebuild indexes. Show the responsive shell before potentially expensive
+browser population; load only resources required by the current selection and
+operation. Locate the working equivalent in Illustration/Book before introducing
+loading or interaction code; repair/reuse its workers, thumbnail loading, lazy
+tabs, request guards and bounded population rather than adding a parallel framework.
+
+Treat index I/O/JSON/sorting, image decoding/scaling, GUI widget construction/layout
+and Qt/compositor rendering as separate costs. A background service does not make
+its GUI result slot asynchronous. Avoid hiding an unbounded table with layout
+disabled until a single final reveal. Yield between bounded row batches.
+
+Raise is not reload. Retained closed windows must resume interrupted work without
+discarding completed content or selection (Book and Catalog illustrate this).
+Hidden Project launcher hubs must not start dashboard data workers. Stop loading
+indicators on completion/error/cancellation and pause window-owned animation timers
+while hidden. Shared `SweepBar.tick()` ignores invisible bars; its painting is
+confined to its two-pixel strip, not a request to repaint the entire window.
+External owner timers may still wake while hidden unless explicitly paused.
+
+Project indexing scopes remain explicit: Statistics dispatches only
+`index stats --force`; Vocabulary and Illustrations rebuild their own indexes;
+Thumbnails computes only image-derived display colours; Index All names the
+intentional sequence and runs Statistics last. Reuse the existing subprocess
+queue, polling, error reporting and dashboard worker, not a new indexing manager.
+Cached statistics can become stale from Illustration revisions without the text
+vocabulary index itself becoming dirty.
+
+Metadata/Catalog thumbnails are not annotated cinematic BEST frames. Their display
+colours use Pillow/NumPy and existing perceptual colour helpers without shotlists
+or models. Semantic shot palettes retain annotation/segmentation requirements.
+Explicit semantic thumbnail diagnostics do not publish display caches. Project's
+movie and gameplay rectangles both use the established neutral grey rendering.
+Their media-item payloads do not include thumbnail foreground RGB, and dashboard
+loading does not retrieve thumbnail palettes. Preserve existing palette artifacts;
+no palette extraction, regeneration or deletion is required for Project styling.
+
 **When NOT to use this hierarchy**: a genuinely non-inspector splitter pane (e.g. a
 video/table side panel with no scrollable-tab structure) is a plain widget added via
 `create_side_panels()`, not forced into a `TabPanel`. An editable table
@@ -471,6 +511,22 @@ before writing anything that "feels shared."
 ---
 
 ## 5. Shared UI principles
+
+### Preserve established visual design
+
+The visual appearance and interaction design of Crossing are intentional design decisions made by the operator.
+
+Performance optimization, refactoring, bug fixes and architectural simplification must preserve existing visual and interaction behavior unless a design change is explicitly requested.
+
+Do not opportunistically redesign interfaces, change colours, spacing, typography, layouts, rendering conventions or interaction patterns.
+
+Before correcting a visual regression, establish the intended behavior from existing implementations, shared styles, documentation and Git history.
+
+Distinguish rendering defects from incorrect source or derived data.
+
+Reuse established visual components and styles rather than introducing local alternatives.
+
+When the intended design is ambiguous, report the ambiguity instead of making an unsolicited design decision.
 
 - **Tab** — hide/show the Inspector (and any side panels, if the visualizer has them).
 - **Shift+Tab** — toggle real OS fullscreen (`showFullScreen()`/`showNormal()`).

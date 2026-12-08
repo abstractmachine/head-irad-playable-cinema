@@ -25,6 +25,45 @@ def test_parser_exposes_index_stats_force_flag():
     assert args.force is True
 
 
+def test_statistics_refresh_without_shotlists_does_not_generate_other_resources(
+    tmp_path, monkeypatch, capsys,
+):
+    from tool.project_access import enroll
+    import services.corpus_stats as stats_mod
+
+    enroll(tmp_path, approved=True)
+    metadata_dir = tmp_path / "data" / "metadata"
+    metadata_dir.mkdir(parents=True, exist_ok=True)
+    for media_type in ("movie", "gameplay"):
+        (metadata_dir / f"{media_type}.json").write_text(json.dumps({
+            "media": [{"filename": f"{media_type}.mp4", "media_id": "game_test" if media_type == "gameplay" else "tmdb_1"}],
+        }))
+    monkeypatch.setattr(cli.prefs, "get", lambda *_args: str(tmp_path))
+    monkeypatch.setattr(stats_mod, "load_vocabulary_index", lambda *_args, **_kwargs: {"meta": {"total_tokens": 0}})
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("Statistics refresh triggered unrelated generation")
+    for target in (
+        "data.palette.create_thumbnail_palette",
+        "data.palette.create_palette_for_movie",
+        "services.vocabulary_index.build_vocabulary_index",
+        "services.derived_vocabulary.build_derived_vocabulary",
+        "services.illustration_index.rebuild_all",
+        "services.illustration_index.rebuild_index",
+        "data.shotlist.write_shotlist",
+        "data.palette._load_palette_segmenter",
+    ):
+        monkeypatch.setattr(target, forbidden)
+
+    cli._index_stats(Namespace(json=True, verbose=False, force=True))
+    stats = json.loads(capsys.readouterr().out)
+    assert stats["movie_videos"] == stats["gameplay_videos"] == 1
+    assert stats["annotated_shots"] == stats["shotlists"] == 0
+    assert corpus_stats_cache_path(str(tmp_path)).is_file()
+    assert not list((tmp_path / "data" / "shotlists").rglob("*.csv"))
+    assert not (tmp_path / "data" / "palettes").exists()
+
+
 def test_parser_index_stats_force_defaults_to_false():
     args = cli.build_parser().parse_args(["index", "stats"])
 

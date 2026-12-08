@@ -12,8 +12,9 @@ Thumbnail palettes use canonical media identity::
 
 For each shot in a film the best-frame PNG (written by ``crossing annotate
 frame``) is loaded and analysed using the figure-ground palette pipeline.
-Thumbnail palettes run that same pipeline once on the exact image resolved by
-the Metadata Viewer.
+Thumbnail display palettes use bounded image-only quantization on the exact
+Catalog image. They need no shot annotation, shotlist or model. Explicit semantic
+thumbnail diagnostics remain separate and never publish display palettes.
 
 Algorithm — semantic figure
 ---------------------------
@@ -99,6 +100,7 @@ _FIG_N_PALETTE  = 4     # palette entries kept per region
 
 PALETTE_SCHEMA_VERSION = 2
 PALETTE_ANALYSIS_VERSION = "semantic-v1"
+THUMBNAIL_ANALYSIS_VERSION = "thumbnail-v1"
 
 # VIAN-style colour reduction: SEEDS superpixels become Ward representatives.
 _SEEDS_TARGET_SUPERPIXELS = 1024
@@ -1410,40 +1412,59 @@ def _thumbnail_source_fingerprint(project_path: str, source_path: Path) -> dict:
     }
 
 
-def _semantic_input_fingerprint(annotation: dict | None) -> dict:
-    """Return the normalized semantic input and its deterministic digest."""
-    foreground_mode, category_concepts = _semantic_selection(annotation)
-    semantic_input = {
-        "foreground_mode": foreground_mode,
-        "categories": [
-            {"category": category, "concepts": concepts}
-            for category, concepts in category_concepts
-        ],
-    }
-    encoded = json.dumps(
-        semantic_input, ensure_ascii=True, separators=(",", ":"), sort_keys=True
-    ).encode("utf-8")
-    return {
-        **semantic_input,
-        "sha256": hashlib.sha256(encoded).hexdigest(),
-    }
-
-
 def _thumbnail_cache_is_current(
     cache: dict,
     source_image: dict,
-    semantic_input: dict,
 ) -> bool:
     cached_source = cache.get("source_image", {})
-    cached_semantic_input = cache.get("semantic_input", {})
     return (
         cache.get("schema_version") == PALETTE_SCHEMA_VERSION
-        and cache.get("analysis_version") == PALETTE_ANALYSIS_VERSION
-        and cache.get("method") == "semantic-figure"
+        and cache.get("analysis_version") == THUMBNAIL_ANALYSIS_VERSION
+        and cache.get("method") == "thumbnail-quantized"
         and cached_source.get("path") == source_image.get("path")
         and cached_source.get("sha256") == source_image.get("sha256")
-        and cached_semantic_input.get("sha256") == semantic_input.get("sha256")
     )
+
+
+def _extract_thumbnail_colours(image_path: Path) -> tuple[dict, dict, dict]:
+    """Image-only display colours, not semantic cinematic foreground/background."""
+    from PIL import Image
+
+    try:
+        with Image.open(image_path) as source:
+            image = source.convert("RGB")
+            image.thumbnail((64, 64), Image.Resampling.LANCZOS)
+        quantized = image.quantize(colors=8, method=Image.Quantize.MEDIANCUT)
+    except (OSError, ValueError) as exc:
+        raise PaletteAnalysisError(
+            f"Thumbnail source image could not be analyzed: {exc}"
+        ) from exc
+    counts = quantized.getcolors()
+    if not counts:
+        raise PaletteAnalysisError("Thumbnail quantization produced no colours")
+    colours = np.asarray(quantized.getpalette(), dtype=np.uint8).reshape(-1, 3)
+    rgb = np.asarray([colours[index] for _, index in counts])
+    areas = np.asarray([count for count, _ in counts])
+    lab = _rgb_to_lab(rgb)
+    weights = _perceptual_weights(lab, areas) * areas
+    candidates = [
+        {
+            "rgb": colour.tolist(),
+            "lab": value.tolist(),
+            "luminance": round(float(value[0]) / 100, 3),
+            "chroma": round(float(np.hypot(value[1], value[2])) / 100, 3),
+            "weight": float(weight),
+            "size": int(area),
+        }
+        for colour, value, weight, area in zip(rgb, lab, weights, areas)
+    ]
+    foreground = _region_info_from_candidates(
+        sorted(candidates, key=lambda item: item["weight"], reverse=True), int(areas.sum()),
+    )
+    background = _region_info_from_candidates(
+        sorted(candidates, key=lambda item: item["size"], reverse=True), int(areas.sum()),
+    )
+    return foreground, background, {"method_used": "thumbnail-quantized", "segmentation_used": False}
 
 
 def _semantic_cache_is_current(cache: dict | None) -> bool:
@@ -2028,7 +2049,7 @@ def create_thumbnail_palette(
     verbose: bool = False,
     visualize: bool = False,
 ) -> dict:
-    """Extract a thumbnail palette and optionally write diagnostic artifacts."""
+    """Publish display colours, or run explicit non-publishing semantic diagnostics."""
     try:
         return _create_thumbnail_palette(
             project_path,
@@ -2096,27 +2117,12 @@ def _create_thumbnail_palette(
         )
 
     source_image = _thumbnail_source_fingerprint(project_path, source_path)
-    annotation = _resolve_thumbnail_annotation(
-        project_path, filename, media_type, media_id, metadata
-    )
-    semantic_input = _semantic_input_fingerprint(annotation)
     cache_path = get_thumbnail_palette_path(project_path, media_id, media_type)
     existing = load_thumbnail_palette(project_path, media_id, media_type)
-    if existing is not None and not force:
-        if not _semantic_cache_is_current(existing):
-            raise FileExistsError(
-                f"Legacy thumbnail palette cache exists: {cache_path}\n"
-                "  Pass --force to replace it with semantic analysis."
-            )
-        if _thumbnail_cache_is_current(existing, source_image, semantic_input):
+    if existing is not None and not force and not visualize:
+        if _thumbnail_cache_is_current(existing, source_image):
             if verbose:
-                note = (
-                    "; diagnostics require --force"
-                    if visualize else ""
-                )
-                print(
-                    f"  skip  {filename}: thumbnail palette already cached{note}"
-                )
+                print(f"  skip  {filename}: thumbnail palette already cached")
             return {
                 "filename": filename,
                 "media_id": media_id,
@@ -2126,18 +2132,20 @@ def _create_thumbnail_palette(
                 "cached": True,
             }
         if verbose:
-            print(f"  stale {filename}: thumbnail image changed — regenerating")
+            print(f"  stale {filename}: thumbnail image or extraction method changed — regenerating")
 
     diagnostic_capture = {} if visualize else None
-    extraction_kwargs = {
-        "annotation": annotation,
-        "segmenter": _load_palette_segmenter(project_path, verbose),
-    }
-    if diagnostic_capture is not None:
-        extraction_kwargs["diagnostic_capture"] = diagnostic_capture
-    foreground, background, diagnostics = _extract_fg_bg_full(
-        source_path, **extraction_kwargs
-    )
+    if visualize:
+        annotation = _resolve_thumbnail_annotation(
+            project_path, filename, media_type, media_id, metadata,
+        )
+        foreground, background, diagnostics = _extract_fg_bg_full(
+            source_path, annotation=annotation,
+            segmenter=_load_palette_segmenter(project_path, verbose),
+            diagnostic_capture=diagnostic_capture,
+        )
+    else:
+        foreground, background, diagnostics = _extract_thumbnail_colours(source_path)
     identity = {
         "media_id": media_id,
         "media_type": media_type,
@@ -2148,12 +2156,11 @@ def _create_thumbnail_palette(
     }
     document = {
         "schema_version": PALETTE_SCHEMA_VERSION,
-        "analysis_version": PALETTE_ANALYSIS_VERSION,
+        "analysis_version": THUMBNAIL_ANALYSIS_VERSION,
         "media": identity,
         "source": "thumbnail",
         "source_image": source_image,
-        "semantic_input": semantic_input,
-        "method": "semantic-figure",
+        "method": "thumbnail-quantized",
         "created_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
         "thumbnail": {
             "foreground": foreground,
@@ -2161,13 +2168,11 @@ def _create_thumbnail_palette(
             "diagnostics": diagnostics,
         },
     }
-    save_thumbnail_palette(
-        project_path,
-        media_id,
-        media_type,
-        document,
-        force=cache_path.exists() or force,
-    )
+    if not visualize:
+        save_thumbnail_palette(
+            project_path, media_id, media_type, document,
+            force=cache_path.exists() or force,
+        )
     diagnostic_files = []
     if diagnostic_capture is not None:
         diagnostic_files = _write_palette_diagnostic_success(
@@ -2180,7 +2185,7 @@ def _create_thumbnail_palette(
             diagnostics,
             diagnostic_capture,
         )
-        if verbose:
+        if verbose and not visualize:
             print(
                 f"  → diagnostics  "
                 f"{_palette_diagnostic_dir(project_path).relative_to(project_path)}"

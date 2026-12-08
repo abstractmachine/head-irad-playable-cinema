@@ -370,7 +370,6 @@ class _CloudCanvas(QWidget):
         self._source: Optional[QPixmap] = None   # native-resolution image
         self._scaled: Optional[QPixmap] = None   # cached fit-to-current-size scan
         self._scaled_size = None
-        self._placeholder = "No cloud generated yet."
 
     def set_image(self, pixmap: QPixmap) -> None:
         """Set the native-resolution source image and repaint."""
@@ -390,8 +389,6 @@ class _CloudCanvas(QWidget):
         try:
             p.fillRect(self.rect(), QColor(theme.CANVAS_BG))
             if self._source is None:
-                p.setPen(QColor(theme.TEXT_DIM))
-                p.drawText(self.rect(), Qt.AlignCenter, self._placeholder)
                 return
             size = self.size()
             if self._scaled is None or self._scaled_size != size:

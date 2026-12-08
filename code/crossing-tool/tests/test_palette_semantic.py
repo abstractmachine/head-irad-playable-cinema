@@ -253,12 +253,13 @@ def test_semantic_selection_is_deterministic():
     assert first[3].calls == second[3].calls
 
 
-def test_thumbnail_and_best_frame_pass_annotations_to_shared_extractor(
+def test_only_best_frame_passes_annotation_to_semantic_extractor(
     monkeypatch, tmp_path,
 ):
     annotation = _annotation(humans=["man"])
     image_path = tmp_path / "source.jpg"
-    image_path.write_bytes(b"source")
+    from PIL import Image
+    Image.new("RGB", (16, 16), (40, 60, 80)).save(image_path)
     calls = []
 
     def extract(path, *, annotation, segmenter):
@@ -308,15 +309,11 @@ def test_thumbnail_and_best_frame_pass_annotations_to_shared_extractor(
 
     assert calls == [
         (image_path, annotation, segmenter),
-        (image_path, annotation, segmenter),
     ]
 
 
 def test_legacy_thumbnail_cache_is_not_current_semantic_analysis():
     source = {"path": "thumbnail.jpg", "sha256": "same"}
-    semantic_input = palette_mod._semantic_input_fingerprint(
-        _annotation(humans=["man"])
-    )
     legacy = {
         "schema_version": 1,
         "source": "thumbnail",
@@ -324,9 +321,7 @@ def test_legacy_thumbnail_cache_is_not_current_semantic_analysis():
         "method": "figure",
     }
 
-    assert palette_mod._thumbnail_cache_is_current(
-        legacy, source, semantic_input
-    ) is False
+    assert palette_mod._thumbnail_cache_is_current(legacy, source) is False
 
 
 def test_legacy_best_frame_cache_is_not_current_semantic_analysis():
@@ -339,44 +334,32 @@ def test_legacy_best_frame_cache_is_not_current_semantic_analysis():
     assert palette_mod._semantic_cache_is_current(legacy) is False
 
 
-def test_semantic_thumbnail_cache_is_current_for_same_source():
+def test_semantic_thumbnail_cache_is_not_a_display_palette():
     source = {"path": "thumbnail.jpg", "sha256": "same"}
-    semantic_input = palette_mod._semantic_input_fingerprint(
-        _annotation(humans=["man"])
-    )
     semantic = {
         "schema_version": palette_mod.PALETTE_SCHEMA_VERSION,
         "analysis_version": palette_mod.PALETTE_ANALYSIS_VERSION,
         "source": "thumbnail",
         "source_image": source,
-        "semantic_input": semantic_input,
         "method": "semantic-figure",
     }
 
-    assert palette_mod._thumbnail_cache_is_current(
-        semantic, source, semantic_input
-    ) is True
+    assert palette_mod._thumbnail_cache_is_current(semantic, source) is False
 
 
-def test_semantic_thumbnail_cache_is_stale_when_annotation_changes():
+def test_thumbnail_display_cache_freshness_uses_image_not_annotation():
     source = {"path": "thumbnail.jpg", "sha256": "same"}
-    cached_input = palette_mod._semantic_input_fingerprint(
-        _annotation(humans=["man"])
-    )
-    current_input = palette_mod._semantic_input_fingerprint(
-        _annotation(animals=["horse"])
-    )
     semantic = {
         "schema_version": palette_mod.PALETTE_SCHEMA_VERSION,
-        "analysis_version": palette_mod.PALETTE_ANALYSIS_VERSION,
+        "analysis_version": palette_mod.THUMBNAIL_ANALYSIS_VERSION,
         "source": "thumbnail",
         "source_image": source,
-        "semantic_input": cached_input,
-        "method": "semantic-figure",
+        "method": "thumbnail-quantized",
     }
 
+    assert palette_mod._thumbnail_cache_is_current(semantic, source) is True
     assert palette_mod._thumbnail_cache_is_current(
-        semantic, source, current_input
+        semantic, {**source, "sha256": "changed"},
     ) is False
 
 

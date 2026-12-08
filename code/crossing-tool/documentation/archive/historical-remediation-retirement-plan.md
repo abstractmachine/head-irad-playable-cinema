@@ -1,5 +1,7 @@
 # Historical remediation retirement record
 
+> Historical record only, not current engineering instructions. Consult only when explicitly investigating historical implementation decisions; do not execute archived procedures. Current authority: [AGENTS.md](../../AGENTS.md), [engineering guide](../engineering-guide.md) and [roadmap](../development-roadmap.md).
+
 ## R4d/e implementation status
 
 All seven whole-module candidates below and their exclusive commands/tests are
@@ -23,7 +25,7 @@ The original plan below is retained as **non-executable historical context**.
 Its candidate queries, capability-gap descriptions and proposed cleanup procedures
 are superseded by R4b/R4c and this implementation; they are not instructions to
 repeat validity work or perform production cleanup. See the
-[roadmap](development-roadmap.md#r4de--historical-remediation-implementation-retired).
+[roadmap](../development-roadmap.md#r4de--historical-remediation-implementation-retired).
 
 ## Original R4a planning record
 
@@ -37,7 +39,7 @@ point. Do not repeat historical validity, classification or reconciliation.
 R4c completes the ordinary removal capability identified below, using the existing
 lifecycle and publication journal. The earlier capability gap is historical,
 not a current instruction to block supported removal. See
-[ordinary removal commands](commands.md) and the [roadmap](development-roadmap.md).
+[ordinary removal commands](../commands.md) and the [roadmap](../development-roadmap.md).
 Historical infrastructure retirement and any production cleanup remain separate.
 
 ## 1. Reusable evidence and counts

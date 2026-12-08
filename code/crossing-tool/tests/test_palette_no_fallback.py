@@ -288,10 +288,11 @@ def test_failed_thumbnail_analysis_writes_no_cache(tmp_path, monkeypatch):
     metadata = _metadata()
     _write_thumbnail(tmp_path, metadata)
     monkeypatch.setattr(
-        palette_mod, "_load_palette_segmenter", lambda *_a: FailingSegmenter()
+        palette_mod, "_extract_thumbnail_colours",
+        lambda *_a: (_ for _ in ()).throw(PaletteAnalysisError("image extraction failed")),
     )
 
-    with pytest.raises(PaletteAnalysisError, match="model crashed"):
+    with pytest.raises(PaletteAnalysisError, match="image extraction failed"):
         create_thumbnail_palette(
             str(tmp_path), metadata["filename"], "movie", metadata=metadata
         )
@@ -333,10 +334,11 @@ def test_failed_thumbnail_rebuild_preserves_valid_cache(tmp_path, monkeypatch):
     )
     original_bytes = cache_path.read_bytes()
     monkeypatch.setattr(
-        palette_mod, "_load_palette_segmenter", lambda *_a: FailingSegmenter()
+        palette_mod, "_extract_thumbnail_colours",
+        lambda *_a: (_ for _ in ()).throw(PaletteAnalysisError("image extraction failed")),
     )
 
-    with pytest.raises(PaletteAnalysisError, match="model crashed"):
+    with pytest.raises(PaletteAnalysisError, match="image extraction failed"):
         create_thumbnail_palette(
             str(tmp_path), metadata["filename"], "movie",
             metadata=metadata, force=True,

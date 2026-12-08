@@ -495,6 +495,7 @@ def test_project_replacement_joins_previous_worker(app, monkeypatch):
     monkeypatch.setattr("services.corpus_stats.get_cached_project_columns", lambda *_args: [])
     monkeypatch.setattr("services.backup_mirror.backup_status", lambda *_args: {})
     window = ProjectVisualizer()
+    window.show()
     previous = window._project_columns_worker
     unblock = threading.Timer(0.2, release.set)
     unblock.start()
