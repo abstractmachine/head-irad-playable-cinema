@@ -89,8 +89,9 @@ reference-aware removal rather than recursively deleting an instance directory.
 Sources, sibling modes and retained runs are preserved, and errors are reported.
 The originating browser alone refreshes after a rebuild, even if tabs changed
 while its worker ran. Index errors identify the failing path rather than appearing
-as empty successful pages. Project reuses its column worker on reactivation; no
-corpus-statistics rebuild, new threading, cache or progress infrastructure.
+as empty successful pages. V10 below supersedes Project's reactivation refresh:
+activation now preserves its display; explicit indexing still refreshes columns.
+No new threading, cache or progress infrastructure.
 
 Verification: **96 focused temporary-fixture tests passed** (531 deselected);
 Python syntax checks for 13 affected files and patch whitespace checks passed.
@@ -205,8 +206,9 @@ dependencies, services, controls or automatic commit.
 selectors) now authenticates the currently linked local run and its retained raw
 engraving. It calls the existing alpha finishing pipeline and final validator,
 then retains a new immutable local run. `--link` replaces the current link using
-the loaded revision CAS and existing incremental index maintenance. Both paths
-require `--approved-resource-edit`; current alpha/validation settings accept the
+the loaded revision CAS and existing incremental index maintenance. E4.4b removes
+the separate public approval flag for these ordinary operations while preserving
+internal writer approval; current alpha/validation settings accept the
 existing `--config` overlay. Original model provenance, prompts, seed, source
 relationships and immutable artifacts are preserved. Reprocessing provenance
 records the parent run, raw checksum, finishing settings/counts and validation.
@@ -255,6 +257,8 @@ statistics refresh, inference or commit.
 
 ### E4.1 — Fluid Illustration item navigation
 
+**Complete, operator-verified and closed (2026-12-09).**
+
 Item selection previously called the full Generate Marked count path: one
 Best-set query/materialization, canonical resolution of every matching silhouette,
 and one engraving-status sidecar read per Best item plus another for the selected
@@ -282,9 +286,12 @@ authenticated annotations, superseded relationship results, canonical Best/Selec
 Shotlist/Segmentation targets, local-generation dispatch and count-refresh events.
 Syntax and whitespace checks passed. Implementation **+42/-32** lines; no production
 access, index rebuild, generation, new infrastructure or commit. Operator GUI
-confirmation remains outstanding.
+navigation and interaction checks passed; no further profiling or testing requested.
 
 ### E4.2 — Illustration Marked and Selected filtering
+
+**Complete, operator-verified and closed (2026-12-09), including Marked
+terminology and pending-generation filtering.**
 
 The existing indexed `human_best` page predicate now drives a Selection dropdown
 at the top of each Illustration inspector: All / Marked / Unmarked for silhouettes,
@@ -313,8 +320,8 @@ selection, combined filters and media scopes, counts, pagination, incremental
 mark/unmark, retained cells, page refill, end/empty continuity, failed edits,
 exact destinations and E4.1 navigation regressions. Syntax and whitespace checks
 passed. Task-only implementation **+140/-5** lines, excluding the existing E4.1
-worktree changes. No production access, production index rebuild, generation or commit;
-operator GUI confirmation remains outstanding.
+worktree changes. No production access, production index rebuild, generation or commit.
+Operator GUI filtering and curation-continuity checks passed.
 
 #### Additional terminology and pending-generation filtering
 
@@ -344,9 +351,12 @@ independent marking/state/vocabulary filters, payload-free counts, unlinked and
 failed attempts, actual movie/gameplay batch targets, limits, link removal without
 silhouette-index invalidation, completion refreshes, hidden-tab inspector safety
 and E4.1/E4.2 navigation/curation regressions. Temporary fixtures and model stubs
-only; production GUI confirmation remains outstanding.
+only during implementation; operator GUI marking, combined filtering and pending
+count checks subsequently passed.
 
 ### E4.3 — Illustration zoom interaction parity
+
+**Complete, operator-verified and closed (2026-12-09).**
 
 Both source tabs reuse `ZoomManager`, Catalog's window/browser keyboard
 delegation, zoom increments/limits and preference persistence, plus Mosaic's
@@ -373,7 +383,154 @@ ordinary scrolling, limits, preferences, retained images/selection/filters,
 bounded page queries and Enter-driven filtered curation. Existing E4.1/E4.2
 and Catalog zoom regressions pass. Syntax and whitespace checks pass.
 Task-only implementation delta: **+120 / -8**, excluding tests and documentation.
-Offscreen temporary fixtures only; operator GUI confirmation remains outstanding.
+Implementation verification used offscreen temporary fixtures. The operator
+subsequently confirmed all eleven GUI checks across E4.1-E4.3, including navigation,
+marking, combined filtering, pending counts, curation continuity and zoom in both
+tabs. These assignments are closed; resume E4 artistic engraving production.
+
+### E4.4b — Engraving evidence terminology and ordinary CLI
+
+Local generation and batches now expose `--evidence contextual|silhouette`
+through the existing config overlay: contextual maps to `use_source_frame=true`
+and canonical `frame`; silhouette maps to false and canonical `isolated`.
+Explicit CLI evidence wins over config; omission preserves config, whose existing
+default is contextual. No resources, paths or provenance are renamed.
+
+The subject is the extracted object, evidence may include its cinematic frame,
+and the output remains an isolated catalogue engraving with opaque white
+interior and transparent exterior. The successful Bird/Cowboy Hat baseline,
+prompts, model/backend/seed/steps, repair/engrave routing and E3 alpha finishing
+are unchanged. Illustration's generation subprocesses explicitly request
+contextual evidence, retaining coherence with frame-scoped state filtering and
+pending counts. Silhouette-only CLI batches retain isolated-mode pending selection.
+
+Local generation, local batches, reprocessing and explicit run linking now
+authorize the existing canonical writers internally. Their redundant public
+approval option is removed, including GUI dispatch and current recipes.
+Human review's explicit approval/revision requirements and destructive/
+exceptional safeguards are unchanged, as are validation, resource identities,
+revision CAS, locking, transactions, recovery and incremental index maintenance.
+No new authorization mechanism is introduced.
+
+The production command is `crossing engraving batch --verbose --notify
+--link`; explicit contextual and silhouette variants are documented in
+[engraving commands](commands.md#local-qwen-operator-commands). Existing pending
+selection skips linked modes, leaves failures and unlinked runs pending, and
+supports rerunning an interrupted batch. Existing verbose/inference-step and
+Discord completion implementations are reused without modification.
+
+**Future artistic research only:** the current contextual pipeline supplies the
+cinematic frame during repair; engraving receives only the repaired object.
+Investigate a direct frame reference during final engraving for fidelity,
+materials/textures, fine details and quality in a separate experiment. It is not
+implemented here.
+
+Verification: **112 focused tests passed**, covering config precedence, default/
+explicit evidence, canonical identities, ordinary generation/link/reprocess,
+internal approval rejection, source/raw and revision guards, mode-specific pending
+selection, linked-item skipping, existing reporting dispatch and E4.1-E4.3 GUI
+regressions. Fake models and temporary canonical fixtures only; no real inference
+or Discord messages. Syntax and whitespace checks passed.
+An additional broader selection passed 402 tests and exposed one pre-existing
+CLI help-order test failure: its command-list assertion omits the `publish-run`
+alias. The same assertion fails on unchanged HEAD; E4.4c below resolves the help
+listing while retaining the assertion unchanged.
+Implementation **+15 / -7** lines; tests **+122 / -18**, excluding documentation.
+No production operations, model initialization/downloads, resource migration or
+automatic commit. Production batch launch remains the operator's next action.
+
+### E4.4c — Local-first engraving CLI
+
+Implemented; operator batch launch remains pending. Public `generate` and `batch`
+now default to the existing local Qwen handlers. Explicit `--provider local` is
+equivalent; explicit `--provider openai` selects the already implemented remote
+single-item or batch handler. Provider-incompatible arguments are rejected before
+project access. Local failures never fall back to remote processing.
+Four public generation entry points consolidate to two operation names; each
+still dispatches to exactly one existing provider handler (source-established,
+not a runtime measurement).
+
+The redundant `local-generate` and `local-batch` commands are retired without
+aliases; maintained callers and recipes use the simplified names. No established
+external dependency was found in maintained callers. `local-download`, `reprocess`,
+`link-run` and its documented `publish-run` compatibility alias remain. Sorted
+subcommand help lists aliases as separate entries, fixing the existing alias-help
+failure without weakening its test.
+
+Production commands:
+
+```sh
+crossing engraving batch --verbose --notify --link
+crossing engraving batch --media movie --evidence contextual --verbose --notify --link
+crossing engraving batch --media movie --evidence silhouette --verbose --notify --link
+```
+
+Illustration dispatches `generate`/`batch` with explicit contextual evidence,
+preserving frame-scoped pending counts, filtering and canonical relationships.
+Config precedence, mode-specific pending selection, internal writer authorization,
+integrity/transaction/recovery contracts, model settings, prompts, evidence routing,
+alpha finishing and existing verbose/Discord implementations are unchanged.
+Local-first artistic computation is now an explicit permanent engineering
+convention; operation, provider, model and evidence remain independent concepts.
+No new provider framework or remote functionality is introduced.
+
+Verification: **432 focused tests passed**, including the complete CLI suite,
+unchanged alphabetical alias-help assertion, default/explicit provider dispatch,
+unsupported options before resource access, no remote fallback on local failure,
+configuration precedence, canonical local/OpenAI fixture publication and linking,
+pending-only selection, linked-item skipping, existing progress/Discord dispatch,
+Illustration dispatch and E4.1-E4.3 regressions. Syntax and whitespace checks passed.
+An expanded check also exposed two unchanged registry-less fixtures in
+`test_engraving_openai.py`: their missing-key/missing-PNG expectations fail earlier
+at canonical registry admission. Those unrelated fixtures and generation services
+are unchanged. All provider integration tests use temporary canonical projects,
+fake models/API responses and mocked notifications; no real inference, API calls,
+Discord messages, production operations, corpus traversal or commit.
+
+Implementation **+52 / -132** lines, excluding tests and documentation and measured
+against the E4.4c starting worktree (not the earlier E4.4b/V10 changes).
+
+### E4.5 — Illustration inspector section ordering
+
+Moved the existing Tools section above Info and Annotation in the shared
+inspector assembly for both tabs. Silhouettes retains Selection, Engraving state,
+Filter and Sort above Tools; Engravings retains its applicable Selection, Filter
+and Mode sections. No sections or controls are recreated or added. Expansion
+preferences, styling, dimensions, signals, filtering, navigation, zoom and
+generation dispatch are unchanged.
+
+Verification: **88 tests passed** in the Illustration fast-loading suite,
+including two new exact section-order checks. Three unrelated annotation/initial
+filter-query assertions also fail with the unchanged HEAD inspector assembly;
+they are left unchanged. Syntax and whitespace checks passed. Offscreen temporary
+fixtures only; no production operations or commit. Operator GUI confirmation
+is pending.
+
+### V10 — Preserve Project display on activation
+
+Implemented; operator GUI confirmation pending. Project's `showEvent` and
+`ActivationChange` handler both forced the existing full column worker, clearing
+all six column displays to loading before re-reading the live/cached tiers.
+First show now uses the existing initial-load guard, and the activation refresh
+handler is removed. Repeated F1, mouse activation, focus and hide/show preserve
+the current columns, cells and loading state without data reads or workers.
+
+Explicit indexing-completion and project-folder selection refresh paths remain.
+They still consume current indexed engraving counts; canonical linking/removal
+continues maintaining those indexes. Illustration is a separate process with no
+existing resource-change notification to Project. No new notification mechanism
+is introduced: external edits become visible on explicit refresh, including
+reselecting the current folder through Browse without rebuilding indexes.
+The neutral-grey renderer, layout and interaction handlers are unchanged.
+
+Verification: **18 focused tests passed**, covering real F1 events, activation/
+focus/show events, retained cells, first-show loading, explicit indexing success/
+failure paths, engraving-count refresh and project-folder refresh. Per repeated
+activation the regression records zero extra worker starts, data reads and column
+updates; the former source path forced one complete reload per eligible event.
+Syntax and whitespace checks passed. Implementation **+1 / -8** lines, excluding
+tests/documentation. Temporary fixtures and stubbed indexing completions only;
+no production operations, index rebuilding or commit.
 
 IDs below follow the latest agreed roadmap; earlier conversations grouped navigation/naming together as V1 and used different performance IDs. Use task names as well as IDs.
 

@@ -7075,7 +7075,10 @@ def cmd_engraving(args):
     if sub == "smoke-test":
         _engraving_smoke_test(args)
     elif sub == "generate":
-        _engraving_generate(args)
+        if args.provider == "local":
+            _engraving_local_generate(args)
+        else:
+            _engraving_generate(args)
     elif sub in ("link-run", "publish-run"):
         _require_path()
         from services.resource_publication import publish_registered_engraving_run
@@ -7089,15 +7092,14 @@ def cmd_engraving(args):
             sys.exit(1)
         print(f"Derived engraving: linked=True changed={result['published']} revision={result['revision']}")
     elif sub == "batch":
-        _engraving_batch(args)
+        if args.provider == "local":
+            _engraving_local_batch(args)
+        else:
+            _engraving_batch(args)
     elif sub == "local-download":
         _engraving_local_download(args)
-    elif sub == "local-generate":
-        _engraving_local_generate(args)
     elif sub == "reprocess":
         _engraving_reprocess(args)
-    elif sub == "local-batch":
-        _engraving_local_batch(args)
     elif sub == "list":
         _engraving_list(args)
     elif sub == "inspect":
@@ -7290,6 +7292,9 @@ def _local_engraving_config(args):
     from services.engraving_local_config import EngravingConfigError, resolve_config
 
     overrides: dict = {}
+    evidence = getattr(args, "evidence", None)
+    if evidence is not None:
+        overrides.setdefault("evidence", {})["use_source_frame"] = evidence == "contextual"
     backend = getattr(args, "backend", None)
     if backend:
         overrides.setdefault("model", {})["transformer_backend"] = backend
@@ -8775,6 +8780,23 @@ def _validate_import_args(args):
         return "the following arguments are required: source (or use --pick)"
 
 
+def _validate_engraving_provider_args(args):
+    if args.provider == "local":
+        unsupported = ("mode", "model", "size", "notify_items")
+    else:
+        unsupported = ("evidence", "config", "backend", "seed", "steps",
+                       "no_repair", "no_engrave", "output", "limit")
+        if args.engraving_subcommand == "generate" and args.verbose:
+            return "--verbose is supported only for local single-item generation"
+        if getattr(args, "media", None) == "both":
+            return "--media both is supported only by --provider local"
+    for name in unsupported:
+        value = getattr(args, name, None)
+        if value is not None and value is not False:
+            option = "--notify-each" if name == "notify_items" else "--" + name.replace("_", "-")
+            return f"{option} is not supported by --provider {args.provider}"
+
+
 def _validate_catalog_set_args(args):
     from data.metadata import validate_metadata
 
@@ -9310,7 +9332,14 @@ def _sort_subcommands(parser):
                 choices = sorted(action.choices.items())
                 action.choices.clear()
                 action.choices.update(choices)
-                action._choices_actions.sort(key=lambda choice: choice.dest)
+                help_by_parser = {
+                    action.choices[choice.dest]: choice.help
+                    for choice in action._choices_actions
+                }
+                action._choices_actions[:] = [
+                    action._ChoicesPseudoAction(name, (), help_by_parser[child])
+                    for name, child in choices if child in help_by_parser
+                ]
                 pending_parsers.extend(action.choices.values())
 
 
@@ -11660,56 +11689,6 @@ def build_parser(*, read_preferences=True):
     )
     p_eng_smoke.set_defaults(func=cmd_engraving)
 
-    p_eng_generate = engraving_sub.add_parser(
-        "generate",
-        help="Generate a registered engraving run from a silhouette",
-    )
-    p_eng_generate.add_argument(
-        "--source",
-        dest="source",
-        required=True,
-        metavar="OBJECT_JSON",
-        help="Path to the committed silhouette JSON to engrave",
-    )
-    p_eng_generate.add_argument(
-        "--provider",
-        dest="provider",
-        choices=["openai"],
-        required=True,
-        help="Explicit generation provider",
-    )
-    p_eng_generate.add_argument(
-        "--mode",
-        dest="mode",
-        choices=["isolated", "frame", "both"],
-        default="isolated",
-        help="Engraving mode: isolated (default), frame, or both",
-    )
-    p_eng_generate.add_argument(
-        "--model",
-        dest="model",
-        default=None,
-        metavar="MODEL",
-        help="Model name for the provider (default: gpt-image-2 for openai)",
-    )
-    p_eng_generate.add_argument(
-        "--size",
-        dest="size",
-        choices=["1024x1024", "1024x1792", "1792x1024"],
-        default="1024x1024",
-        help="Output image size (default: 1024x1024)",
-    )
-    p_eng_generate.add_argument(
-        "--force",
-        action="store_true",
-        default=False,
-        help="Overwrite existing engraving files if already prepared/generated",
-    )
-    p_eng_generate.set_defaults(func=cmd_engraving)
-    p_eng_generate.add_argument("--link", "--publish-selected", dest="publish_selected",
-                                action="store_true", help="Link this completed attempt as a derived engraving")
-    p_eng_generate.add_argument("--expected-publication-revision", type=int, default=0, help="Loaded engraving CAS revision; zero means no current pair")
-
     p_eng_publish = engraving_sub.add_parser("link-run", aliases=["publish-run"], help="Link a completed run as a derived engraving without inference")
     p_eng_publish.add_argument("--instance-id", required=True)
     p_eng_publish.add_argument("--provider", choices=["local", "openai"], required=True)
@@ -11717,75 +11696,6 @@ def build_parser(*, read_preferences=True):
     p_eng_publish.add_argument("--expected-link-revision", "--expected-publication-revision",
                                dest="expected_publication_revision", type=int, default=0)
     p_eng_publish.set_defaults(func=cmd_engraving)
-
-    p_eng_batch = engraving_sub.add_parser(
-        "batch",
-        help="Generate missing engravings for all human-best silhouettes",
-    )
-    p_eng_batch.add_argument("--link", "--publish-selected", dest="publish_selected",
-                             action="store_true", help="Link successful attempts as derived engravings")
-    p_eng_batch.add_argument("--expected-publication-revision", type=int, default=0)
-    p_eng_batch.add_argument(
-        "--mode",
-        dest="mode",
-        choices=["isolated", "frame", "both"],
-        default="isolated",
-        help="Engraving mode: isolated (default), frame, or both",
-    )
-    p_eng_batch.add_argument(
-        "--media",
-        dest="media",
-        default="movie",
-        metavar="MEDIA_TYPE",
-        help="Media type to scan (default: movie)",
-    )
-    p_eng_batch.add_argument(
-        "--label",
-        dest="label",
-        default=None,
-        metavar="LABEL",
-        help="Restrict to a specific silhouette label (e.g. horse)",
-    )
-    p_eng_batch.add_argument(
-        "--model",
-        dest="model",
-        default=None,
-        metavar="MODEL",
-        help="OpenAI model name (default: gpt-image-2)",
-    )
-    p_eng_batch.add_argument(
-        "--size",
-        dest="size",
-        choices=["1024x1024", "1024x1792", "1792x1024"],
-        default="1024x1024",
-        help="Output image size (default: 1024x1024)",
-    )
-    p_eng_batch.add_argument(
-        "--force",
-        action="store_true",
-        default=False,
-        help="Regenerate even if already done",
-    )
-    p_eng_batch.add_argument(
-        "--verbose",
-        action="store_true",
-        default=False,
-        help="Print per-item progress",
-    )
-    p_eng_batch.add_argument(
-        "--notify",
-        action="store_true",
-        default=False,
-        help="Send a Discord notification on batch completion",
-    )
-    p_eng_batch.add_argument(
-        "--notify-each",
-        dest="notify_items",
-        action="store_true",
-        default=False,
-        help="Send a Discord notification after each engraving",
-    )
-    p_eng_batch.set_defaults(func=cmd_engraving)
 
     # ── local (offline) engraving converter ──────────────────────────────
     def _add_local_common(parser):
@@ -11818,6 +11728,11 @@ def build_parser(*, read_preferences=True):
     p_eng_ldl.set_defaults(func=cmd_engraving)
 
     def _add_local_run_args(parser):
+        parser.add_argument(
+            "--evidence", choices=["contextual", "silhouette"], default=None,
+            help="Repair references: silhouette plus source frame (contextual) or silhouette only; "
+                 "overrides config when supplied (default configuration: contextual)",
+        )
         parser.add_argument("--link", "--publish-selected", dest="publish_selected",
                             action="store_true", help="Link successful output as a derived engraving")
         parser.add_argument("--expected-link-revision", "--expected-publication-revision",
@@ -11861,8 +11776,8 @@ def build_parser(*, read_preferences=True):
         )
 
     p_eng_lgen = engraving_sub.add_parser(
-        "local-generate",
-        help="Convert one silhouette into an engraving with the local model",
+        "generate",
+        help="Generate one engraving locally (or with an explicit alternative provider)",
     )
     p_eng_lgen.add_argument(
         "--source",
@@ -11901,8 +11816,8 @@ def build_parser(*, read_preferences=True):
     p_eng_reprocess.set_defaults(func=cmd_engraving)
 
     p_eng_lbatch = engraving_sub.add_parser(
-        "local-batch",
-        help="Convert marked silhouettes without linked engravings using the local model",
+        "batch",
+        help="Generate pending marked silhouettes locally (or with an explicit alternative provider)",
     )
     p_eng_lbatch.add_argument(
         "--media",
@@ -11940,6 +11855,19 @@ def build_parser(*, read_preferences=True):
     )
     _add_local_run_args(p_eng_lbatch)
     p_eng_lbatch.set_defaults(func=cmd_engraving)
+
+    for generation_parser in (p_eng_lgen, p_eng_lbatch):
+        generation_parser.add_argument("--provider", choices=["local", "openai"], default="local",
+                                       help="Processing provider (default: local); remote use is explicit")
+        generation_parser.add_argument("--mode", choices=["isolated", "frame", "both"], default=None,
+                                       help="OpenAI only: canonical mode (default: isolated)")
+        generation_parser.add_argument("--model", default=None, metavar="MODEL",
+                                       help="OpenAI only: model (default: gpt-image-2)")
+        generation_parser.add_argument("--size", choices=["1024x1024", "1024x1792", "1792x1024"],
+                                       default=None, help="OpenAI only: image size (default: 1024x1024)")
+        generation_parser.add_validation(_validate_engraving_provider_args)
+    p_eng_lbatch.add_argument("--notify-each", dest="notify_items", action="store_true",
+                             help="OpenAI only: use the existing per-item Discord notifications")
 
     # ── engraving lifecycle (backend-agnostic) ───────────────────────────
     def _add_selection_args(parser):
@@ -12237,12 +12165,12 @@ def build_parser(*, read_preferences=True):
     )
     p_sync_fv.set_defaults(func=cmd_sync)
 
-    for engraving_parser in (p_eng_lgen, p_eng_lbatch, p_eng_reprocess, p_eng_publish, p_eng_review):
-        engraving_parser.add_argument("--approved-resource-edit", action="store_true",
-                                      help="Approve controlled registered generation or publication")
-        engraving_parser.require_any("approved_resource_edit",
-                                      message="Controlled resource writes require --approved-resource-edit")
+    p_eng_review.add_argument("--approved-resource-edit", action="store_true",
+                              help="Approve controlled registered human review")
+    p_eng_review.require_any("approved_resource_edit",
+                            message="Controlled resource writes require --approved-resource-edit")
     for engraving_parser in (p_eng_lgen, p_eng_lbatch, p_eng_reprocess, p_eng_publish):
+        engraving_parser.set_defaults(approved_resource_edit=True)
         engraving_parser.add_argument("--resource-registry", default=None, metavar="PATH",
                                       help="Committed resource registry (default: canonical project context)")
 

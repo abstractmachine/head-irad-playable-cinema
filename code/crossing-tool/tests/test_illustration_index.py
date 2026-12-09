@@ -115,6 +115,61 @@ def test_pending_counts_and_batch_selection_share_indexed_scope(pending_collecti
     }
 
 
+@pytest.mark.parametrize("evidence, mode", [(None, "frame"), ("contextual", "frame"), ("silhouette", "isolated")])
+def test_local_batch_evidence_pending_scope_and_existing_reporting(
+    pending_collection, monkeypatch, capsys, evidence, mode,
+):
+    from services.engraving_batch import query_pending_silhouettes
+    from services.engraving_local_config import canonical_mode
+
+    project, registry, identities = pending_collection
+    expected = query_pending_silhouettes(project, "movie", mode=mode)["records"]
+    expected_ids = {record["instance_id"] for record in expected}
+    assert identities[mode] not in expected_ids
+    assert identities["unmarked"] not in expected_ids
+    assert {identities["failed"], identities["unlinked"]} <= expected_ids
+    monkeypatch.setattr(cli, "_require_path", lambda: None)
+    monkeypatch.setattr(cli.prefs, "get", lambda key, default=None: str(project) if key == "path" else default)
+    monkeypatch.setattr(cli.prefs, "set", lambda *args: None)
+    forbidden = Mock(side_effect=AssertionError("Batch rebuilt indexes or enumerated the collection"))
+    monkeypatch.setattr(illustration_index_mod, "rebuild_index", forbidden)
+    monkeypatch.setattr(illustration_index_mod, "rebuild_all", forbidden)
+    monkeypatch.setattr("services.resource_resolution.indexed_publications", forbidden)
+    notify = Mock(return_value=True)
+    monkeypatch.setattr("services.notify.discord_notify", notify)
+
+    def convert(project_path, sources, **kwargs):
+        assert project_path == str(project)
+        assert sources == [record["path"] for record in expected]
+        assert canonical_mode(kwargs["config"]) == mode
+        assert kwargs["approved"] is True
+        assert kwargs["publish_selected"] is True
+        assert kwargs["expected_revision"] == 0
+        assert kwargs["force"] is False
+        kwargs["progress"]("Repair: Steps 7/40")
+        for index, source in enumerate(sources, start=1):
+            kwargs["on_result"](index, len(sources), source, {"status": "needs_review"}, None)
+        return {"converted": len(sources), "reused": 0, "needs_review": len(sources),
+                "rejected": 0, "failed": 0, "total": len(sources)}
+
+    conversion = Mock(side_effect=convert)
+    monkeypatch.setattr("services.engraving_local_pipeline.convert_batch", conversion)
+    arguments = ["engraving", "batch", "--verbose", "--notify", "--link"]
+    if evidence is not None:
+        arguments += ["--media", "movie", "--evidence", evidence]
+    args = cli.build_parser(read_preferences=False).parse_args(arguments)
+    args.func(args)
+    conversion.assert_called_once()
+    notify.assert_called_once()
+    assert notify.call_args.args[1] == str(project)
+    assert "failed=0" in notify.call_args.args[0]
+    output = capsys.readouterr().out
+    assert "Repair: Steps 7/40" in output
+    assert f"[{len(expected)}/{len(expected)}] needs_review" in output
+    assert f"total={len(expected)}" in output
+    forbidden.assert_not_called()
+
+
 def test_local_batch_consumes_pending_mode_and_all_media_scope(pending_collection, writable, monkeypatch, capsys):
     from services.engraving_local_config import resolve_config
     from services.engraving_batch import query_pending_silhouettes
@@ -153,7 +208,7 @@ def test_local_batch_consumes_pending_mode_and_all_media_scope(pending_collectio
     monkeypatch.setattr("services.resource_resolution.indexed_publications",
                         Mock(side_effect=AssertionError("Enumerated silhouettes")))
     args = cli.build_parser().parse_args([
-        "engraving", "local-batch", "--media", "both", "--approved-resource-edit", "--link",
+        "engraving", "batch", "--media", "both", "--link",
     ])
     args.resource_registry = registry
     for limit in (None, 2):

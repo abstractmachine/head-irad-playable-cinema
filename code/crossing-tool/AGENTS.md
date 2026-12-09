@@ -25,6 +25,10 @@ Ordinary development is not migration qualification. Inspect relevant source, im
 
 One canonical implementation, many interfaces. `cli.py` orchestrates; `data/` owns state I/O; `services/` owns domain workflows; `generators/` renders derived outputs; `visualizers/` and `mcp_server/` call shared capabilities. No duplicate domain logic in Qt or MCP. Prefer local imports for heavy/optional models and existing import conventions. Use existing schemas and identity helpers.
 
+Local computation is the ordinary default for AI-assisted artistic production.
+Remote processing is an explicit operator-selected alternative, never an automatic
+fallback. Operation, provider, model and visual evidence are independent concepts.
+
 MCP may own transport, serialization, cursors and presentation, not alternative search, ranking, lifecycle or resource resolution. Keep its established access restrictions; ordinary generation outputs belong under `outputs/`, not source data.
 
 ## Reuse before invention

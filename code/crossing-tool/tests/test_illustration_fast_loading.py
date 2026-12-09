@@ -100,6 +100,17 @@ def selection_pane(app, tmp_path, monkeypatch):
     pane.deleteLater()
 
 
+@pytest.mark.parametrize("index, expected", [
+    (0, ["Selection", "Engraving", "Filter", "Sort", "Tools", "Info", "Annotation"]),
+    (1, ["Selection", "Filter", "Mode", "Tools", "Info"]),
+])
+def test_inspector_tools_precede_variable_height_details(selection_pane, index, expected):
+    panel = selection_pane._side_scroll.tabbed_panel().widget(index)
+    layout = panel._content_layout
+    sections = [layout.itemAt(i).widget() for i in range(layout.count())]
+    assert [section._title for section in sections if isinstance(section, CollapsibleSection)] == expected
+
+
 @pytest.fixture
 def zoom_window(selection_pane, app, tmp_path, monkeypatch, kind):
     from PyQt5.QtCore import QCoreApplication, QEvent
@@ -940,12 +951,12 @@ def test_illustration_dispatches_local_qwen_with_explicit_publication(app, tmp_p
     monkeypatch.setattr(pane, "_count_pending_engravings", lambda: None)
     pane._start_engraving_generation()
     command = single.call_args.args[0]
-    assert command[2:] == ["engraving", "local-generate", "--source", str(source),
-                           "--approved-resource-edit", "--link", "--verbose"]
+    assert command[2:] == ["engraving", "generate", "--source", str(source),
+                           "--evidence", "contextual", "--link", "--verbose"]
     pane._start_batch_generation()
     command = batch.call_args.args[0]
-    assert command[2:] == ["engraving", "local-batch", "--media", "movie", "--verbose",
-                           "--approved-resource-edit", "--link"]
+    assert command[2:] == ["engraving", "batch", "--media", "movie",
+                           "--evidence", "contextual", "--verbose", "--link"]
     assert worker.start.call_count == 2
     pane._eng_gen_worker = pane._eng_batch_worker = None
     pane._eng_gen_running = pane._eng_batch_running = False

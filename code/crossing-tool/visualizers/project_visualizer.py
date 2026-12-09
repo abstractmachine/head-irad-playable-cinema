@@ -1316,14 +1316,7 @@ class ProjectVisualizer(WindowVisualizer):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self._shown_as_project = True
-        self._start_project_columns_load(force=True)
-
-    def changeEvent(self, event) -> None:
-        super().changeEvent(event)
-        if (event.type() == QEvent.ActivationChange and self.isActiveWindow()
-                and getattr(self, "_shown_as_project", False)
-                and self._project_load_state != "loading"):
-            self._start_project_columns_load(force=True)
+        self._start_project_columns_load()
 
     def closeEvent(self, event) -> None:
         if self._backup_active:

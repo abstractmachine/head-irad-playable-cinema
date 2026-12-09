@@ -75,9 +75,16 @@ The Vocabulary DATAVIS orders its fields by indexed term count, largest first.
 Engraving linking/removal maintains the corresponding SQLite rows and count at
 the canonical write boundary. Replacing a linked mode, reviewing it or toggling
 Selected does not add another engraving; unlinked experimental runs do not count.
-Project reloads its existing index-backed column worker when shown/reactivated,
-so returning from Illustration picks up these changes without rebuilding corpus
-statistics.
+Project populates its columns on the first show. Subsequent F1 navigation,
+mouse activation, focus changes and hide/show cycles preserve the populated
+display without starting another worker or reading statistics/indexes.
+Explicit Project indexing completions and project-path changes still refresh
+the columns through the existing worker, including current indexed engraving
+counts. Illustration runs separately and has no resource-change notification
+to Project: returning from it alone does not refresh counts. Use an explicit
+Project indexing action when needed. To reread existing indexes without rebuilding
+them, reselect the current project through Folder's **Browse** button.
+No activation polling or watcher is used.
 
 Silhouette changes still use explicit refresh. To repair an already stale
 engraving index, select only that family/media rather than rebuilding silhouettes:

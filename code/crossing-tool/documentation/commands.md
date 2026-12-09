@@ -98,12 +98,17 @@ shot ID to either `{"registration_keys": [...]}` or `{"instance_ids": [...]}`.
 `--dry-run` validates that plan without allocation, model loading or publication.
 Registered vocabulary expansion and `.scanned` publication are disabled.
 
-`engraving local-generate`, `engraving local-batch`, `engraving link-run` and
-`engraving review` accept `--resource-registry PATH` and require
-`--approved-resource-edit`. Each generation attempt
+`engraving generate`, `engraving batch`, `engraving reprocess` and
+`engraving link-run` accept `--resource-registry PATH`. These explicit ordinary
+commands authorize their existing internal canonical writer operations without
+an additional approval flag. Generation retains runs; `--link` separately requests
+linking. Human `engraving review` still requires `--approved-resource-edit` and the
+loaded publication revision; destructive maintenance retains its safeguards.
+Each generation attempt
 reserves a provider run number; failures retain it, and completed runs are immutable.
 The obsolete unregistered `prepare` provider is removed. `engraving generate`
-requires an explicit `--provider openai`; omission does not start an API call.
+and `engraving batch` default to local Qwen. Remote processing requires explicit
+`--provider openai`; it is never a fallback for local failures.
 Completion alone never changes a current engraving. `--link` explicitly
 links the derived result, with `--expected-link-revision N` for replacement CAS.
 `engraving link-run --instance-id ID --provider local|openai --run-number N`
@@ -811,17 +816,24 @@ exact canonical silhouette JSON path for `SOURCE`. No extraction is needed.
 
 ```sh
 # One silhouette: retain an immutable attempt without linking it
-crossing engraving local-generate --source "$SOURCE" --approved-resource-edit --verbose
+crossing engraving generate --source "$SOURCE" --verbose
 
 # One silhouette: generate and link a successful derived engraving
-crossing engraving local-generate --source "$SOURCE" --approved-resource-edit --link --verbose
+crossing engraving generate --source "$SOURCE" --link --verbose
 
 # Pending marked silhouettes in one category; omit --label for all categories
-crossing engraving local-batch --media movie --label bird --approved-resource-edit --link --verbose
+crossing engraving batch --media movie --label bird --link --verbose
+
+# Production baseline: all pending marked movie silhouettes, contextual evidence
+crossing engraving batch --verbose --notify --link
+crossing engraving batch --media movie --evidence contextual --verbose --notify --link
+
+# Silhouette-only comparison: uses its own mode-specific pending collection
+crossing engraving batch --media movie --evidence silhouette --verbose --notify --link
 
 # Link a retained completed run without inference
 crossing engraving link-run --instance-id "$ID" --provider local --run-number "$RUN" \
-  --expected-link-revision "$REVISION" --approved-resource-edit
+  --expected-link-revision "$REVISION"
 ```
 
 `REVISION` is zero for a mode with no current link; use the loaded current
@@ -835,6 +847,9 @@ repair/engrave stage starts and actual completed diffusion steps (for example
 `Repair: Steps 7/40`), alpha processing, validation and linking/retention. Loading
 has no fabricated percentage or ETA. Illustration consumes the same stream in its
 existing generation controls.
+Batch `--notify` uses the existing Discord completion notifier, including failure
+counts. It does not provide per-item notifications or guarantee delivery after
+an early startup failure. Notification setup and implementation are unchanged.
 
 Both local generation commands accept `--config FILE`, `--backend
 bf16|q8|q6|q5|q4`, `--seed N`, `--steps N`, `--no-repair` and `--no-engrave`.
@@ -875,11 +890,38 @@ The postprocess `alpha.boundary_unmatting` provenance records `enabled`,
 As with island cleanup, the same report is retained in both run and canonical
 generation metadata. Existing linked engravings are not reprocessed.
 
-By default, the repair stage uses the silhouette and exact registered frame from
-the original shot video (`frame` mode). Setting `evidence.use_source_frame` false
-in the JSON overlay selects silhouette-only evidence (`isolated` mode).
-Additional context frames are not assembled by the current canonical path.
-Artistic preparation writes run-owned artifacts, never the canonical silhouette.
+#### Subject, evidence and output
+
+The subject is the individual object identified by the silhouette; the cinematic
+frame is supporting visual evidence, not the subject to engrave. Both evidence
+configurations produce an isolated catalogue object: black-and-white engraved
+linework, opaque white interior and transparent exterior through the approved
+E3 alpha finishing. Isolation describes the output, not a restriction on evidence.
+
+Both local `generate` and `batch` accept:
+
+| CLI evidence | Existing configuration | Canonical identity |
+|---|---|---|
+| `--evidence contextual` | `evidence.use_source_frame: true` | `frame` |
+| `--evidence silhouette` | `evidence.use_source_frame: false` | `isolated` |
+
+An explicit argument overrides that setting from `--config FILE`. Omit it to
+preserve the configuration file; the existing default configuration is contextual.
+No new configuration field, output mode or pipeline is introduced. Existing
+directories, links and provenance retain their canonical mode names.
+
+Contextual evidence is the Bird/Cowboy Hat production baseline: repair receives
+the silhouette and exact registered source frame from the original shot video.
+Silhouette-only repair receives just the extracted object. In both cases the
+final engraving stage receives the repaired object, not the original frame as a
+separate reference. Additional context frames are not assembled by the current
+canonical path. Artistic preparation writes run-owned artifacts, never the
+canonical silhouette. Prompts, model settings and evidence routing are unchanged.
+
+**Future artistic experiment, not implemented:** test supplying the original
+cinematic image directly to the final engraving stage for object fidelity,
+materials/textures, fine-detail recovery and engraving quality. The frame remains
+a reference for an isolated object, never the intended output composition.
 
 Local batch selection reads active canonical `human_best` markers. With ready
 browse indexes it shares Illustration's indexed pending selection; otherwise
@@ -894,11 +936,46 @@ Marking is separate from generation: Illustration's Mark/Unmark button or Enter
 toggles only `human_best`, and permits multiple marked silhouettes per category.
 Marked means intended for generation, not objectively best. Failed generations
 and retained but unlinked experimental runs remain pending. Explicit single-item
-regeneration is unchanged.
+regeneration is unchanged. After interruption, rerun the same linked batch command
+to select the remaining pending objects. Default/contextual CLI batches match
+Illustration's frame-scoped Engraved/Not Engraved filter and pending counts;
+silhouette-only batches use the separate `isolated` relationship.
 
 Future automated proposals may feed this same marking mechanism, followed by
 operator unmarking and explicit generation. No automatic selection campaign or
 separate candidate database is implemented by this workflow repair.
+
+### Explicit alternative provider
+
+Operation, provider, model and visual evidence are independent concepts. Local
+computation is the ordinary default; remote processing is never an automatic
+fallback. `generate` and `batch` replace the former `local-generate` and
+`local-batch` names, which are not retained as aliases. `local-download`,
+`reprocess` and `link-run` are unchanged.
+
+| Operation | Default / `--provider local` | Explicit `--provider openai` |
+|---|---|---|
+| `generate --source SOURCE` | Existing local Qwen single-item pipeline | Existing OpenAI single-item pipeline |
+| `batch` | Existing mode-specific pending marked collection | Existing OpenAI marked-target batch |
+
+```sh
+crossing engraving generate --source "$SOURCE" --provider openai --mode frame --link
+crossing engraving batch --provider openai --media movie --mode frame --link
+```
+
+OpenAI retains its existing `--mode isolated|frame|both` selection (default
+`isolated`), `--model` (default `gpt-image-2`) and `--size` (default `1024x1024`).
+These options are OpenAI-only. Its existing batch supports one media type at a
+time, existing verbose output, `--notify` and `--notify-each`; it retains its
+marked-target/run behavior rather than adopting the local pending-only workflow.
+Repeated OpenAI batches can retain additional attempts even for linked objects.
+No new remote generation functionality is added.
+
+Local-only controls are `--evidence`, `--config`, `--backend`, `--seed`, `--steps`,
+`--no-repair`, `--no-engrave`, single-item `--output`/`--verbose`, and batch
+`--limit`/`--media both`. Incompatible provider options fail before project access.
+Use local `--evidence` and its existing config overlay for the ordinary production
+methodology; neither provider identity nor existing canonical modes are renamed.
 
 ### Reprocess an existing local engraving without inference
 
@@ -911,10 +988,10 @@ is an explicit error, never a request to regenerate.
 
 ```sh
 # SOURCE is the exact canonical engraving JSON, not the silhouette JSON
-crossing engraving reprocess --source "$SOURCE" --approved-resource-edit --verbose
+crossing engraving reprocess --source "$SOURCE" --verbose
 
 # Reprocess and replace the loaded link if validation does not reject the result
-crossing engraving reprocess --source "$SOURCE" --link --approved-resource-edit --verbose
+crossing engraving reprocess --source "$SOURCE" --link --verbose
 ```
 
 Alternatively use `--instance-id ID --mode frame` (or `isolated`) instead of
@@ -946,19 +1023,19 @@ project (these are single-item commands, not batch reprocessing):
 ```sh
 # Compañeros — Bird: retain a reprocessed preview
 crossing engraving reprocess --instance-id 'tmdb_61044@f078383-f078476#0001' \
-  --mode frame --approved-resource-edit --verbose
+  --mode frame --verbose
 
 # Cowboy hat: retain a reprocessed preview
 crossing engraving reprocess --instance-id 'tmdb_10747@f000862-f001063#0007' \
-  --mode frame --approved-resource-edit --verbose
+  --mode frame --verbose
 
 # Bird: reprocess and replace the current link
 crossing engraving reprocess --instance-id 'tmdb_61044@f078383-f078476#0001' \
-  --mode frame --link --approved-resource-edit --verbose
+  --mode frame --link --verbose
 
 # Cowboy hat: reprocess and replace the current link
 crossing engraving reprocess --instance-id 'tmdb_10747@f000862-f001063#0007' \
-  --mode frame --link --approved-resource-edit --verbose
+  --mode frame --link --verbose
 ```
 
 ### Linking and review

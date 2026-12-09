@@ -493,7 +493,7 @@ class IllustrationPane(QWidget):
 
     def _build_inspector_pane(self) -> QWidget:
         """Right pane: two source tabs (Silhouettes / Engravings), each with
-        its own Filter/[Sort]/[Mode]/Info/Tools `TabPanel`, backed by the
+        its own Filter/[Sort]/[Mode]/Tools/Info `TabPanel`, backed by the
         shared `TabbedPanel` so only the active tab is ever mounted (a
         hidden tab cannot influence sizeHint/scrollbar/gutter behavior).
         """
@@ -651,7 +651,7 @@ class IllustrationPane(QWidget):
         has_eng_tools: bool = False,
         has_annotation: bool = False,
     ) -> tuple:
-        """Build a complete Filter/[Sort]/[Mode]/Info/[Tools] `TabPanel` for
+        """Build a complete Filter/[Sort]/[Mode]/[Tools]/Info `TabPanel` for
         *browser*.
 
         Returns (TabPanel, sort_combo, meta_rows). sort_combo is None without sorting.
@@ -723,17 +723,17 @@ class IllustrationPane(QWidget):
         if has_mode_filter:
             self._build_mode_filter_section(panel, browser)
 
-        # ── Info ──────────────────────────────────────────────────────────
-        meta_rows = self._make_info_grid(panel, f"{pref_prefix}_section_info", info_keys)
-
-        if has_annotation:
-            self._make_annotation_section(panel)
-
         # ── Tools ─────────────────────────────────────────────────────────
         if has_tools:
             self._build_tools_section(panel)
         if has_eng_tools:
             self._build_engraving_tools_section(panel)
+
+        # ── Info ──────────────────────────────────────────────────────────
+        meta_rows = self._make_info_grid(panel, f"{pref_prefix}_section_info", info_keys)
+
+        if has_annotation:
+            self._make_annotation_section(panel)
 
         return panel, sort_combo, meta_rows
 
@@ -1526,9 +1526,9 @@ class IllustrationPane(QWidget):
         cmd = [
             sys.executable,
             str(Path(__file__).parent.parent / "cli.py"),
-            "engraving", "local-generate",
+            "engraving", "generate",
             "--source", str(rec["path"]),
-            "--approved-resource-edit", "--link", "--verbose",
+            "--evidence", "contextual", "--link", "--verbose",
         ]
         self._eng_gen_worker = _EngravingWorker(cmd, parent=self)
         self._eng_gen_worker.progress.connect(self._on_local_progress)
@@ -1578,9 +1578,9 @@ class IllustrationPane(QWidget):
         cmd = [
             sys.executable,
             str(Path(__file__).parent.parent / "cli.py"),
-            "engraving", "local-batch",
+            "engraving", "batch",
             "--media", media,
-            "--verbose", "--approved-resource-edit", "--link",
+            "--evidence", "contextual", "--verbose", "--link",
         ]
         self._eng_batch_worker = _BatchEngravingWorker(cmd, parent=self)
         self._eng_batch_worker.progress.connect(lambda message: self._on_local_progress(message, batch=True))

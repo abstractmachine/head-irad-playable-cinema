@@ -10,6 +10,22 @@ Registered identities, location/publication revisions, controlled collection pub
 
 Engraving backends (OpenAI and local Qwen) remain independent implementations sharing one publication contract. Mode (`isolated`/`frame`) is distinct from provider provenance. A completed generation run is not automatically a selected publication. Human review remains distinct from generation status; automated quality gates do not substitute for human acceptance. Historical local-run layouts and benchmark details in §11 explain earlier design decisions, not current registered path construction.
 
+Local computation is the ordinary default for Crossing's AI-assisted artistic
+production. Remote processing is an explicit operator-selected alternative, never
+an automatic fallback. Operation, processing provider, model and visual evidence
+are independent concepts. Engraving `generate` and `batch` default to local Qwen;
+`--provider openai` selects their existing remote implementations. This convention
+does not require a project-wide CLI rewrite.
+
+Local generation's CLI evidence vocabulary is `contextual` (canonical `frame`)
+or `silhouette` (canonical `isolated`), mapped only through the existing
+`evidence.use_source_frame` setting. Both yield isolated catalogue objects.
+Explicit evidence overrides config; omission preserves config, whose default is
+contextual. Ordinary local generation, reprocessing and run-link commands
+authorize the existing writers internally; they do not require a separate public
+approval flag. Destructive safeguards and all canonical integrity/CAS contracts
+remain. See [engraving commands](commands.md#local-qwen-operator-commands).
+
 `.scanned` markers are disposable processing optimizations, not lifecycle or allocation state. Registered vocabulary expansion and marker publication were documented as disabled; verify current source if modifying generation. Do not restore old markers or catalog roots. Preserve identity reservations and recovery records, which are different kinds of state.
 
 ## Reading map
@@ -464,6 +480,9 @@ selected image (needed by Palette's pipette), not for grid thumbnails.
 
 Raise is not reload. Retained closed windows must resume interrupted work without
 discarding completed content or selection (Book and Catalog illustrate this).
+Project's first show starts its column worker; later show/activation/focus events
+preserve the populated display. Explicit indexing completions and project-path
+changes retain their existing refresh paths, not activation-driven index checks.
 Mosaic's four Inspector scope/title/type/field controls are an explicit exception
 on close: reopen uses movie/All Titles/All Shot Types/None unless navigated with
 arguments. An ordinary F4 raise still preserves its live working state.
@@ -977,7 +996,8 @@ Use the current AGENTS.md verification policy. The full-suite command below is a
   to run content filters or manual review; Qwen also takes 1–3 reference images
   natively, which maps directly onto the evidence hierarchy (silhouette → exact frame
   → same-shot context view). Exposed as `crossing engraving local-download` /
-  `local-generate` / `local-batch`; the OpenAI path is untouched. Hard-won operational
+  `generate` / `batch`; generation defaults to local, with existing OpenAI
+  operations selected explicitly through `--provider openai`. Hard-won operational
   facts, do not rediscover them:
     * Weights live at `<project>/models/Qwen-Image-Edit-2511/` — pipeline components
       plus a single `qwen-image-edit-2511-Q8_0.gguf` (36 GB total, vs 58 GB for bf16).
@@ -1033,8 +1053,8 @@ Use the current AGENTS.md verification policy. The full-suite command below is a
       stays unchanged. Rebuilding remains explicit through existing index commands.
     * Provider attempts are retained under `runs/<provider>/run-NNN/` with
       mode-specific publication. Completed local-provenance conversion and the
-      unregistered `prepare` provider are retired. Generation requires an explicit
-      `--provider openai`; omission never starts inference or an API call.
+      unregistered `prepare` provider are retired. Generation defaults to local;
+      only explicit `--provider openai` starts the existing remote operation.
     * `doctor` audits stored source paths for **every** status, not just
       `generated`. A `pending` record's missing output is expected and never
       reported, but its unresolvable inputs are — that is how engravings carrying

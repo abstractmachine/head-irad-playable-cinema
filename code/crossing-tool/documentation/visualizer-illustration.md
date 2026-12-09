@@ -25,6 +25,13 @@ Click any thumbnail to select it and view its metadata in the Object panel.
 
 ### Right — Control Panel
 
+The Silhouettes tab orders its existing sections as **Selection**, **Engraving**
+(engraving state), **Filter**, **Sort**, **Tools**, **Info**, **Annotation**.
+The Engravings tab uses **Selection**, **Filter**, **Mode**, **Tools**, **Info**;
+sections not applicable to that tab are not added. Tools precedes the
+variable-height details so its buttons do not move as Info or Annotation changes
+during navigation. Existing expansion preferences and controls are unchanged.
+
 #### Selection
 
 The dropdown at the top of each inspector defaults to **<All Silhouettes>**
@@ -142,6 +149,17 @@ Qwen retains its existing default configuration: structural repair, engraving,
 exterior-background alpha processing and automatic gates. Its repair evidence is
 the silhouette plus the exact registered source frame from the original shot
 video. The canonical path does not add other same-shot context frames.
+Engrave dispatches `crossing engraving generate`; Generate Marked dispatches
+`crossing engraving batch`. Both default to local processing, with no remote
+fallback. Both generation controls explicitly request `--evidence contextual`, preserving
+the `frame`-identity production baseline. Both evidence configurations produce
+isolated catalogue objects; `frame` describes source-frame support, not a
+full-frame engraving. The final engraving stage receives the repaired object,
+not the original cinematic frame separately. Testing a direct frame reference
+at that final stage is future artistic research; current routing is unchanged.
+Ordinary CLI generation, linking and reprocessing no longer need an additional
+approval flag; the explicit actions authorize the existing canonical writers
+internally. Validation, revisions, locking, publication and recovery remain.
 Source silhouettes are never rewritten by artistic preparation. New publications
 remain `needs_review`; **Selected** does not mean accepted.
 

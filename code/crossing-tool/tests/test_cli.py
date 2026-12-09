@@ -10,6 +10,48 @@ import pytest
 import cli
 
 
+@pytest.mark.parametrize("command", ["generate", "batch"])
+@pytest.mark.parametrize("configured", [None, False, True])
+@pytest.mark.parametrize("evidence", [None, "contextual", "silhouette"])
+def test_local_engraving_evidence_uses_existing_config_precedence(
+    tmp_path, command, configured, evidence,
+):
+    import json
+    from services.engraving_local_config import canonical_mode, resolve_config
+
+    arguments = ["engraving", command]
+    if command == "generate":
+        arguments += ["--source", "silhouette.json"]
+    config_path = None
+    if configured is not None:
+        config_path = tmp_path / "engraving.json"
+        config_path.write_text(json.dumps({"evidence": {"use_source_frame": configured}}))
+        arguments += ["--config", str(config_path)]
+    if evidence is not None:
+        arguments += ["--evidence", evidence]
+    args = cli.build_parser(read_preferences=False).parse_args(arguments)
+    config = cli._local_engraving_config(args)
+    expected = resolve_config(config_path)
+    if evidence is not None:
+        expected["evidence"]["use_source_frame"] = evidence == "contextual"
+    assert config == expected
+    assert canonical_mode(config) == ("frame" if config["evidence"]["use_source_frame"] else "isolated")
+    assert args.approved_resource_edit is True
+
+
+@pytest.mark.parametrize("arguments", [
+    ["generate", "--source", "silhouette.json", "--link", "--force"],
+    ["batch", "--verbose", "--notify", "--link"],
+    ["reprocess", "--source", "engraving-frame.json", "--link"],
+    ["link-run", "--instance-id", "fixture", "--provider", "local", "--run-number", "1"],
+    ["publish-run", "--instance-id", "fixture", "--provider", "local", "--run-number", "1"],
+])
+def test_ordinary_engraving_cli_authorizes_existing_writer_without_public_flag(arguments):
+    args = cli.build_parser(read_preferences=False).parse_args(["engraving", *arguments])
+    assert args.approved_resource_edit is True
+    assert "--approved-resource-edit" not in args._parser.format_help()
+
+
 def test_mosaic_initial_navigation_arguments_reach_the_window(monkeypatch, tmp_path):
     parser = cli.build_parser(read_preferences=False)
     args = parser.parse_args([
@@ -60,10 +102,9 @@ def test_retired_migration_commands_are_resource_free_errors(
 
 
 @pytest.mark.parametrize("options, error", [
-    ([], "--provider"),
     (["--provider", "prepare"], "invalid choice"),
 ])
-def test_engraving_generation_requires_explicit_supported_provider(
+def test_engraving_generation_rejects_unsupported_provider(
     options, error, resource_free_cli, monkeypatch, capsys,
 ):
     monkeypatch.setattr(sys, "argv", ["crossing", "engraving", "generate", "--source", "silhouette.json", *options])
@@ -72,6 +113,68 @@ def test_engraving_generation_requires_explicit_supported_provider(
     assert result.value.code == 2
     assert error in capsys.readouterr().err
     resource_free_cli.assert_not_called()
+
+
+@pytest.mark.parametrize("command", ["generate", "batch"])
+@pytest.mark.parametrize("provider", [None, "local", "openai"])
+def test_engraving_provider_dispatch_reuses_existing_operations(monkeypatch, command, provider):
+    arguments = ["engraving", command]
+    if command == "generate":
+        arguments += ["--source", "silhouette.json"]
+    if provider is not None:
+        arguments += ["--provider", provider]
+    args = cli.build_parser(read_preferences=False).parse_args(arguments)
+    selected = Mock()
+    other = Mock(side_effect=AssertionError("Unexpected provider dispatch"))
+    local = provider != "openai"
+    local_handler = "_engraving_local_generate" if command == "generate" else "_engraving_local_batch"
+    remote_handler = "_engraving_generate" if command == "generate" else "_engraving_batch"
+    monkeypatch.setattr(cli, local_handler, selected if local else other)
+    monkeypatch.setattr(cli, remote_handler, other if local else selected)
+    args.func(args)
+    selected.assert_called_once_with(args)
+    other.assert_not_called()
+    selected.side_effect = RuntimeError("fixture generation failure")
+    with pytest.raises(RuntimeError, match="fixture generation failure"):
+        args.func(args)
+    other.assert_not_called()
+
+
+@pytest.mark.parametrize("command, options", [
+    ("generate", ["--provider", "local", "--mode", "frame"]),
+    ("generate", ["--model", "gpt-image-2"]),
+    ("generate", ["--size", "1024x1024"]),
+    ("generate", ["--provider", "openai", "--evidence", "contextual"]),
+    ("generate", ["--provider", "openai", "--config", "config.json"]),
+    ("generate", ["--provider", "openai", "--backend", "q8"]),
+    ("generate", ["--provider", "openai", "--seed", "0"]),
+    ("generate", ["--provider", "openai", "--steps", "40"]),
+    ("generate", ["--provider", "openai", "--no-repair"]),
+    ("generate", ["--provider", "openai", "--no-engrave"]),
+    ("generate", ["--provider", "openai", "--output", "result.png"]),
+    ("generate", ["--provider", "openai", "--verbose"]),
+    ("batch", ["--provider", "openai", "--limit", "90"]),
+    ("batch", ["--provider", "openai", "--media", "both"]),
+    ("batch", ["--notify-each"]),
+])
+def test_engraving_rejects_unsupported_provider_options_before_resource_access(
+    monkeypatch, resource_free_cli, command, options,
+):
+    arguments = ["crossing", "engraving", command]
+    if command == "generate":
+        arguments += ["--source", "silhouette.json"]
+    monkeypatch.setattr(sys, "argv", [*arguments, *options])
+    with pytest.raises(SystemExit) as result:
+        cli.main()
+    assert result.value.code == 2
+    resource_free_cli.assert_not_called()
+
+
+@pytest.mark.parametrize("command", ["local-generate", "local-batch"])
+def test_redundant_local_prefixed_commands_are_retired(command):
+    with pytest.raises(SystemExit) as result:
+        cli.build_parser(read_preferences=False).parse_args(["engraving", command])
+    assert result.value.code == 2
 
 
 @pytest.mark.parametrize("kind", ["silhouette", "engraving"])

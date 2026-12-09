@@ -933,20 +933,124 @@ def test_project_visualizer_headers_appear_immediately_in_loading_state(tmp_path
         window.close()
 
 
-def test_project_reactivation_refreshes_existing_index_backed_columns(tmp_path, app, fake_prefs, monkeypatch):
+def test_project_reactivation_preserves_populated_columns(tmp_path, app, fake_prefs, monkeypatch):
     from unittest.mock import Mock
+    from PyQt5.QtWidgets import QWidget
     from visualizers.project_visualizer import ProjectVisualizer
 
     fake_prefs["path"] = str(tmp_path)
+    starts = Mock()
+    monkeypatch.setattr("visualizers.project_visualizer._ProjectColumnsWorker.start", starts)
     window = ProjectVisualizer()
-    refresh = Mock()
-    monkeypatch.setattr(window, "_start_project_columns_load", refresh)
-    monkeypatch.setattr(window, "isActiveWindow", lambda: True)
-    window._shown_as_project = True
-    window._project_load_state = "loaded"
-    window.changeEvent(QEvent(QEvent.ActivationChange))
-    refresh.assert_called_once_with(force=True)
-    window.close()
+    other = QWidget()
+    try:
+        window.show()
+        app.processEvents()
+        starts.assert_called_once()
+        columns = [
+            ProjectColumn(
+                id=col_id, title=title, count=3,
+                datavis=_media_items_datavis(3) if col_id == "movies" else {"kind": "empty"},
+                state="ready",
+            )
+            for col_id, title in PROJECT_COLUMN_IDS_AND_TITLES
+        ]
+        window._on_columns_tier_ready(window._project_load_generation, columns)
+        worker = window._project_columns_worker
+        generation = window._project_load_generation
+        widgets = dict(window._project_column_widgets)
+        cells = list(widgets["movies"]._datavis_widget.findChildren(QWidget))
+        updates = []
+        for col_id, widget in widgets.items():
+            monkeypatch.setattr(widget, "set_column", lambda column, key=col_id: updates.append(key))
+        reads = Mock()
+        monkeypatch.setattr(corpus_stats_mod, "get_live_project_columns", reads)
+        monkeypatch.setattr(corpus_stats_mod, "get_cached_project_columns", reads)
+        monkeypatch.setattr(illustration_index_mod, "query_page", reads)
+        for _ in range(3):
+            other.show()
+            other.activateWindow()
+            QTest.keyClick(other, Qt.Key_F1)
+            app.processEvents()
+            other.activateWindow()
+            QTest.mouseClick(widgets["engravings"]._count_label, Qt.LeftButton)
+            window.activateWindow()
+            QApplication.sendEvent(window, QEvent(QEvent.ActivationChange))
+            QApplication.sendEvent(window, QEvent(QEvent.FocusIn))
+            window.hide()
+            window.show()
+            QTest.qWait(60)
+        starts.assert_called_once()
+        reads.assert_not_called()
+        assert updates == []
+        assert window._project_load_generation == generation
+        assert window._project_columns_worker is worker
+        assert window._project_load_state == "loaded"
+        assert not window._column_loading_timer.isActive()
+        assert window._project_column_widgets == widgets
+        assert widgets["movies"]._datavis_widget.findChildren(QWidget) == cells
+        for column in columns:
+            assert widgets[column.id].column is column
+            assert not widgets[column.id]._loading_bar._active
+    finally:
+        other.close()
+        other.deleteLater()
+        window.close()
+
+
+@pytest.mark.parametrize("completion", ["illustration", "vocabulary", "statistics"])
+def test_project_explicit_index_completion_updates_engraving_count(
+    tmp_path, app, fake_prefs, monkeypatch, completion,
+):
+    from visualizers.project_visualizer import ProjectVisualizer
+
+    fake_prefs["path"] = str(tmp_path)
+    engraving_count = 2
+    reads = []
+
+    def columns(tier):
+        reads.append(tier)
+        ids = {"movies", "gameplay", "silhouettes", "engravings"} if tier == "live" else {"shots", "vocabulary"}
+        return [
+            ProjectColumn(
+                id=col_id, title=title,
+                count=engraving_count if col_id == "engravings" else 1,
+                datavis={"kind": "empty"}, state="ready",
+            )
+            for col_id, title in PROJECT_COLUMN_IDS_AND_TITLES if col_id in ids
+        ]
+
+    monkeypatch.setattr(corpus_stats_mod, "get_live_project_columns", lambda path: columns("live"))
+    monkeypatch.setattr(corpus_stats_mod, "get_cached_project_columns", lambda path: columns("cached"))
+    window = ProjectVisualizer()
+    try:
+        window.show()
+        assert window._project_columns_worker.wait(1000)
+        app.processEvents()
+        widgets = dict(window._project_column_widgets)
+        assert widgets["engravings"].column.count == 2
+        assert window._project_load_state == "loaded"
+        assert reads == ["live", "cached"]
+        engraving_count = 3
+        if completion == "illustration":
+            window._illustration_proc = SimpleNamespace(poll=lambda: 0)
+            window._poll_illustration_cli()
+        elif completion == "vocabulary":
+            window._vocabulary_proc = SimpleNamespace(poll=lambda: 0)
+            window._poll_vocabulary_cli()
+        else:
+            window._finish_index_all()
+        assert window._project_columns_worker.wait(1000)
+        app.processEvents()
+        assert window._project_load_generation == 2
+        assert window._project_load_state == "loaded"
+        assert window._project_column_widgets == widgets
+        assert widgets["engravings"].column.count == 3
+        assert widgets["engravings"]._count_label.text() == "3"
+        assert reads == ["live", "cached", "live", "cached"]
+        assert not window._column_loading_timer.isActive()
+    finally:
+        window.close()
 
 
 def test_project_tools_section_contains_scoped_actions_and_index_all(tmp_path,
