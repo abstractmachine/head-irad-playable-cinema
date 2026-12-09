@@ -12,7 +12,9 @@ The algorithm is the one validated by the prior engraving review:
 3. flood the near-white field inward from all four canvas edges;
 4. turn only that edge-connected exterior transparent;
 5. contract the temporary seal with a 5x5 minimum filter;
-6. crop to surviving alpha and add proportional transparent padding.
+6. crop to surviving alpha and add proportional transparent padding;
+7. remove exceptionally small detached alpha islands in file post-processing;
+8. unmatte one visible pixel layer beside the exterior transparent background.
 
 Step 3 is implemented with a connected-component labelling pass rather than a
 per-edge-pixel flood fill; the two are equivalent but labelling is O(pixels)
@@ -26,6 +28,7 @@ from pathlib import Path
 DEFAULT_WHITE_POINT = 242
 DEFAULT_PADDING_FRACTION = 0.03
 DEFAULT_SEAL_SIZE = 5
+DEFAULT_MAX_ISLAND_AREA = 16
 
 # Minimum transparent padding in pixels, regardless of subject size.
 _MIN_PAD_PX = 8
@@ -116,6 +119,96 @@ def white_to_alpha(
     return output
 
 
+def remove_alpha_islands(image, *, max_island_area: int = DEFAULT_MAX_ISLAND_AREA):
+    """Return an RGBA copy and removed-pixel count, preserving all largest parts.
+
+    Only alpha is cleared, using eight-neighbour connectivity. Zero disables
+    cleanup; the area threshold is resolution-dependent, not a semantic rule.
+    """
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+
+    if type(max_island_area) is not int or max_island_area < 0:
+        raise ValueError("max_island_area must be a non-negative integer")
+    if image.mode != "RGBA":
+        raise ValueError("Alpha island cleanup requires an RGBA image")
+    rgba = np.array(image)
+    if max_island_area == 0:
+        return image.copy(), 0
+    labels, count = ndimage.label(rgba[..., 3] > 0, structure=np.ones((3, 3), dtype=bool))
+    if count <= 1:
+        return image.copy(), 0
+    sizes = np.bincount(labels.ravel(), minlength=count + 1)
+    # Protect the main object even when it is below the cutoff, including ties.
+    eligible = (sizes <= max_island_area) & (sizes < sizes[1:].max())
+    eligible[0] = False
+    removed = eligible[labels]
+    rgba[..., 3][removed] = 0
+    return Image.fromarray(rgba), int(removed.sum())
+
+
+def unmatte_exterior_boundary(image, *, enabled: bool = True):
+    """Remove a white matte once at the exterior boundary, preserving interiors.
+
+    Four-connected transparent exterior labels and eight-neighbour adjacency
+    match the approved E3.2 operation. Colour channels are never forced to grey.
+    """
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage
+
+    if type(enabled) is not bool:
+        raise ValueError("boundary_unmatting must be a boolean")
+    if image.mode != "RGBA":
+        raise ValueError("Boundary unmatting requires an RGBA image")
+    stats = {
+        "enabled": enabled,
+        "boundary_pixels": 0,
+        "changed_pixels": 0,
+        "removed_pixels": 0,
+        "partial_alpha_pixels": 0,
+    }
+    if not enabled:
+        return image.copy(), stats
+    rgba = np.array(image)
+    visible = rgba[..., 3] > 0
+    labels, _ = ndimage.label(~visible)
+    border = np.unique(np.concatenate((labels[0], labels[-1], labels[:, 0], labels[:, -1])))
+    exterior = np.isin(labels, border[border != 0])
+    padded = np.pad(exterior, 1)
+    adjacent = np.zeros_like(visible)
+    height, width = visible.shape
+    for dy in range(3):
+        for dx in range(3):
+            if dx != 1 or dy != 1:
+                adjacent |= padded[dy:dy + height, dx:dx + width]
+    boundary = visible & adjacent
+    rgb = rgba[..., :3].astype(np.uint32)
+    alpha = rgba[..., 3].astype(np.uint32)
+    # Quantize the white composite first so partial-alpha rounding stays exact.
+    white = (rgb * alpha[..., None] + 255 * (255 - alpha[..., None]) + 127) // 255
+    minimum = white.min(axis=2)
+    coverage = 255 - minimum
+    foreground = np.zeros_like(rgb)
+    np.floor_divide(
+        (white - minimum[..., None]) * 255 + coverage[..., None] // 2,
+        coverage[..., None],
+        out=foreground,
+        where=coverage[..., None] > 0,
+    )
+    result = rgba.copy()
+    result[..., :3][boundary] = foreground[boundary]
+    result[..., 3][boundary] = coverage[boundary]
+    stats.update(
+        boundary_pixels=int(boundary.sum()),
+        changed_pixels=int(np.any(result != rgba, axis=2).sum()),
+        removed_pixels=int((boundary & (result[..., 3] == 0)).sum()),
+        partial_alpha_pixels=int((boundary & (result[..., 3] > 0) & (result[..., 3] < 255)).sum()),
+    )
+    return Image.fromarray(result), stats
+
+
 def alpha_report(image) -> dict:
     """Return validation facts about an RGBA engraving's alpha channel."""
     import numpy as np
@@ -159,8 +252,10 @@ def postprocess_file(
     white_point: int = DEFAULT_WHITE_POINT,
     padding_fraction: float = DEFAULT_PADDING_FRACTION,
     seal_size: int = DEFAULT_SEAL_SIZE,
+    max_island_area: int = DEFAULT_MAX_ISLAND_AREA,
+    boundary_unmatting: bool = True,
 ) -> dict:
-    """Run :func:`white_to_alpha` on a file and return the alpha report."""
+    """Extract alpha, clean islands, then unmatte the exterior boundary once."""
     from PIL import Image
 
     dest_png = Path(dest_png)
@@ -171,10 +266,17 @@ def postprocess_file(
             padding_fraction=padding_fraction,
             seal_size=seal_size,
         )
+    result, removed_pixels = remove_alpha_islands(result, max_island_area=max_island_area)
+    result, boundary_stats = unmatte_exterior_boundary(result, enabled=boundary_unmatting)
     dest_png.parent.mkdir(parents=True, exist_ok=True)
     result.save(dest_png)
 
     report = alpha_report(result)
     report["path"] = str(dest_png)
     report["size"] = [result.width, result.height]
+    report["island_cleanup"] = {
+        "max_component_area": max_island_area,
+        "removed_pixels": removed_pixels,
+    }
+    report["boundary_unmatting"] = boundary_stats
     return report

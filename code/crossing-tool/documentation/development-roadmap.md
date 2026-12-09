@@ -145,6 +145,60 @@ is +449/-238 lines versus HEAD, excluding tests/documentation. No production
 inference, selection changes, model downloads, extraction, backup operation or
 automatic commit.
 
+### E3.2 — Minimal engraving finishing
+
+The operator approved E3.1's detached-island cleanup. Local alpha post-processing
+now uses eight-neighbour connectivity and an inclusive 16-pixel working cutoff,
+configurable through `alpha.max_island_area` in the existing JSON config overlay;
+zero disables it. All largest components (including ties), diagonal attachments,
+larger detached parts and every retained RGBA pixel are preserved. Only removed
+islands' alpha changes. The cutoff is resolution-dependent, not a semantic rule.
+Applied threshold and removed-pixel count are recorded in the existing
+postprocess stage in retained-run and canonical generation metadata.
+
+A separate session-only fringe study used just Bird, cowboy hat and their exact
+retained raw engravings. Unchanged raw extraction reproduced both canonical RGBA
+images exactly. One-layer exterior brightness cutoffs left broken light rims;
+boundary-only white-matte removal was more promising and preserved each
+white-background composite exactly, with byte-identical nonboundary interiors.
+It alters boundary RGB/alpha and assumes light edge pixels are a white matte,
+so it remains experimental pending operator approval. Four-background composites,
+magnified feathers/claws/contours and exact difference masks were produced.
+No fringe algorithm was integrated; canonical assets, registry and indexes were
+unchanged. No inference, model changes, additional dependencies or commit.
+
+Verification: **50 focused tests passed**, with 12 subtests, covering deterministic
+local layers, disabled cleanup, tiny main objects/ties, islands, diagonal
+attachments, larger detached parts, exact retained RGBA and canonical provenance
+through stubbed generation. Python syntax and patch whitespace checks passed.
+
+### E3.3 — Boundary white-matte removal integrated
+
+The operator approved E3.2's boundary-unmatting candidate, completing the initial
+alpha-finishing research. Local Qwen now runs exterior extraction, the approved
+detached-island cleanup, then one single-layer exterior white-matte removal.
+`alpha.boundary_unmatting` defaults to true in the existing configuration and
+can be disabled independently; `alpha.max_island_area` remains 16 (zero disables
+island cleanup). No brightness-threshold candidate was integrated.
+
+The implementation reuses E3.2's four-connected transparent exterior labels,
+eight-neighbour visible boundary and channel-aware unmatting. It applies once:
+nonboundary RGBA, opaque interiors, enclosed openings and pure-black contour
+pixels are preserved. Quantizing the white composite before unmatting extends
+the operation to partial alpha while keeping white-background compositing
+pixel-exact. Original RGB nuances are not forced to greyscale. Existing generation
+provenance records enabled state, boundary/changed/newly-transparent pixel counts
+and resulting partially transparent boundary pixels.
+
+Verification: **56 focused tests passed**, with 23 subtests, including combined
+finishing order, fine/diagonal attachments, opaque interiors, independent
+disabling, colour nuances and white-composite equality across all alpha levels.
+Temporary canonical fixtures verify retained and canonical provenance.
+The implementation also matches both retained E3.2 candidate RGBA images exactly;
+no fringe investigation or generation was repeated. Syntax and whitespace checks
+passed. No production reads or writes, inference, registry/index work, new
+dependencies, services, controls or automatic commit.
+
 IDs below follow the latest agreed roadmap; earlier conversations grouped navigation/naming together as V1 and used different performance IDs. Use task names as well as IDs.
 
 | ID | Assignment | State |

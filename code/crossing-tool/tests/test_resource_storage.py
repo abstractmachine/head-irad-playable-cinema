@@ -1358,6 +1358,8 @@ def test_registered_local_actual_stages(request, monkeypatch, frame_mode, media_
     source = resolve_silhouette(project, instance, registry=registry)
     config = resolve_config()
     config["evidence"].update(working_size=32, use_source_frame=frame_mode, max_context_frames=0)
+    config["alpha"].update(seal_size=1, max_island_area=16 if frame_mode else 0,
+                           boundary_unmatting=frame_mode)
     monkeypatch.setattr(provider, "_environment", lambda: {"python": "fixture-python", "device": "fixture"})
     monkeypatch.setattr(validation, "validate_result", lambda *args: {"status": "needs_review", "reasons": []})
     def frame(project, source, output):
@@ -1373,6 +1375,8 @@ def test_registered_local_actual_stages(request, monkeypatch, frame_mode, media_
                 self.progress("Steps 1/1")
             output = Image.new("RGB", (32, 32), "white")
             ImageDraw.Draw(output).rectangle((8, 8, 23, 23), fill="black")
+            output.putpixel((2, 2), (0, 0, 0))
+            output.putpixel((8, 10), (120, 135, 150))
             return {"image": output, "seconds": 0.01, "peak_vram_bytes": 0}
         def provenance(self):
             return {"pipeline_repo": "fixture/local-release", "model_version": "fixture-v1"}
@@ -1412,6 +1416,22 @@ def test_registered_local_actual_stages(request, monkeypatch, frame_mode, media_
     assert len(model.calls) == 2 and all(call["seed"] == 17 for call in model.calls)
     assert run["generation"]["seed"] == 17
     assert run["generation"]["model_version"] == "fixture-v1"
+    postprocess = next(stage for stage in run["generation"]["parameters"]["stages"]
+                       if stage["stage"] == "postprocess")
+    assert postprocess["alpha"]["island_cleanup"] == {
+        "max_component_area": 16 if frame_mode else 0,
+        "removed_pixels": int(frame_mode),
+    }
+    assert postprocess["alpha"]["boundary_unmatting"] == {
+        "enabled": frame_mode,
+        "boundary_pixels": 60 if frame_mode else 0,
+        "changed_pixels": int(frame_mode),
+        "removed_pixels": 0,
+        "partial_alpha_pixels": int(frame_mode),
+    }
+    retained = json.loads((run_path.parent / "provider-run.json").read_text())
+    assert next(stage for stage in retained["stages"]
+                if stage["stage"] == "postprocess")["alpha"] == postprocess["alpha"]
     assert run["artifacts"]["input.png"] == digest(source["image"])
     assert bool(run["source"]["evidence"]) == frame_mode
     assert current["record"]["review_state"] == "needs_review"

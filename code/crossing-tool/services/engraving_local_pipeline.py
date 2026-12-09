@@ -159,7 +159,7 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
             current.save(paths['raw_engraving_png'])
         alpha_cfg = config['alpha']
         report("Alpha: processing exterior background")
-        alpha_stats = postprocess_file(paths['raw_engraving_png'], paths['final_png'], white_point=alpha_cfg['white_point'], padding_fraction=alpha_cfg['padding_fraction'], seal_size=alpha_cfg['seal_size'])
+        alpha_stats = postprocess_file(paths['raw_engraving_png'], paths['final_png'], white_point=alpha_cfg['white_point'], padding_fraction=alpha_cfg['padding_fraction'], seal_size=alpha_cfg['seal_size'], max_island_area=alpha_cfg['max_island_area'], boundary_unmatting=alpha_cfg['boundary_unmatting'])
         run['stages'].append({'stage': 'postprocess', 'output': str(paths['final_png']), 'output_sha256': _sha256(paths['final_png']), 'output_size': alpha_stats['size'], 'settings': dict(alpha_cfg), 'alpha': {k: v for k, v in alpha_stats.items() if k not in {'path', 'size'}}})
         from PIL import Image
         with Image.open(paths['final_png']) as opened:
@@ -199,7 +199,7 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
     model.progress = None
     from services.resource_publication import complete_registered_engraving_run
     model_info = run['model']
-    generation = {'service': 'qwen-local', 'model': model_info['pipeline_repo'], 'model_version': model_info.get('model_version') or model_info['pipeline_repo'], 'seed': seed, 'prompt': json.dumps({stage['stage']: stage['prompt'] for stage in run['stages'] if 'prompt' in stage}, sort_keys=True), 'parameters': {'config': config, 'stages': [{key: stage[key] for key in ('stage', 'settings') if key in stage} for stage in run['stages']], 'model': model_info}, 'software': {'python': run['environment']['python']}, 'created': run['created_at']}
+    generation = {'service': 'qwen-local', 'model': model_info['pipeline_repo'], 'model_version': model_info.get('model_version') or model_info['pipeline_repo'], 'seed': seed, 'prompt': json.dumps({stage['stage']: stage['prompt'] for stage in run['stages'] if 'prompt' in stage}, sort_keys=True), 'parameters': {'config': config, 'stages': [{key: stage[key] for key in ('stage', 'settings', 'alpha') if key in stage} for stage in run['stages']], 'model': model_info}, 'software': {'python': run['environment']['python']}, 'created': run['created_at']}
     source_info = {'image_sha256': run['inputs']['silhouette_sha256'], 'mask_association': 'silhouette-alpha', 'evidence': []}
     artifacts = {'result.png': paths['final_png'], 'input.png': Path(evidence['silhouette_png']), 'provider-run.json': paths['run_json'], 'subject.png': paths['evidence_subject'], 'mask.png': paths['evidence_mask']}
     for key in ('repair_png', 'raw_engraving_png'):

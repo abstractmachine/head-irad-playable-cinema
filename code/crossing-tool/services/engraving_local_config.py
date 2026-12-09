@@ -109,6 +109,8 @@ DEFAULT_CONFIG: dict = {
         "white_point": 242,
         "padding_fraction": 0.03,
         "seal_size": 5,
+        "max_island_area": 16,
+        "boundary_unmatting": True,
     },
     "validate": {
         # Fraction of the final crop that must be ink for the result to read as
@@ -209,6 +211,11 @@ def validate_config(config: dict) -> None:
         raise EngravingConfigError("alpha.white_point must be between 1 and 255")
     if not 0.0 <= float(alpha.get("padding_fraction", -1)) <= 1.0:
         raise EngravingConfigError("alpha.padding_fraction must be between 0 and 1")
+    max_island_area = alpha.get("max_island_area")
+    if type(max_island_area) is not int or max_island_area < 0:
+        raise EngravingConfigError("alpha.max_island_area must be a non-negative integer")
+    if type(alpha.get("boundary_unmatting")) is not bool:
+        raise EngravingConfigError("alpha.boundary_unmatting must be a boolean")
 
     if not (config.get("repair", {}).get("enabled") or config.get("engrave", {}).get("enabled")):
         raise EngravingConfigError("At least one of repair.enabled or engrave.enabled must be true")

@@ -829,6 +829,37 @@ Project prompt overrides remain `prompts/engravings-local/repair-*.txt` and
 `engrave-*.txt`; the alphabetically last file per stage wins, otherwise built-ins
 apply. No prompt or algorithm change accompanies the workflow repair.
 
+Local alpha finishing runs in this order: exterior background extraction,
+detached-island cleanup, then single-layer exterior white-matte removal.
+Island cleanup removes detached eight-connected alpha components of
+at most **16 pixels**. It always preserves the largest
+component(s), diagonal attachments and every retained RGB/alpha value, including
+opaque white interiors. Larger detached parts remain. This is an initial
+resolution-dependent working cutoff, not a semantic guarantee for tiny object
+parts. Override it through the existing `--config FILE` JSON overlay:
+`{"alpha": {"max_island_area": 16}}`; use `0` to disable cleanup.
+The postprocess stage records `alpha.island_cleanup.max_component_area` and
+`removed_pixels` in both retained-run and canonical generation metadata.
+
+Boundary white-matte removal is enabled by default. It runs once on visible
+pixels with an eight-neighbour connection to the four-connected, canvas-edge
+transparent exterior. It does not propagate into newly exposed layers or
+enclosed openings. Nonboundary RGBA, opaque white interiors and pure black
+contour pixels remain exact. Boundary RGB nuances are preserved rather than
+forced to greyscale; partial alpha is supported. Integer unmatting preserves the
+white-background composite pixel-for-pixel when applied alone, including
+partial-alpha rounding. No brightness cutoff, morphology or protrusion removal
+is applied by this operation.
+
+Disable it independently through `--config FILE`:
+`{"alpha": {"boundary_unmatting": false}}`. To disable both finishing operations,
+use `{"alpha": {"max_island_area": 0, "boundary_unmatting": false}}`.
+The postprocess `alpha.boundary_unmatting` provenance records `enabled`,
+`boundary_pixels`, `changed_pixels`, `removed_pixels` (newly transparent) and
+`partial_alpha_pixels` (resulting boundary pixels). Counts are zero when disabled.
+As with island cleanup, the same report is retained in both run and canonical
+generation metadata. Existing linked engravings are not reprocessed.
+
 By default, the repair stage uses the silhouette and exact registered frame from
 the original shot video (`frame` mode). Setting `evidence.use_source_frame` false
 in the JSON overlay selects silhouette-only evidence (`isolated` mode).

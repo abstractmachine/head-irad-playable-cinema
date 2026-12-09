@@ -22,6 +22,8 @@ from services.engraving_local_alpha import (
     AlphaExtractionError,
     alpha_report,
     postprocess_file,
+    remove_alpha_islands,
+    unmatte_exterior_boundary,
     white_to_alpha,
 )
 from services.engraving_local_config import (
@@ -139,8 +141,168 @@ class TestConfig(unittest.TestCase):
         with self.assertRaises(EngravingConfigError):
             resolve_config("/nonexistent/config.json")
 
+    def test_island_area_must_be_non_negative_integer(self):
+        for value in (-1, 1.5, True, "16", None):
+            with self.subTest(value=value), self.assertRaises(EngravingConfigError):
+                resolve_config(overrides={"alpha": {"max_island_area": value}})
+
+    def test_boundary_unmatting_requires_boolean(self):
+        for value in (0, 1, "false", None):
+            with self.subTest(value=value), self.assertRaises(EngravingConfigError):
+                resolve_config(overrides={"alpha": {"boundary_unmatting": value}})
+
 
 class TestAlpha(unittest.TestCase):
+    def test_unmatting_changes_only_one_exterior_layer(self):
+        rgba = np.zeros((14, 14, 4), dtype=np.uint8)
+        rgba[2:12, 2:12] = (255, 255, 255, 255)
+        rgba[5, 5] = (60, 70, 80, 0)  # Enclosed opening, not exterior.
+        rgba[2, 4] = (120, 135, 150, 255)
+        rgba[7, 2] = (120, 135, 150, 96)
+        rgba[2, 7] = (0, 0, 0, 255)
+        rgba[1, 1] = (0, 0, 0, 96)  # Fine diagonal attachment.
+        rgba[0, 12] = (10, 20, 30, 64)
+        cleaned, removed = remove_alpha_islands(Image.fromarray(rgba))
+        self.assertEqual(removed, 1)
+        np.testing.assert_array_equal(np.asarray(cleaned)[0, 12], (10, 20, 30, 0))
+        rgba = np.array(cleaned)
+        result, stats = unmatte_exterior_boundary(Image.fromarray(rgba))
+        actual = np.asarray(result)
+        np.testing.assert_array_equal(actual[3:11, 3:11], rgba[3:11, 3:11])
+        np.testing.assert_array_equal(actual[rgba[..., 3] == 0], rgba[rgba[..., 3] == 0])
+        np.testing.assert_array_equal(actual[2, 7], rgba[2, 7])
+        np.testing.assert_array_equal(actual[1, 1], rgba[1, 1])
+        np.testing.assert_array_equal(actual[2, 4], (0, 28, 57, 135))
+        np.testing.assert_array_equal(actual[7, 2], (0, 30, 55, 51))
+        self.assertEqual(stats["changed_pixels"], 35)
+        self.assertEqual(stats["removed_pixels"], 33)
+        self.assertEqual(stats["partial_alpha_pixels"], 3)
+
+    def test_unmatting_preserves_white_composite_with_partial_alpha_and_colour(self):
+        # All alpha levels and channel values, with differing RGB nuances.
+        rgba = np.zeros((258, 514, 4), dtype=np.uint8)
+        values = np.arange(256, dtype=np.uint16)
+        for alpha in range(256):
+            rgba[alpha + 1, 1:513:2, :3] = np.stack((
+                values, (values + 17) % 256, (values * 3) % 256,
+            ), axis=1)
+            rgba[alpha + 1, 1:513:2, 3] = alpha
+        rgba[1:257, 513, 3] = np.arange(256, dtype=np.uint8)
+        image = Image.fromarray(rgba)
+        result, stats = unmatte_exterior_boundary(image)
+        white = Image.new("RGBA", image.size, "white")
+        np.testing.assert_array_equal(np.asarray(result)[:, 513], rgba[:, 513])
+        np.testing.assert_array_equal(
+            np.asarray(Image.alpha_composite(white, result)),
+            np.asarray(Image.alpha_composite(white, image)),
+        )
+        self.assertGreater(stats["changed_pixels"], 0)
+        self.assertGreater(stats["partial_alpha_pixels"], 0)
+
+    def test_disabled_and_inapplicable_unmatting_are_exact(self):
+        for image, enabled in (
+            (Image.new("RGBA", (4, 4), (120, 135, 150, 96)), True),
+            (Image.new("RGBA", (4, 4), (10, 20, 30, 0)), True),
+            (Image.fromarray(np.array([
+                [(0, 0, 0, 0), (120, 135, 150, 96)],
+                [(0, 0, 0, 0), (255, 255, 255, 255)],
+            ], dtype=np.uint8)), False),
+        ):
+            with self.subTest(enabled=enabled, pixel=image.getpixel((0, 0))):
+                result, stats = unmatte_exterior_boundary(image, enabled=enabled)
+                self.assertEqual(result.tobytes(), image.tobytes())
+                self.assertEqual(stats["changed_pixels"], 0)
+
+    def test_invalid_boundary_unmatting_rejected(self):
+        with self.assertRaises(ValueError):
+            unmatte_exterior_boundary(Image.new("RGB", (4, 4)))
+        with self.assertRaises(ValueError):
+            unmatte_exterior_boundary(Image.new("RGBA", (4, 4)), enabled="false")
+
+    def test_combined_finishing_and_independent_disabling(self):
+        image = Image.new("RGB", (20, 20), "white")
+        ImageDraw.Draw(image).rectangle((5, 5, 14, 14), outline="black")
+        for xy in ((1, 1), (3, 3), (4, 4)):
+            image.putpixel(xy, (0, 0, 0))
+        image.putpixel((6, 5), (120, 135, 150))
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dest = Path(tmp) / "raw.png", Path(tmp) / "final.png"
+            image.save(src)
+            baseline = white_to_alpha(image, seal_size=1)
+            for islands in (0, 16):
+                for unmatting in (False, True):
+                    with self.subTest(islands=islands, unmatting=unmatting):
+                        report = postprocess_file(
+                            src, dest, seal_size=1, max_island_area=islands,
+                            boundary_unmatting=unmatting,
+                        )
+                        with Image.open(dest) as result:
+                            self.assertEqual(result.getpixel((8, 8))[3], 0 if islands else 255)
+                            self.assertEqual(result.getpixel((10, 10)), (0, 0, 0, 255))
+                            self.assertEqual(result.getpixel((15, 15)), (255, 255, 255, 255))
+                            self.assertEqual(result.getpixel((13, 12)), (
+                                (0, 28, 57, 135) if unmatting else (120, 135, 150, 255)
+                            ))
+                            if not islands and not unmatting:
+                                self.assertEqual(result.tobytes(), baseline.tobytes())
+                        self.assertEqual(report["island_cleanup"]["removed_pixels"], int(bool(islands)))
+                        self.assertEqual(report["boundary_unmatting"]["changed_pixels"], int(unmatting))
+                        self.assertEqual(report["boundary_unmatting"]["boundary_pixels"], (
+                            (38 if islands else 39) if unmatting else 0
+                        ))
+
+    def test_island_cleanup_preserves_retained_rgba_and_diagonal_attachments(self):
+        rgba = np.zeros((40, 50, 4), dtype=np.uint8)
+        rgba[..., :3] = np.arange(50, dtype=np.uint8)[None, :, None]
+        rgba[2:12, 2:12] = (255, 255, 255, 255)
+        rgba[4:8, 4:8] = (45, 45, 45, 255)
+        rgba[12:14, 12:14] = (0, 0, 0, 96)  # Diagonal attachment.
+        rgba[20:25, 2:7] = (125, 125, 125, 128)
+        rgba[30:34, 30:34] = (10, 10, 10, 255)
+        rgba[18, 30] = (255, 255, 255, 64)
+        result, removed = remove_alpha_islands(Image.fromarray(rgba))
+        expected = rgba.copy()
+        expected[30:34, 30:34, 3] = 0
+        expected[18, 30, 3] = 0
+        self.assertEqual(removed, 17)
+        np.testing.assert_array_equal(np.asarray(result), expected)
+        # A smaller configured cutoff leaves the 16-pixel island untouched.
+        _, removed = remove_alpha_islands(Image.fromarray(rgba), max_island_area=1)
+        self.assertEqual(removed, 1)
+
+    def test_single_component_and_empty_alpha_are_unchanged(self):
+        for alpha in (0, 96, 255):
+            with self.subTest(alpha=alpha):
+                image = Image.new("RGBA", (3, 3), (255, 255, 255, alpha))
+                result, removed = remove_alpha_islands(image)
+                self.assertEqual(removed, 0)
+                self.assertEqual(result.tobytes(), image.tobytes())
+
+    def test_small_main_and_equally_large_parts_are_preserved(self):
+        rgba = np.zeros((12, 12, 4), dtype=np.uint8)
+        rgba[1:3, 1:3] = (255, 255, 255, 255)
+        rgba[8:10, 8:10] = (0, 0, 0, 128)
+        rgba[5, 5] = (60, 60, 60, 255)
+        result, removed = remove_alpha_islands(Image.fromarray(rgba))
+        self.assertEqual(removed, 1)
+        expected = rgba.copy()
+        expected[5, 5, 3] = 0
+        np.testing.assert_array_equal(np.asarray(result), expected)
+
+    def test_disabled_island_cleanup_is_exact(self):
+        rgba = np.zeros((12, 12, 4), dtype=np.uint8)
+        rgba[1:5, 1:5] = (255, 255, 255, 255)
+        rgba[8, 8] = (35, 35, 35, 64)
+        result, removed = remove_alpha_islands(Image.fromarray(rgba), max_island_area=0)
+        self.assertEqual(removed, 0)
+        np.testing.assert_array_equal(np.asarray(result), rgba)
+
+    def test_invalid_island_cleanup_rejected(self):
+        image = Image.new("RGBA", (4, 4))
+        for value in (-1, 1.5, True, "16"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                remove_alpha_islands(image, max_island_area=value)
+
     def test_enclosed_white_stays_opaque(self):
         result = white_to_alpha(_make_engraving())
         alpha = np.asarray(result.getchannel("A"))
@@ -180,6 +342,9 @@ class TestAlpha(unittest.TestCase):
             report = postprocess_file(src, dest)
             self.assertTrue(dest.is_file())
             self.assertTrue(report["has_alpha"])
+            self.assertEqual(report["island_cleanup"], {
+                "max_component_area": 16, "removed_pixels": 0,
+            })
             with Image.open(dest) as opened:
                 self.assertEqual(opened.mode, "RGBA")
 
