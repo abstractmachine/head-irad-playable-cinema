@@ -7065,7 +7065,7 @@ def _registered_generation_context(args):
     registry = getattr(args, "resource_registry", None)
     return {"registry": registry, "approved": getattr(args, "approved_resource_edit", False),
             "publish_selected": getattr(args, "publish_selected", False),
-            "expected_revision": getattr(args, "expected_publication_revision", 0)} if registry is not None else {}
+            "expected_revision": getattr(args, "expected_publication_revision", 0)}
 
 
 def cmd_engraving(args):
@@ -7074,12 +7074,18 @@ def cmd_engraving(args):
         _engraving_smoke_test(args)
     elif sub == "generate":
         _engraving_generate(args)
-    elif sub == "publish-run":
+    elif sub in ("link-run", "publish-run"):
         _require_path()
         from services.resource_publication import publish_registered_engraving_run
-        result = publish_registered_engraving_run(prefs.get("path"), args.resource_registry, args.instance_id, args.provider, args.run_number,
-                                                 approved=getattr(args, "approved_resource_edit", False), expected_revision=args.expected_publication_revision)
-        print(f"Registered run selection: published={result['published']} revision={result['revision']}")
+        from tool.project_access import canonical_registry
+        registry = args.resource_registry or canonical_registry(prefs.get("path"))
+        try:
+            result = publish_registered_engraving_run(prefs.get("path"), registry, args.instance_id, args.provider, args.run_number,
+                                                     approved=args.approved_resource_edit, expected_revision=args.expected_publication_revision)
+        except (ValueError, OSError) as exc:
+            print(f"✗ Run linking failed: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(f"Derived engraving: linked=True changed={result['published']} revision={result['revision']}")
     elif sub == "batch":
         _engraving_batch(args)
     elif sub == "local-download":
@@ -7357,6 +7363,11 @@ def _print_local_run(run, project_path):
         print(f"  Record:  {_rel(run['run_json'])}")
     if run.get("registered_run"):
         print(f"  Immutable run: {_rel(run['registered_run']['run'])}")
+        reservation = run["generation_run"]
+        print(f"  Run selection: {reservation['instance_id']}  provider=local  run={reservation['number']}")
+        publication = run["registered_run"].get("publication")
+        if publication:
+            print(f"  Linked: {_rel(publication['metadata'])}  revision={publication['revision']}")
 
     if run.get("total_seconds"):
         line = f"  Runtime: {run['total_seconds']:.1f}s"
@@ -7389,6 +7400,7 @@ def _engraving_local_generate(args):
             seed=getattr(args, "seed", None),
             force=getattr(args, "force", False),
             output_png=getattr(args, "output", None),
+            progress=(lambda message: print(message, flush=True)) if getattr(args, "verbose", False) else None,
             **_registered_generation_context(args),
         )
     except (EvidenceError, ModelNotAvailableError) as exc:
@@ -7413,19 +7425,22 @@ def _engraving_local_batch(args):
     from services.engraving_local_model import ModelNotAvailableError
     from services.engraving_local_pipeline import convert_batch
 
+    from services.engraving_local_config import canonical_mode
+    from services.engraving_paths import engraving_is_generated
     targets = [entry["path"] for entry in scan_best_silhouettes(
         project_path,
         media_type=getattr(args, "media", "movie"),
         label=getattr(args, "label", None),
         **({"registry": args.resource_registry} if getattr(args, "resource_registry", None) else {}),
-    )]
+    ) if getattr(args, "force", False) or not engraving_is_generated(
+        project_path, entry["path"], entry["meta"], canonical_mode(config))]
     limit = getattr(args, "limit", None)
     if limit:
         targets = targets[:limit]
 
     if not targets:
-        print("✗ No human-best silhouettes matched.", file=sys.stderr)
-        sys.exit(1)
+        print("No Best silhouettes need a new engraving in this mode.")
+        return
 
     print(f"Local engraving batch: {len(targets)} silhouette(s)  backend={config['model']['transformer_backend']}")
 
@@ -7448,6 +7463,7 @@ def _engraving_local_batch(args):
             config=config,
             force=getattr(args, "force", False),
             on_result=_progress,
+            progress=(lambda message: print(message, flush=True)) if verbose else None,
             **_registered_generation_context(args),
         )
     except ModelNotAvailableError as exc:
@@ -7535,7 +7551,13 @@ def _engraving_inspect(args):
         sys.exit(1)
 
     metadata = json.loads(target.read_text(encoding="utf-8"))
+    from services.resource_resolution import resolve_engraving
+    current = resolve_engraving(project_path, metadata["source_instance_id"], metadata["mode"], active_only=False)
+    if target.resolve() != current["metadata"]:
+        raise ValueError("Inspection target is not the exact committed publication")
     print(f"Engraving: {target}")
+    print(f"  instance_id  : {current['instance_id']}")
+    print(f"  revision     : {current['revision']}")
     print(f"  status       : {metadata.get('status')}")
     print(f"  review_state : {metadata.get('review_state', '-')}")
     print(f"  mode         : {metadata.get('mode')}")
@@ -7575,9 +7597,10 @@ def _engraving_review(args):
     if target.is_dir():
         target = target / "engraving.json"
     try:
-        metadata = set_review_state(target, args.state, **({"project_path": prefs.get("path"), "registry": args.resource_registry,
-                                  "approved": getattr(args, "approved_resource_edit", False), "expected_revision": getattr(args, "expected_publication_revision", None)} if getattr(args, "resource_registry", None) else {}))
-    except PublicationError as exc:
+        metadata = set_review_state(target, args.state, project_path=prefs.get("path"),
+                                    registry=args.resource_registry, approved=args.approved_resource_edit,
+                                    expected_revision=args.expected_publication_revision)
+    except (PublicationError, ValueError, OSError) as exc:
         print(f"✗ {exc}", file=sys.stderr)
         sys.exit(1)
 
@@ -11655,21 +11678,24 @@ def build_parser(*, read_preferences=True):
         help="Overwrite existing engraving files if already prepared/generated",
     )
     p_eng_generate.set_defaults(func=cmd_engraving)
-    p_eng_generate.add_argument("--publish-selected", action="store_true", help="Explicitly select this completed registered attempt for publication")
+    p_eng_generate.add_argument("--link", "--publish-selected", dest="publish_selected",
+                                action="store_true", help="Link this completed attempt as a derived engraving")
     p_eng_generate.add_argument("--expected-publication-revision", type=int, default=0, help="Loaded engraving CAS revision; zero means no current pair")
 
-    p_eng_publish = engraving_sub.add_parser("publish-run", help="Publish an explicitly selected completed registered run without inference")
+    p_eng_publish = engraving_sub.add_parser("link-run", aliases=["publish-run"], help="Link a completed run as a derived engraving without inference")
     p_eng_publish.add_argument("--instance-id", required=True)
     p_eng_publish.add_argument("--provider", choices=["local", "openai"], required=True)
     p_eng_publish.add_argument("--run-number", type=int, required=True)
-    p_eng_publish.add_argument("--expected-publication-revision", type=int, default=0)
+    p_eng_publish.add_argument("--expected-link-revision", "--expected-publication-revision",
+                               dest="expected_publication_revision", type=int, default=0)
     p_eng_publish.set_defaults(func=cmd_engraving)
 
     p_eng_batch = engraving_sub.add_parser(
         "batch",
         help="Generate missing engravings for all human-best silhouettes",
     )
-    p_eng_batch.add_argument("--publish-selected", action="store_true", help="Explicitly publish each selected registered attempt")
+    p_eng_batch.add_argument("--link", "--publish-selected", dest="publish_selected",
+                             action="store_true", help="Link successful attempts as derived engravings")
     p_eng_batch.add_argument("--expected-publication-revision", type=int, default=0)
     p_eng_batch.add_argument(
         "--mode",
@@ -11764,8 +11790,10 @@ def build_parser(*, read_preferences=True):
     p_eng_ldl.set_defaults(func=cmd_engraving)
 
     def _add_local_run_args(parser):
-        parser.add_argument("--publish-selected", action="store_true", help="Explicitly publish each selected registered attempt")
-        parser.add_argument("--expected-publication-revision", type=int, default=0)
+        parser.add_argument("--link", "--publish-selected", dest="publish_selected",
+                            action="store_true", help="Link successful output as a derived engraving")
+        parser.add_argument("--expected-link-revision", "--expected-publication-revision",
+                            dest="expected_publication_revision", type=int, default=0)
         _add_local_common(parser)
         parser.add_argument(
             "--seed",
@@ -11823,6 +11851,8 @@ def build_parser(*, read_preferences=True):
         help="Additionally copy the final RGBA engraving to this path",
     )
     _add_local_run_args(p_eng_lgen)
+    p_eng_lgen.add_argument("--verbose", "-v", action="store_true",
+                           help="Report evidence, model loading, stages and inference step progress")
     p_eng_lgen.set_defaults(func=cmd_engraving)
 
     p_eng_lbatch = engraving_sub.add_parser(
@@ -11855,7 +11885,7 @@ def build_parser(*, read_preferences=True):
         "--verbose",
         action="store_true",
         default=False,
-        help="Print per-item progress",
+        help="Report per-item stages and inference step progress",
     )
     p_eng_lbatch.add_argument(
         "--notify",
@@ -11940,7 +11970,7 @@ def build_parser(*, read_preferences=True):
 
     p_eng_review = engraving_sub.add_parser(
         "review",
-        help="Record a human review decision on a published engraving",
+        help="Record a human review decision on a linked derived engraving",
     )
     p_eng_review.add_argument(
         "--source",
@@ -11957,7 +11987,9 @@ def build_parser(*, read_preferences=True):
         help="Review decision to record",
     )
     p_eng_review.set_defaults(func=cmd_engraving)
-    p_eng_review.add_argument("--expected-publication-revision", type=int, default=None, help="Required loaded CAS revision for registered human review")
+    p_eng_review.add_argument("--expected-link-revision", "--expected-publication-revision",
+                              dest="expected_publication_revision", type=int, default=None,
+                              help="Required loaded CAS revision for human review of a linked engraving")
 
     p_eng_remove = engraving_sub.add_parser(
         "remove",
@@ -12160,6 +12192,15 @@ def build_parser(*, read_preferences=True):
     )
     p_sync_fv.set_defaults(func=cmd_sync)
 
+    for engraving_parser in (p_eng_lgen, p_eng_lbatch, p_eng_publish, p_eng_review):
+        engraving_parser.add_argument("--approved-resource-edit", action="store_true",
+                                      help="Approve controlled registered generation or publication")
+        engraving_parser.require_any("approved_resource_edit",
+                                      message="Controlled resource writes require --approved-resource-edit")
+    for engraving_parser in (p_eng_lgen, p_eng_lbatch, p_eng_publish):
+        engraving_parser.add_argument("--resource-registry", default=None, metavar="PATH",
+                                      help="Committed resource registry (default: canonical project context)")
+
     p_annotate_validate.add_argument("--approved-resource-edit", action="store_true", help="Approve controlled registered annotation corrections")
     p_index_update.add_argument("--resource-registry", default=None, metavar="PATH", help="Explicit committed annotation registry")
     p_index_update.add_argument("--approved-resource-edit", action="store_true", help="Approve grouped annotation text/embedding publication")
@@ -12224,8 +12265,8 @@ def build_parser(*, read_preferences=True):
     for target_parser in (p_index_update, p_index_annot_embed, p_index_frame_embed, p_frame_embed_audit, p_index_motif_audit):
         target_parser.require_any("query", "movie", "tmdb", "all",
                                   message="Provide a title query, --tmdb <id>, or --all")
-    p_eng_publish.require_any("resource_registry",
-                              message="Completed run selection requires an explicit resource registry")
+    p_eng_review.require_any("expected_publication_revision",
+                             message="Human review requires the loaded publication revision")
     p_media_normalize.add_validation(
         lambda args: "Provide either --all or a media type and query"
         if not args.all and (not args.target or not " ".join(args.query).strip()) else None)

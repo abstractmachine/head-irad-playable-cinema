@@ -895,6 +895,22 @@ def test_project_visualizer_headers_appear_immediately_in_loading_state(tmp_path
         window.close()
 
 
+def test_project_reactivation_refreshes_existing_index_backed_columns(tmp_path, app, fake_prefs, monkeypatch):
+    from unittest.mock import Mock
+    from visualizers.project_visualizer import ProjectVisualizer
+
+    fake_prefs["path"] = str(tmp_path)
+    window = ProjectVisualizer()
+    refresh = Mock()
+    monkeypatch.setattr(window, "_start_project_columns_load", refresh)
+    monkeypatch.setattr(window, "isActiveWindow", lambda: True)
+    window._shown_as_project = True
+    window._project_load_state = "loaded"
+    window.changeEvent(QEvent(QEvent.ActivationChange))
+    refresh.assert_called_once_with(force=True)
+    window.close()
+
+
 def test_project_tools_section_contains_scoped_actions_and_index_all(tmp_path,
     app, fake_prefs, monkeypatch,
 ):

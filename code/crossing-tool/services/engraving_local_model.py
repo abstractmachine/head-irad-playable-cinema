@@ -162,6 +162,7 @@ class LocalEngravingModel:
         self._pipe = None
         self._prompt_cache: dict = {}
         self.load_seconds: float | None = None
+        self.progress = None
 
     # -- loading ---------------------------------------------------------
 
@@ -194,6 +195,8 @@ class LocalEngravingModel:
         dtype = torch.bfloat16
 
         kwargs = {"dtype": dtype, "local_files_only": True}
+        if self.progress:
+            self.progress("Loading Qwen weights")
         transformer = self._load_transformer(torch, dtype)
         if transformer is not None:
             kwargs["transformer"] = transformer
@@ -242,6 +245,15 @@ class LocalEngravingModel:
 
         generator = torch.Generator(device=device).manual_seed(int(seed))
         started = time.time()
+        callbacks = {}
+        if self.progress:
+            self.progress(f"Steps 0/{num_inference_steps}")
+
+            def on_step_end(pipeline, step_index, timestep, callback_kwargs):
+                self.progress(f"Steps {step_index + 1}/{num_inference_steps}")
+                return callback_kwargs
+
+            callbacks["callback_on_step_end"] = on_step_end
         with torch.inference_mode():
             result = pipe(
                 image=images,
@@ -254,6 +266,7 @@ class LocalEngravingModel:
                 guidance_scale=float(guidance_scale),
                 num_images_per_prompt=1,
                 generator=generator,
+                **callbacks,
             )
         elapsed = time.time() - started
 

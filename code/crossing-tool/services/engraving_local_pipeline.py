@@ -69,7 +69,7 @@ def _write_json(path: Path, payload: dict) -> None:
 
 
 @project_operation
-def convert_one(project_path: str | Path, source_json: str | Path, *, config: dict | None=None, model=None, seed: int | None=None, force: bool=False, output_png: str | Path | None=None, registry=None, instance_id=None, approved: bool=False, publish_selected: bool=False, expected_revision: int=0) -> dict:
+def convert_one(project_path: str | Path, source_json: str | Path, *, config: dict | None=None, model=None, seed: int | None=None, force: bool=False, output_png: str | Path | None=None, registry=None, instance_id=None, approved: bool=False, publish_selected: bool=False, expected_revision: int=0, progress=None) -> dict:
     """Convert one silhouette into an isolated engraving and return the run record.
 
     When *model* is ``None`` a pipeline is loaded for this single conversion and
@@ -77,6 +77,11 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
     """
     if not registry:
         raise ValueError('Canonical resource operation requires a registry')
+    def report(message):
+        if progress:
+            progress(message)
+
+    report("Evidence: resolving source silhouette and shot frame")
     from services.engraving_local_alpha import postprocess_file, white_to_alpha
     from services.engraving_local_evidence import assemble_evidence
     from services.engraving_local_model import LocalEngravingModel
@@ -121,6 +126,7 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
     owns_model = model is None
     if owns_model:
         try:
+            report("Loading Qwen model")
             model = LocalEngravingModel(project_path, config)
         except Exception:
             if reservation is not None:
@@ -134,12 +140,16 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
         evidence['mask'].save(paths['evidence_mask'])
         current = evidence['subject']
         if config['repair']['enabled']:
+            report("Repair: starting")
+            model.progress = (lambda message: report(f"Repair: {message}")) if progress else None
             repair = run_repair(model=model, evidence=evidence, config=config, project_path=project_path, seed=seed)
             repair['image'].save(paths['repair_png'])
             current = repair['image']
             peak_vram = max(peak_vram, repair['peak_vram_bytes'] or 0)
             run['stages'].append({'stage': 'repair', 'output': str(paths['repair_png']), 'output_sha256': _sha256(paths['repair_png']), 'output_size': list(repair['image'].size), 'seconds': repair['seconds'], 'peak_vram_bytes': repair['peak_vram_bytes'], 'reference_count': repair['reference_count'], 'references': repair['references'], 'settings': repair['settings'], 'prompt': repair['prompt']})
         if config['engrave']['enabled']:
+            report("Engrave: starting")
+            model.progress = (lambda message: report(f"Engrave: {message}")) if progress else None
             engrave = run_engrave(model=model, evidence=evidence, source_image=current, config=config, project_path=project_path, seed=seed)
             engrave['image'].save(paths['raw_engraving_png'])
             current = engrave['image']
@@ -148,10 +158,12 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
         else:
             current.save(paths['raw_engraving_png'])
         alpha_cfg = config['alpha']
+        report("Alpha: processing exterior background")
         alpha_stats = postprocess_file(paths['raw_engraving_png'], paths['final_png'], white_point=alpha_cfg['white_point'], padding_fraction=alpha_cfg['padding_fraction'], seal_size=alpha_cfg['seal_size'])
         run['stages'].append({'stage': 'postprocess', 'output': str(paths['final_png']), 'output_sha256': _sha256(paths['final_png']), 'output_size': alpha_stats['size'], 'settings': dict(alpha_cfg), 'alpha': {k: v for k, v in alpha_stats.items() if k not in {'path', 'size'}}})
         from PIL import Image
         with Image.open(paths['final_png']) as opened:
+            report("Validation: checking result")
             final_rgba = opened.convert('RGBA')
             verdict = validate_result(final_rgba, evidence, alpha_stats, config)
         run['validation'] = verdict
@@ -184,6 +196,7 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
     _write_json(paths['run_json'], run)
     if owns_model:
         model.release()
+    model.progress = None
     from services.resource_publication import complete_registered_engraving_run
     model_info = run['model']
     generation = {'service': 'qwen-local', 'model': model_info['pipeline_repo'], 'model_version': model_info.get('model_version') or model_info['pipeline_repo'], 'seed': seed, 'prompt': json.dumps({stage['stage']: stage['prompt'] for stage in run['stages'] if 'prompt' in stage}, sort_keys=True), 'parameters': {'config': config, 'stages': [{key: stage[key] for key in ('stage', 'settings') if key in stage} for stage in run['stages']], 'model': model_info}, 'software': {'python': run['environment']['python']}, 'created': run['created_at']}
@@ -196,7 +209,9 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
         frame = Path(evidence['source_frame'])
         source_info['evidence'].append({'media_id': record['media_id'], 'frame': record['frame'], 'image_sha256': _sha256(frame)})
         artifacts['frame.png'] = frame
+    report("Link: committing derived engraving" if publish_selected and run['status'] != 'rejected' else "Retaining unlinked run")
     run['registered_run'] = complete_registered_engraving_run(project_path, registry, reservation, generation, source_info, artifacts, approved=approved, publish_selected=publish_selected, expected_revision=expected_revision, review_state='rejected' if run['status'] == 'rejected' else 'needs_review')
+    report("Complete")
     return run
 
 
@@ -212,6 +227,7 @@ def convert_batch(
     approved: bool = False,
     publish_selected: bool = False,
     expected_revision: int = 0,
+    progress=None,
 ) -> dict:
     """Convert many silhouettes with one shared model instance.
 
@@ -241,9 +257,13 @@ def convert_batch(
         "started_at": _now(),
     }
 
+    if progress:
+        progress("Loading Qwen model")
     model = LocalEngravingModel(project_path, config)
     try:
         for index, source in enumerate(sources, start=1):
+            if progress:
+                progress(f"Item {index}/{total}: {Path(source).parent.name}")
             error = None
             run = None
             try:
@@ -257,6 +277,7 @@ def convert_batch(
                     approved=approved,
                     publish_selected=publish_selected,
                     expected_revision=expected_revision,
+                    progress=progress,
                 )
                 if run.get("reused_cache"):
                     summary["reused"] += 1

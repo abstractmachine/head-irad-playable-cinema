@@ -275,12 +275,17 @@ def _cleanup(stage):
 
 
 def _complete(store, database, binding, operation_id, kind, mode, stage):
-    from services.illustration_index import invalidate_index
+    from services.illustration_index import invalidate_index, update_engraving_index, update_resource_index
     binding["locations"] = [dict(row) for row in database.execute("SELECT * FROM resource_locations WHERE instance_id=?", (binding["instance_id"],))]
     locations.current_location(store.project, binding, kind, mode)
-    invalidate_index(store.project, kind, binding["media_type"])
     operation = database.execute("SELECT details FROM publication_operations WHERE operation_id=?", (operation_id,)).fetchone()
     details = json.loads(operation[0])
+    if kind == "engravings":
+        update_engraving_index(store.project, binding["media_type"], binding["instance_id"], registry=store.registry)
+    elif details.get("selection_only"):
+        update_resource_index(store.project, kind, binding["media_type"], binding["instance_id"], registry=store.registry)
+    else:
+        invalidate_index(store.project, kind, binding["media_type"])
     if details.get("dependent_resources"):
         record = locations.find_media(store.project, binding["media_type"], media_id=binding["media_id"])
         mark_media_resources_dirty(store.project, record["filename"], binding["media_type"], "silhouette_content_changed",
@@ -311,7 +316,8 @@ def _validate_dirty_assessment(binding, previous, metadata, image_sha, previous_
 
 
 def publish_resource(project, registry, instance_id, kind, metadata, image, *, mode="", expected_revision=0,
-                     approved=False, interrupt=None, _assessment_only=False, _propagation_id=None, _review_only=False, _assignment_only=False):
+                     approved=False, interrupt=None, _assessment_only=False, _propagation_id=None, _review_only=False, _assignment_only=False,
+                     _selection_only=False):
     """Publish an explicit pair with CAS revision. Interrupted operations need recovery."""
     from data.annotate import atomic_write_text
     from PIL import Image
@@ -332,16 +338,23 @@ def publish_resource(project, registry, instance_id, kind, metadata, image, *, m
         if (kind != "silhouettes" or binding["locations"]
             or json.loads(binding["legacy_identity"]).get("registration_kind") != "extraction"):
             source = _silhouette(project, binding, active_only=False)
-            if not (_assessment_only or _review_only or _assignment_only):
+            if not (_assessment_only or _review_only or _assignment_only or _selection_only):
                 from services.silhouette_catalog import assignment_is_active, require_active_record
                 if not (kind == "silhouettes" and binding["locations"] and not assignment_is_active(source["record"])
                         and metadata.get("assignment") == source["record"].get("assignment")):
                     require_active_record(source["record"])
-        if _assessment_only or _review_only or _assignment_only:
+        if _assessment_only or _review_only or _assignment_only or _selection_only:
             old = locations.current_location(project, binding, kind, mode)
             if old is None:
                 raise ValueError("Dirty assessment requires an existing committed pair")
-            if _assignment_only:
+            if _selection_only:
+                before, after = dict(old["record"]), dict(metadata)
+                before.pop("human_best", None)
+                after.pop("human_best", None)
+                if (before != after or ("human_best" in metadata and metadata["human_best"] is not True)
+                        or digest(locations.project_file(project, image)) != digest(old["image"])):
+                    raise ValueError("Selection commit cannot change content, image, source or lifecycle identity")
+            elif _assignment_only:
                 from services.silhouette_catalog import ASSIGNMENT_ACTIVE, ASSIGNMENT_INACTIVE, ASSIGNMENT_SUPERSEDED
                 before, after = dict(old["record"]), dict(metadata)
                 before.pop("assignment", None)
@@ -403,7 +416,8 @@ def publish_resource(project, registry, instance_id, kind, metadata, image, *, m
         details = {"stage": relative_path(project, stage), "record_path": relative_path(project, paths["metadata"]),
                    "image_path": relative_path(project, paths["image"]), "record_sha256": digest(stage / "new.json"),
                    "image_sha256": digest(stage / "new.png"), "expected_revision": expected_revision,
-                   "metadata": metadata, "before": before, "assessment_only": _assessment_only, "propagation_id": _propagation_id}
+                   "metadata": metadata, "before": before, "assessment_only": _assessment_only,
+                   "selection_only": _selection_only, "propagation_id": _propagation_id}
         _sync(stage)
         if kind == "silhouettes" and previous is not None and details["image_sha256"] != previous["image_sha256"]:
             details["dependent_resources"] = [list(row) for row in database.execute("SELECT instance_id,kind,mode FROM resource_locations WHERE instance_id=? AND kind='engravings' ORDER BY mode", (instance_id,))]

@@ -28,6 +28,124 @@ from services.illustration_index import (
 from test_resource_storage import writable
 
 
+def test_engraving_rebuild_reads_only_registered_engravings_and_related_annotations(writable, monkeypatch):
+    from services import resource_resolution
+    from services.resource_publication import publish_resource
+    from test_resource_storage import _engraving_draft
+    from data import resource_locations
+
+    project, registry, instance, _, image = writable
+    draft = _engraving_draft(writable)
+    publish_resource(project, registry, instance, "engravings", draft, image, mode="frame", approved=True)
+    publications = resource_resolution.indexed_publications
+    calls = []
+
+    def scoped_publications(project, source, media_type, **kwargs):
+        assert source == "engravings", "Enumerated the silhouette collection"
+        calls.append((source, media_type))
+        return publications(project, source, media_type, **kwargs)
+
+    monkeypatch.setattr(resource_resolution, "indexed_publications", scoped_publications)
+    monkeypatch.setattr(resource_locations, "annotation_files", lambda *a, **k: pytest.fail("Enumerated all annotations"))
+    with patch.object(resource_locations, "resolve_annotation", wraps=resource_locations.resolve_annotation) as annotations:
+        result = rebuild_index(project, "engravings", "movie")
+    assert calls == [("engravings", "movie")]
+    assert result["count"] == 1
+    assert result["shot_type_lookup"]["annotation_files_read"] == 1
+    assert [call.args[1] for call in annotations.call_args_list] == ["film.mp4"]
+    assert query_page(project, "engravings", "movie")["records"][0]["instance_id"] == instance
+
+
+def test_link_replace_select_remove_keeps_browser_and_project_counts_current(writable, monkeypatch):
+    from data.resource_storage import ResourceStore
+    from services.corpus_stats import get_indexed_field_stats
+    from services.resource_publication import publish_resource
+    from services.resource_resolution import resolve_engraving, indexed_publications
+    from services.silhouette_curation import mark_best, unmark_best
+    from services.engraving_lifecycle import plan_resource_removal, apply_removal
+    from test_resource_storage import _engraving_draft
+
+    project, registry, instance, content, image = writable
+    rebuild_index(project, "engravings", "movie")
+    rebuild_index(project, "engravings", "gameplay")
+    first = _engraving_draft(writable)
+    second_instance = ResourceStore(project, registry, approved=True).register_extractions([
+        {**content, "registration_key": "2" * 64},
+    ])[0][1]
+    second = _engraving_draft((project, registry, second_instance,
+                              {**content, "instance_id": second_instance}, image))
+    # Completed but unlinked research attempts do not count.
+    assert get_indexed_field_stats(project, "engravings")["count"] == 0
+    monkeypatch.setattr(illustration_index_mod, "rebuild_index",
+                        lambda *a, **k: pytest.fail("Rebuilt a ready index for one relationship"))
+
+    def assert_count(expected):
+        stats = get_indexed_field_stats(project, "engravings")
+        page = query_page(project, "engravings", ALL_MEDIA)
+        assert stats["state"] == page["status"] == "ready"
+        assert stats["count"] == page["total"] == len(page["records"]) == expected
+
+    for selected_instance, draft in ((instance, first), (second_instance, second)):
+        publish_resource(project, registry, selected_instance, "engravings", draft, image, mode="frame", approved=True)
+    assert_count(2)
+    selected = indexed_publications(project, "engravings", "movie")[0]
+    mark_best(selected, project_path=project, approved=True)
+    assert_count(2)
+    assert query_page(project, "engravings", "movie", human_best=True)["total"] == 1
+    unmark_best(selected, project_path=project, approved=True)
+    assert_count(2)
+    current = resolve_engraving(project, instance)
+    publish_resource(project, registry, instance, "engravings", current["record"], current["image"],
+                     mode="frame", expected_revision=current["revision"], approved=True)
+    assert_count(2)
+    plan = plan_resource_removal(project, [
+        {"instance_id": instance, "kind": "engravings", "mode": "frame"},
+    ])
+    apply_removal(project, plan, approved=True)
+    assert_count(1)
+    assert query_page(project, "engravings", "movie")["records"][0]["instance_id"] == second_instance
+
+
+def test_engraving_index_failure_is_explicit_and_publication_recovery_is_idempotent(writable, monkeypatch):
+    from services.resource_publication import publish_resource, recover_publication
+    from test_resource_storage import _engraving_draft, pending_id
+
+    project, registry, instance, _, image = writable
+    draft = _engraving_draft(writable)
+    rebuild_index(project, "engravings", "movie")
+    def fail_index(*args):
+        raise OSError("fixture index write failure")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(illustration_index_mod, "_insert_records", fail_index)
+        with pytest.raises(OSError, match="fixture index write failure"):
+            publish_resource(project, registry, instance, "engravings", draft, image, mode="frame", approved=True)
+    operation = pending_id(registry)
+    assert load_index(project, "engravings", "movie")["status"] == "stale"
+    for _ in range(2):
+        assert recover_publication(project, registry, operation, approved=True)["state"] == "finished"
+    assert query_page(project, "engravings", "movie")["total"] == 1
+    # Recovery does not falsely clear pre-existing stale evidence.
+    assert load_index(project, "engravings", "movie")["status"] == "stale"
+
+
+def test_engraving_checksum_drift_is_an_explicit_page_and_rebuild_failure(writable):
+    from services.resource_publication import publish_resource
+    from services.resource_resolution import resolve_engraving
+    from test_resource_storage import _engraving_draft
+
+    project, registry, instance, _, image = writable
+    draft = _engraving_draft(writable)
+    publish_resource(project, registry, instance, "engravings", draft, image, mode="frame", approved=True)
+    path = resolve_engraving(project, instance)["metadata"]
+    path.write_text(path.read_text() + "\n")
+    result = query_page(project, "engravings", "movie")
+    assert result["status"] == "error" and result["records"] == []
+    assert str(path) in result["error"]
+    with pytest.raises(ValueError, match="checksum differs"):
+        rebuild_index(project, "engravings", "movie")
+
+
 @pytest.mark.parametrize("legacy_columns", [False, True])
 @pytest.mark.parametrize("assignment", ["active", "inactive", "superseded"])
 def test_classification_free_browsing_preserves_existing_indexes_and_assignments(

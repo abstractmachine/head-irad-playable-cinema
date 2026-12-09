@@ -76,6 +76,7 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListView,
+    QMessageBox,
     QSlider,
     QLineEdit,
     QPushButton,
@@ -258,71 +259,42 @@ def _ill_ipc_send_navigate(
 # ---------------------------------------------------------------------------
 
 class _DeleteWorker(QThread):
-    """Delete an engraving directory in a background thread, then signal done."""
-    finished = pyqtSignal()
+    """Remove one exact publication through the existing lifecycle transaction."""
+    finished = pyqtSignal(bool, str)
 
-    def __init__(self, dir_path: Path, parent=None, *, project_path: str) -> None:
+    def __init__(self, record: dict, parent=None, *, project_path: str) -> None:
         super().__init__(parent)
-        self._dir_path = dir_path
+        self._record = dict(record)
         self._project_path = project_path
 
     def run(self) -> None:
-        import shutil
         from tool.project_access import operation
+        from services.engraving_lifecycle import plan_removal, apply_removal
 
         try:
             with operation(self._project_path):
-                shutil.rmtree(str(self._dir_path))
-        except Exception:
-            pass
-        self.finished.emit()
-
-
-class _EngravingWorker(QThread):
-    """Run a CLI engraving command in a background thread (single item)."""
-    finished = pyqtSignal(bool, str)   # success, error_message
-
-    def __init__(self, cmd: list, parent=None) -> None:
-        super().__init__(parent)
-        self._cmd = cmd
-
-    def run(self) -> None:
-        import subprocess
-        try:
-            result = subprocess.run(
-                self._cmd,
-                capture_output=True,
-                text=True,
-                timeout=600,
-            )
-            ok  = result.returncode == 0
-            err = result.stderr.strip() if not ok else ""
-            if not ok:
-                import sys as _sys
-                print(f"[EngravingWorker] command failed (rc={result.returncode}):",
-                      file=_sys.stderr)
-                if err:
-                    print(err, file=_sys.stderr)
-            self.finished.emit(ok, err)
-        except subprocess.TimeoutExpired:
-            self.finished.emit(False, "Timed out after 10 min")
-        except Exception as exc:
-            self.finished.emit(False, str(exc))
-
-
+                record = self._record
+                entry = {**record, "engraving_json": record["path"]}
+                plan = plan_removal(self._project_path, [entry])
+                apply_removal(self._project_path, plan, approved=True)
+        except (ValueError, OSError, KeyError) as error:
+            self.finished.emit(False, str(error))
+            return
+        self.finished.emit(True, "")
 
 
 class _IllustrationIndexWorker(QThread):
-    """Rebuild both Illustration browse indexes away from the GUI thread.
+    """Rebuild the requested Illustration family away from the GUI thread.
 
     Accepts one or more concrete media types (never the ALL_MEDIA query
     sentinel — rebuilding always targets a real on-disk index directory).
     """
     finished = pyqtSignal(bool, str)
 
-    def __init__(self, project_path: str, media_types, parent=None) -> None:
+    def __init__(self, project_path: str, media_types, source: str, parent=None) -> None:
         super().__init__(parent)
         self._project_path = project_path
+        self._source = source
         self._media_types = (
             [media_types] if isinstance(media_types, str) else list(media_types)
         )
@@ -338,14 +310,12 @@ class _IllustrationIndexWorker(QThread):
 
     def _run_admitted(self) -> None:
         try:
-            from services.illustration_index import rebuild_all
+            from services.illustration_index import rebuild_index
             failed: list[str] = []
             for media_type in self._media_types:
-                results = rebuild_all(self._project_path, media_type)
-                failed.extend(
-                    f"{media_type}/{source}" for source, result in results.items()
-                    if result.get("status") != "ready"
-                )
+                result = rebuild_index(self._project_path, self._source, media_type)
+                if result.get("status") != "ready":
+                    failed.append(f"{media_type}/{self._source}")
             if failed:
                 self.finished.emit(False, f"Index changed during rebuild: {', '.join(failed)}")
             else:
@@ -361,6 +331,7 @@ class _BatchEngravingWorker(QThread):
     subprocess.  Emits ``finished(success, error_message)`` when done.
     """
     finished = pyqtSignal(bool, str)
+    progress = pyqtSignal(str)
 
     def __init__(self, cmd: list, parent=None) -> None:
         super().__init__(parent)
@@ -379,15 +350,21 @@ class _BatchEngravingWorker(QThread):
 
     def run(self) -> None:
         import subprocess, sys as _sys
+        from collections import deque
+
         try:
+            output = deque(maxlen=30)
             self._process = subprocess.Popen(
                 self._cmd,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
                 text=True,
             )
             # Drain stdout so the pipe never blocks.
             for line in self._process.stdout:
+                message = line.strip()
+                output.append(message)
+                self.progress.emit(message)
                 if self._cancelled:
                     break
             self._process.wait()
@@ -395,7 +372,7 @@ class _BatchEngravingWorker(QThread):
                 self.finished.emit(False, "Cancelled")
             else:
                 ok  = self._process.returncode == 0
-                err = self._process.stderr.read().strip() if not ok else ""
+                err = "\n".join(output) if not ok else ""
                 if not ok:
                     print(f"[BatchEngravingWorker] rc={self._process.returncode}",
                           file=_sys.stderr)
@@ -404,6 +381,10 @@ class _BatchEngravingWorker(QThread):
                 self.finished.emit(ok, err)
         except Exception as exc:
             self.finished.emit(False, str(exc))
+
+
+class _EngravingWorker(_BatchEngravingWorker):
+    """Single-item generation shares the existing streaming subprocess worker."""
 
 
 # Use shared HoverIconButton from visualizers.components.hover_icon_button
@@ -787,7 +768,8 @@ class IllustrationPane(QWidget):
         self._eng_gen_btn.setStyleSheet(_abtn)
         self._eng_gen_btn.clicked.connect(self._start_engraving_generation)
         _eng_rl.addWidget(self._eng_gen_btn, 1)
-        self._eng_viz_btn = HoverIconButton("Engraving", _v_icon, _v_icon_hover)
+        self._eng_viz_btn = HoverIconButton("Derived", _v_icon, _v_icon_hover)
+        self._eng_viz_btn.setToolTip("View linked engravings derived from this silhouette")
         self._eng_viz_btn.setIconSize(_icon_sz)
         self._eng_viz_btn.setFocusPolicy(Qt.NoFocus)
         self._eng_viz_btn.setEnabled(False)
@@ -930,7 +912,7 @@ class IllustrationPane(QWidget):
         _rl.setContentsMargins(0, 0, 0, 0)
         _rl.setSpacing(theme.SECTION_GAP)
 
-        self._eng_best_btn = QPushButton("Best")
+        self._eng_best_btn = QPushButton("Selected")
         self._eng_best_btn.setCheckable(True)
         self._eng_best_btn.setFocusPolicy(Qt.NoFocus)
         self._eng_best_btn.setEnabled(False)
@@ -993,7 +975,7 @@ class IllustrationPane(QWidget):
             button.setEnabled(status in {"missing", "stale", "error"})
 
     def _start_index_rebuild(self) -> None:
-        """Rebuild both source indexes for the currently selected media type(s).
+        """Rebuild the active source index for the selected media type(s).
 
         When the browser is scoped to <All Media> (ALL_MEDIA), rebuild every
         concrete media type in MEDIA_TYPES — rebuild always targets real,
@@ -1006,42 +988,35 @@ class IllustrationPane(QWidget):
         if not media_type:
             return
         media_types = list(MEDIA_TYPES) if media_type == ALL_MEDIA else [media_type]
+        source = "engravings" if self._browser is self._browser_eng else "silhouettes"
+        self._index_rebuild_browser = self._browser
         for button in (self._sil_rebuild_index_btn, self._eng_rebuild_index_btn):
             button.setEnabled(False)
             button.setText("Rebuilding...")
-        for browser in (self._browser_sil, self._browser_eng):
-            browser._loading_bar.start()
-            browser._loading_timer.start()
+        self._browser._loading_bar.start()
+        self._browser._loading_timer.start()
         self._index_worker = _IllustrationIndexWorker(
-            self._project_path, media_types, parent=self
+            self._project_path, media_types, source, parent=self
         )
         self._index_worker.finished.connect(self._on_index_rebuild_finished)
         self._index_worker.start()
 
     def _on_index_rebuild_finished(self, ok: bool, error: str) -> None:
         self._index_worker = None
+        browser = self._index_rebuild_browser
         for button in (self._sil_rebuild_index_btn, self._eng_rebuild_index_btn):
             button.setEnabled(False)
             button.setText("Rebuild Index" if ok else "Rebuild Failed")
             button.setToolTip(error if not ok else "")
         if ok:
-            inactive = (
-                self._browser_eng
-                if self._browser is self._browser_sil
-                else self._browser_sil
-            )
-            inactive._stop_catalog_loader()
-            inactive._load_requested = False
-            inactive._loading_timer.stop()
-            inactive._loading_bar.stop()
-            self._browser.reload()
+            browser.reload()
+            self._update_rebuild_index_buttons()
             return
-        for browser in (self._browser_sil, self._browser_eng):
-            browser._index_status = {"status": "error", "error": error}
+        browser._index_status = {"status": "error", "error": error}
         self._update_rebuild_index_buttons()
-        for browser in (self._browser_sil, self._browser_eng):
-            browser._loading_timer.stop()
-            browser._loading_bar.stop()
+        browser._loading_timer.stop()
+        browser._loading_bar.stop()
+        QMessageBox.warning(self, "Index rebuild failed", error)
 
     # ------------------------------------------------------------------
     # Sort controls
@@ -1348,35 +1323,64 @@ class IllustrationPane(QWidget):
         rec = self._browser.currentItem()
         if rec is None:
             return
-        label = rec.get("label", "")
-        all_label_recs = self._sil_source.records(label=label)
-        mark_best(rec, all_label_recs)
+        try:
+            mark_best(rec, project_path=self._project_path, registry=rec.get("resource_registry"), approved=True)
+        except (ValueError, KeyError, OSError) as exc:
+            QMessageBox.warning(self, "Selection failed", str(exc))
+        else:
+            from services.illustration_index import load_index
+            kind = "silhouettes" if self._browser is self._browser_sil else "engravings"
+            self._browser._index_status = load_index(self._project_path, kind, self._browser._media_type)
+            self._update_rebuild_index_buttons()
         self._browser.refresh_highlights()
         self._update_best_btn()
+        self._update_eng_buttons()
 
     def _unmark_best(self) -> None:
         from services.silhouette_curation import unmark_best
         rec = self._browser.currentItem()
         if rec is None:
             return
-        unmark_best(rec)
+        try:
+            unmark_best(rec, project_path=self._project_path, registry=rec.get("resource_registry"), approved=True)
+        except (ValueError, KeyError, OSError) as exc:
+            QMessageBox.warning(self, "Selection failed", str(exc))
+        else:
+            from services.illustration_index import load_index
+            kind = "silhouettes" if self._browser is self._browser_sil else "engravings"
+            self._browser._index_status = load_index(self._project_path, kind, self._browser._media_type)
+            self._update_rebuild_index_buttons()
         self._browser.refresh_highlights()
         self._update_best_btn()
+        self._update_eng_buttons()
 
     # ------------------------------------------------------------------
     # Action buttons
 
-    def _count_pending_engravings(self) -> int:
-        """Count marked silhouettes whose engraving is not yet generated."""
+    def _count_pending_engravings(self) -> int | None:
+        """Return the indexed count, or unknown after canonical selection edits."""
+        from services.illustration_index import load_index
+        media = self._browser_sil._media_type
+        if not media:
+            return 0
+        state = load_index(self._project_path, "silhouettes", media)
+        if state["status"] != "ready":
+            self._eng_batch_btn.setToolTip(
+                "Best count unavailable: rebuild the silhouette index to refresh it. "
+                "Generation uses current canonical Best selections."
+            )
+            return None
+        self._eng_batch_btn.setToolTip("")
         try:
             from services.engraving_paths import engraving_status as _eng_status
             return sum(
                 1 for r in (self._sil_source.records(human_best=True) if hasattr(self, "_sil_source") else [])
                 if r.get("path") and
-                _eng_status(self._project_path, r["path"], r) != "generated"
+                _eng_status(self._project_path, r["path"], r, mode="frame") != "generated"
             )
-        except Exception:
-            return 0
+        except (ValueError, OSError) as exc:
+            self._eng_batch_btn.setToolTip(str(exc))
+            return None
 
     def _update_eng_buttons(self) -> None:
         """Enable/disable and label the Engraving and Marked generation buttons."""
@@ -1390,13 +1394,16 @@ class IllustrationPane(QWidget):
             status = None
             try:
                 from services.engraving_paths import engraving_status as _eng_status
-                status = _eng_status(self._project_path, rec["path"], rec)
+                status = _eng_status(self._project_path, rec["path"], rec, mode="frame")
                 done = status in ("generated", "generating")
             except Exception:
                 done = False
             self._eng_gen_btn.setEnabled(not done)
             self._eng_gen_btn.setChecked(False)
-            self._eng_gen_btn.setText("Engrave")
+            self._eng_gen_btn.setText("Linked" if status == "generated" else "Engrave")
+            self._eng_gen_btn.setToolTip(
+                "A derived engraving is linked to this silhouette" if status == "generated" else ""
+            )
             self._eng_viz_btn.setEnabled(bool(self._engraving_choices))
             if self._browser is self._browser_sil:
                 self._lookup_engravings(rec)
@@ -1407,9 +1414,9 @@ class IllustrationPane(QWidget):
             self._eng_viz_btn.setEnabled(False)
 
         n = self._count_pending_engravings()
-        self._eng_batch_btn.setEnabled(n > 0)
+        self._eng_batch_btn.setEnabled(n is None or n > 0)
         self._eng_batch_btn.setChecked(False)
-        self._eng_batch_btn.setText(f"Generate Marked ({n})" if n > 0 else "Generate Marked")
+        self._eng_batch_btn.setText(f"Generate Marked ({n})" if n else "Generate Marked")
 
 
 
@@ -1421,7 +1428,25 @@ class IllustrationPane(QWidget):
             self._eng_count_timer.stop()
             return
         n = self._count_pending_engravings()
-        self._eng_batch_btn.setText(f"Cancel  ({n} left)")
+        message = getattr(self, "_eng_batch_progress", "")
+        self._eng_batch_btn.setText(
+            f"Cancel: {message}" if message else (f"Cancel  ({n} left)" if n is not None else "Cancel")
+        )
+
+    def _on_local_progress(self, message: str, *, batch: bool = False) -> None:
+        stages = ("Evidence", "Loading Qwen", "Repair", "Engrave", "Alpha",
+                  "Validation", "Link", "Retaining", "Complete", "Item ")
+        if not message.startswith(stages):
+            return
+        label = message.replace(": Steps ", " ").split(":")[0]
+        button = self._eng_batch_btn if batch else self._eng_gen_btn
+        button.setToolTip(message)
+        if batch:
+            self._eng_batch_progress = label
+            button.setText(f"Cancel: {label}")
+        else:
+            self._eng_anim_timer.stop()
+            button.setText(label)
 
     def _tick_eng_animation(self) -> None:
         """Animate the single-item Engraving button while it runs."""
@@ -1433,7 +1458,7 @@ class IllustrationPane(QWidget):
             self._eng_anim_timer.stop()
 
     def _start_engraving_generation(self) -> None:
-        """Generate an engraving for the currently selected silhouette via OpenAI."""
+        """Generate and explicitly publish the selected silhouette via local Qwen."""
         rec = self._current_rec
         if not rec or not rec.get("path"):
             return
@@ -1446,11 +1471,12 @@ class IllustrationPane(QWidget):
         cmd = [
             sys.executable,
             str(Path(__file__).parent.parent / "cli.py"),
-            "engraving", "generate",
+            "engraving", "local-generate",
             "--source", str(rec["path"]),
-            "--provider", "openai",
+            "--approved-resource-edit", "--link", "--verbose",
         ]
         self._eng_gen_worker = _EngravingWorker(cmd, parent=self)
+        self._eng_gen_worker.progress.connect(self._on_local_progress)
         self._eng_gen_worker.finished.connect(self._on_eng_gen_finished)
         self._eng_gen_worker.start()
 
@@ -1466,7 +1492,7 @@ class IllustrationPane(QWidget):
                 self._eng_gen_btn.setText("Engrave"),
                 self._eng_gen_btn.setToolTip(""),
             ))
-        # Full reload so the new engraving.json is picked up from disk.
+        self._relationship_identity = None
         self._browser_eng.reload()
         self._update_eng_buttons()
 
@@ -1483,20 +1509,22 @@ class IllustrationPane(QWidget):
         if n == 0:
             return
         self._eng_batch_running = True
+        self._eng_batch_progress = ""
         self._eng_gen_btn.setEnabled(False)
         self._eng_batch_btn.setEnabled(True)   # keep enabled so user can cancel
         self._eng_batch_btn.setChecked(True)   # ACCENT highlight
-        self._eng_batch_btn.setText(f"Cancel  ({n} left)")
+        self._eng_batch_btn.setText(f"Cancel  ({n} left)" if n is not None else "Cancel")
         self._eng_count_timer.start()
         media = self._browser_sil._media_type or "movie"
         cmd = [
             sys.executable,
             str(Path(__file__).parent.parent / "cli.py"),
-            "engraving", "batch",
+            "engraving", "local-batch",
             "--media", media,
-            "--verbose",
+            "--verbose", "--approved-resource-edit", "--link",
         ]
         self._eng_batch_worker = _BatchEngravingWorker(cmd, parent=self)
+        self._eng_batch_worker.progress.connect(lambda message: self._on_local_progress(message, batch=True))
         self._eng_batch_worker.finished.connect(self._on_eng_batch_finished)
         self._eng_batch_worker.start()
 
@@ -1521,7 +1549,8 @@ class IllustrationPane(QWidget):
             ))
         else:
             self._update_eng_buttons()
-        self._browser_eng.refresh()
+        self._relationship_identity = None
+        self._browser_eng.reload()
 
     def _open_engraving_in_viewer(self) -> None:
         """Open the selected engraving's output PNG in the OS default image viewer."""
@@ -1638,13 +1667,7 @@ class IllustrationPane(QWidget):
         menu.popup(self._eng_viz_btn.mapToGlobal(self._eng_viz_btn.rect().bottomLeft()))
 
     def _delete_engraving(self) -> None:
-        """Delete the selected engraving's mode directory, then refresh the browser.
-
-        The deletion runs in a background thread so the UI stays responsive.
-        The engraving directory (``<mode>/``) is removed; parent directories
-        (``<object_id>/``, ``<label>/``, ``<film>/``) are left in place so
-        sibling engravings are not affected.
-        """
+        """Remove only the selected canonical mode; retain runs and sibling modes."""
         if self._browser is not self._browser_eng:
             return
         rec = self._current_rec
@@ -1656,31 +1679,19 @@ class IllustrationPane(QWidget):
         mode_dir = Path(str(eng_json)).parent
         if not mode_dir.is_dir():
             return
-        # Records always carry their own concrete media_type (set at scan
-        # time); this browser's own _media_type may now be ALL_MEDIA (a
-        # cross-media query scope), which is never a valid invalidate_index
-        # argument, so the record's own value is used instead of the
-        # browser's aggregate scope.
-        self._pending_delete_media_type = rec.get("media_type") or "movie"
         # Disable the button while deleting to prevent double-fire.
         self._eng_delete_btn.setEnabled(False)
         self._eng_delete_btn.setText("Deleting…")
-        self._delete_worker = _DeleteWorker(mode_dir, parent=self, project_path=self._project_path)
+        self._delete_worker = _DeleteWorker(rec, parent=self, project_path=self._project_path)
         self._delete_worker.finished.connect(self._on_delete_finished)
         self._delete_worker.start()
 
-    def _on_delete_finished(self) -> None:
+    def _on_delete_finished(self, ok: bool, error: str) -> None:
         """Called when the background delete completes; clears state and reloads."""
         self._delete_worker = None
-        try:
-            from services.illustration_index import invalidate_index
-            invalidate_index(
-                self._project_path,
-                "engravings",
-                getattr(self, "_pending_delete_media_type", None) or "movie",
-            )
-        except Exception:
-            pass
+        if not ok:
+            QMessageBox.warning(self, "Engraving removal failed", error)
+        self._relationship_identity = None
         self._clear_meta()
         self._browser_eng.reload()
 

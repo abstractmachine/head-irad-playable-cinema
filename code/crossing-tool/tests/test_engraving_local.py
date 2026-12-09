@@ -373,5 +373,39 @@ class TestValidation(unittest.TestCase):
         self.assertIn("no_unsupported_additions", verdict["manual_gates"])
 
 
+def test_model_reports_real_step_callbacks_without_changing_generation_arguments(monkeypatch):
+    import sys
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from services.engraving_local_model import LocalEngravingModel
+
+    calls = []
+    def pipe(**kwargs):
+        calls.append(kwargs)
+        callback = kwargs["callback_on_step_end"]
+        state = {"latents": object()}
+        for index in range(kwargs["num_inference_steps"]):
+            assert callback(None, index, 0, state) is state
+        return SimpleNamespace(images=["fixture image"])
+
+    torch = SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: False),
+        Generator=lambda **kwargs: SimpleNamespace(manual_seed=lambda seed: seed),
+        inference_mode=nullcontext,
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    model = LocalEngravingModel.__new__(LocalEngravingModel)
+    model._pipe = pipe
+    messages = []
+    model.progress = messages.append
+    result = model.edit(images=["reference"], prompt="unchanged", negative_prompt="unchanged negative",
+                        num_inference_steps=2, true_cfg_scale=7, guidance_scale=1,
+                        seed=42, height=1024, width=1024)
+    assert messages == ["Steps 0/2", "Steps 1/2", "Steps 2/2"]
+    assert calls[0]["prompt"] == "unchanged"
+    assert calls[0]["true_cfg_scale"] == 7 and calls[0]["generator"] == 42
+    assert result["image"] == "fixture image"
+
+
 if __name__ == "__main__":
     unittest.main()

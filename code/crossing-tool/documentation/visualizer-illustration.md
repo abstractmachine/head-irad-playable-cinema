@@ -75,6 +75,64 @@ Old classification-section preferences are no longer read or written.
 
 **Open in Shotlist →** — jump to the source shot in the Shotlist Visualizer.
 
+## Local engraving workflow
+
+In **Silhouettes**, select an object and click **Best**, or press **Enter**, to
+mark/unmark it. Multiple objects per category may be Best. This commits only
+`human_best` through canonical publication: identity, image pixels and assignment
+are unchanged. Unmarking does not delete or deactivate the silhouette.
+In **Engravings**, the equivalent artistic marker is labelled **Selected**;
+it uses the same persisted field and is independent of publication and human review.
+
+**Engrave** generates the current silhouette with local Qwen and explicitly
+links a successful derived result. Its state becomes **Linked** once generated;
+**Derived** opens the linked engraving(s). **Generate Marked** uses local Qwen for the active
+Best silhouettes in the selected movie/gameplay scope, not just the visible
+category. Already-generated publications in the default `frame` mode are skipped.
+The existing subprocess, progress and cancellation controls are reused. Single
+and batch controls show real repair/engrave step counts, stage transitions and
+model-loading status from the verbose CLI stream, rather than animated dots
+alone. Full stage messages remain available as button tooltips. No percentage
+or ETA is invented for model loading.
+
+Qwen retains its existing default configuration: structural repair, engraving,
+exterior-background alpha processing and automatic gates. Its repair evidence is
+the silhouette plus the exact registered source frame from the original shot
+video. The canonical path does not add other same-shot context frames.
+Source silhouettes are never rewritten by artistic preparation. New publications
+remain `needs_review`; **Selected** does not mean accepted.
+
+Silhouette Best changes maintain only the affected instance in its existing
+silhouette family/media index using the same scoped updater as engravings.
+A ready index stays ready: Best filtering and indexed markers update without a
+rebuild or a silhouette collection scan. Existing stale evidence is not cleared;
+a missing/incompatible silhouette index is only invalidated, never automatically
+rebuilt. When the marked count is unavailable, **Generate Marked** remains usable:
+its CLI reads current canonical Best selections rather than trusting that count.
+
+Engraving publication, replacement, review, Selected edits and canonical removal
+update the affected instance's rows and count in the existing engraving index.
+A missing/incompatible index is constructed at that write boundary from engraving
+resources only. A previously stale index is not falsely marked clean by updating
+one relationship. Ordinary browsing never reconstructs indexes.
+Generation completion reloads the engraving browser and relationship lookup.
+**Delete** uses the canonical reference-aware removal transaction, not directory
+deletion; it retains source silhouettes, sibling modes and immutable runs, and
+reports blockers.
+
+**Rebuild Index** refreshes only the active tab's family and selected media scope.
+An engraving rebuild authenticates registered engravings, their exact source
+silhouettes and the associated media's annotation JSON for shot types; it never
+enumerates the silhouette collection or unrelated annotation collections.
+An integrity failure is reported rather than silently showing an empty successful
+page; the pagination label's tooltip identifies the failing path. Rebuild failures
+also show the actual error. Repair of an invalid canonical resource is separate
+from refreshing its derived index.
+
+For retained-run linking, human review and configurable local CLI generation,
+see [Engravings](commands.md#engravings). OpenAI remains a separate CLI reference
+provider; Illustration's existing generation buttons now use local Qwen.
+
 ## Navigation
 
 | Key | Action |
@@ -83,12 +141,13 @@ Old classification-section preferences are no longer read or written.
 | `←` / `→` | Previous / next thumbnail in the grid |
 | `Home` / `End` | Previous / next film |
 | `PgUp` / `PgDn` | Previous / next annotation field |
+| `Enter` | Toggle Best (silhouette) / Selected (engraving) |
 | `Escape` / `Ctrl+Q` / `Ctrl+W` | Close |
 
 ### Exact Record Navigation
 
-**Silhouette** on an engraving selects its exact active source. **Engraving** on
-a silhouette selects an existing published engraving; it stays disabled while
+**Silhouette** on an engraving selects its exact active source. **Derived** on
+a silhouette selects an existing linked engraving; it stays disabled while
 the indexed relationship is being checked or when none exists. Multiple matches
 open a small mode/provenance menu rather than choosing an arbitrary engraving.
 Neither action generates assets or rebuilds indexes.

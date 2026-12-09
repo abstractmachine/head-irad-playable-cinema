@@ -399,10 +399,11 @@ class EngravingSource(IllustrationSource):
     Loads the compact engraving browse index. Canonical assets retain this
     directory structure::
 
-        catalog/<media_type>/<filename_stem>/<label>/<object_id>/<mode>/
-            engraving.json
-            raw.png
-            <named-output>.png
+        data/engravings/<media_type>/<filename_stem>/<field>/<label>/<instance_id>/
+            engraving-frame.json
+            engraving-frame.png
+            engraving-isolated.json
+            engraving-isolated.png
 
     Parameters
     ----------

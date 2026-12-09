@@ -63,7 +63,7 @@ def resolve_engraving(project, instance_id, mode="frame", *, registry=None, acti
 
 
 @project_operation
-def indexed_publications(project, kind, media_type, *, registry=None):
+def indexed_publications(project, kind, media_type, *, registry=None, instance_id=None):
     """Materialize committed publications for an explicitly requested derived rebuild."""
     from contextlib import closing
     import sqlite3
@@ -72,8 +72,17 @@ def indexed_publications(project, kind, media_type, *, registry=None):
         raise ValueError("Unsupported illustration source")
     with registry_lock(project, registry):
         with closing(sqlite3.connect(locations.project_file(project, registry).as_uri() + "?mode=ro", uri=True)) as database, database:
-            keys = database.execute("SELECT l.instance_id,l.mode FROM resource_locations l JOIN instances i USING(instance_id) WHERE l.kind=? AND i.media_type=? ORDER BY l.instance_id,l.mode",
-                                    (kind, media_type)).fetchall()
+            selection = " AND l.instance_id=?" if instance_id is not None else ""
+            # The unique canonical-path index bounds discovery to this family/media.
+            root = f"data/{kind}/{media_type}"
+            params = (kind, root + "/", root + "0", media_type)
+            if instance_id is not None:
+                params += (instance_id,)
+            keys = database.execute(
+                "SELECT l.instance_id,l.mode FROM resource_locations l JOIN instances i USING(instance_id) "
+                "WHERE l.kind=? AND l.record_path>=? AND l.record_path<? "
+                f"AND i.media_type=?{selection} ORDER BY l.instance_id,l.mode", params,
+            ).fetchall()
     records = []
     for instance_id, mode in keys:
         resolved = resolve_silhouette(project, instance_id, registry=registry, active_only=False) if kind == "silhouettes" else resolve_engraving(project, instance_id, mode, registry=registry, active_only=False)

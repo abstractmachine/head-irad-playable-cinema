@@ -72,6 +72,106 @@ def test_inspector_keeps_source_provenance_without_historical_classification(app
     pane.deleteLater()
 
 
+def test_best_button_and_enter_commit_without_corrupting_canonical_source(app, writable, monkeypatch):
+    from services.resource_publication import publish_resource
+    from services.resource_resolution import indexed_publications, resolve_silhouette
+    from PyQt5.QtGui import QKeyEvent
+    from PyQt5.QtCore import QEvent
+
+    project, registry, instance, content, image = writable
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    record = indexed_publications(project, "silhouettes", "movie")[0]
+    monkeypatch.setattr("tool.prefs.get", lambda key, default=None: default)
+    monkeypatch.setattr("tool.prefs.set", lambda *args: None)
+    pane = IllustrationPane(str(project), media_type=None)
+    monkeypatch.setattr(pane._browser_sil, "currentItem", lambda: record)
+    pane._current_rec = record
+    pane._update_best_btn()
+    pane._best_btn.click()
+    assert resolve_silhouette(project, instance)["record"]["human_best"]
+    assert pane._sil_rebuild_index_btn.isEnabled()
+    pane.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier))
+    assert "human_best" not in resolve_silhouette(project, instance)["record"]
+    assert pane._best_btn.text() == "Best"
+    assert pane._eng_best_btn.text() == "Selected"
+    pane.deleteLater()
+
+
+def test_stale_best_count_does_not_disable_canonical_batch_generation(app, writable, monkeypatch):
+    project, *_ = writable
+    monkeypatch.setattr("tool.prefs.get", lambda key, default=None: default)
+    monkeypatch.setattr("tool.prefs.set", lambda *args: None)
+    pane = IllustrationPane(str(project), media_type=None)
+    pane._browser_sil._media_type = "movie"
+    monkeypatch.setattr(pane._sil_source, "records", lambda **kwargs: pytest.fail("Read a missing index"))
+    pane._update_eng_buttons()
+    assert pane._eng_batch_btn.isEnabled()
+    assert pane._eng_batch_btn.text() == "Generate Marked"
+    assert "count unavailable" in pane._eng_batch_btn.toolTip()
+    pane.deleteLater()
+
+
+def test_illustration_dispatches_local_qwen_with_explicit_publication(app, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr("tool.prefs.get", lambda key, default=None: default)
+    monkeypatch.setattr("tool.prefs.set", lambda *args: None)
+    pane = IllustrationPane(str(tmp_path), media_type=None)
+    source = tmp_path / "silhouette.json"
+    pane._current_rec = {"path": source}
+    worker = Mock()
+    single = Mock(return_value=worker)
+    batch = Mock(return_value=worker)
+    monkeypatch.setattr("visualizers.illustration_visualizer._EngravingWorker", single)
+    monkeypatch.setattr("visualizers.illustration_visualizer._BatchEngravingWorker", batch)
+    monkeypatch.setattr(pane, "_count_pending_engravings", lambda: None)
+    pane._start_engraving_generation()
+    command = single.call_args.args[0]
+    assert command[2:] == ["engraving", "local-generate", "--source", str(source),
+                           "--approved-resource-edit", "--link", "--verbose"]
+    pane._start_batch_generation()
+    command = batch.call_args.args[0]
+    assert command[2:] == ["engraving", "local-batch", "--media", "movie", "--verbose",
+                           "--approved-resource-edit", "--link"]
+    assert worker.start.call_count == 2
+    pane._eng_gen_worker = pane._eng_batch_worker = None
+    pane._eng_gen_running = pane._eng_batch_running = False
+    pane.deleteLater()
+
+
+def test_local_generation_stream_updates_existing_buttons(app, tmp_path):
+    pane = _make_pane(tmp_path)
+    pane._eng_anim_timer.start()
+    pane._on_local_progress("Repair: Steps 7/40")
+    assert pane._eng_gen_btn.text() == "Repair 7/40"
+    assert not pane._eng_anim_timer.isActive()
+    pane._on_local_progress("Engrave: Steps 3/40", batch=True)
+    assert pane._eng_batch_btn.text() == "Cancel: Engrave 3/40"
+    assert pane._eng_viz_btn.text() == "Derived"
+    pane.deleteLater()
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_existing_generation_worker_streams_progress_and_failure_output(app, exit_code):
+    import sys
+    from visualizers.illustration_visualizer import _EngravingWorker
+
+    worker = _EngravingWorker([
+        sys.executable, "-u", "-c",
+        f"import sys; print('Repair: Steps 1/2', flush=True); "
+        f"print('fixture diagnostic', file=sys.stderr, flush=True); sys.exit({exit_code})",
+    ])
+    messages, completed = [], []
+    worker.progress.connect(messages.append)
+    worker.finished.connect(lambda ok, error: completed.append((ok, error)))
+    worker.run()
+    assert "Repair: Steps 1/2" in messages
+    assert "fixture diagnostic" in messages
+    assert completed[0][0] == (exit_code == 0)
+    if exit_code:
+        assert "fixture diagnostic" in completed[0][1]
+
+
 
 
 def _silhouette_record(tmp_path) -> dict:
@@ -119,19 +219,21 @@ def test_grid_cells_are_created_in_bounded_batches(app, tmp_path):
     browser.deleteLater()
 
 
-def test_index_worker_rebuilds_both_sources(app, tmp_path):
-    results = {
-        "silhouettes": {"status": "ready", "count": 4},
-        "engravings": {"status": "ready", "count": 2},
-    }
+@pytest.mark.parametrize("source", ["silhouettes", "engravings"])
+def test_index_worker_rebuilds_only_requested_source(app, tmp_path, source):
+    from unittest.mock import call
+
     emitted = []
-    worker = _IllustrationIndexWorker(str(tmp_path), "movie")
+    worker = _IllustrationIndexWorker(str(tmp_path), ["movie", "gameplay"], source)
     worker.finished.connect(lambda ok, error: emitted.append((ok, error)))
 
-    with patch("services.illustration_index.rebuild_all", return_value=results) as rebuild:
+    with patch("services.illustration_index.rebuild_index", return_value={"status": "ready"}) as rebuild:
         worker.run()
 
-    rebuild.assert_called_once_with(str(tmp_path), "movie")
+    assert rebuild.call_args_list == [
+        call(str(tmp_path), source, "movie"),
+        call(str(tmp_path), source, "gameplay"),
+    ]
     assert emitted == [(True, "")]
 
 
@@ -648,7 +750,7 @@ def test_reload_sets_loading_before_catalog_worker_finishes(app, tmp_path):
     browser.deleteLater()
 
 
-def test_rebuild_reload_keeps_inactive_source_lazy(app, tmp_path):
+def test_rebuild_reload_only_refreshes_requested_source_even_after_tab_switch(app, tmp_path):
     preferences = {}
     with (
         patch("tool.prefs.get", side_effect=lambda key, default=None: preferences.get(key, default)),
@@ -657,6 +759,8 @@ def test_rebuild_reload_keeps_inactive_source_lazy(app, tmp_path):
         pane = IllustrationPane(str(tmp_path), media_type="movie")
 
     pane._browser_eng._load_requested = True
+    pane._index_rebuild_browser = pane._browser_sil
+    pane._browser = pane._browser_eng
     with (
         patch.object(pane._browser_sil, "reload") as reload_silhouettes,
         patch.object(pane._browser_eng, "reload") as reload_engravings,
@@ -665,5 +769,67 @@ def test_rebuild_reload_keeps_inactive_source_lazy(app, tmp_path):
 
     reload_silhouettes.assert_called_once_with()
     reload_engravings.assert_not_called()
-    assert pane._browser_eng._load_requested is False
+    assert pane._browser_eng._load_requested is True
     pane.deleteLater()
+
+
+def test_engraving_rebuild_dispatches_active_family(app, tmp_path):
+    from unittest.mock import Mock
+
+    pane = _make_pane(tmp_path)
+    pane._browser = pane._browser_eng
+    pane._browser_eng._media_type = "movie"
+    worker = Mock()
+    with patch("visualizers.illustration_visualizer._IllustrationIndexWorker", return_value=worker) as factory:
+        pane._start_index_rebuild()
+    assert factory.call_args.args == (str(tmp_path), ["movie"], "engravings")
+    assert not pane._browser_sil._loading_bar._active
+    pane._index_worker = None
+    pane.deleteLater()
+
+
+def test_bad_publication_is_reported_instead_of_empty_success_page(app, tmp_path):
+    browser = IllustrationBrowser(_MemorySource(str(tmp_path)), media_type=None)
+    with patch.object(browser._source, "page", return_value={
+        "status": "error", "error": "Committed resource checksum differs: engraving-frame.json",
+        "total": 1, "records": [],
+    }):
+        browser._query_current_page()
+    browser._update_pagination()
+    assert browser._page_lbl.text() == "Index error"
+    assert "engraving-frame.json" in browser._page_lbl.toolTip()
+    browser.deleteLater()
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_delete_worker_updates_registered_relationship_and_retains_source_and_runs(app, writable, blocked):
+    import json
+    from services.resource_publication import publish_resource
+    from services.resource_resolution import indexed_publications, resolve_silhouette
+    from services.illustration_index import query_page
+    from visualizers.illustration_visualizer import _DeleteWorker
+    from test_resource_storage import _engraving_draft
+
+    project, registry, instance, _, image = writable
+    draft = _engraving_draft(writable)
+    publish_resource(project, registry, instance, "engravings", draft, image, mode="frame", approved=True)
+    record = indexed_publications(project, "engravings", "movie")[0]
+    runs = list(record["path"].parent.glob("runs/*/run-*/run.json"))
+    assert runs
+    if blocked:
+        book = project / "outputs/books/direct"
+        book.mkdir(parents=True)
+        (book / "layers.json").write_text(json.dumps([{"id": "direct", "source": str(record["output_png"])}]))
+    emitted = []
+    worker = _DeleteWorker(record, project_path=str(project))
+    worker.finished.connect(lambda ok, error: emitted.append((ok, error)))
+    worker.run()
+    assert emitted[0][0] is not blocked
+    if blocked:
+        assert "Book" in emitted[0][1]
+    else:
+        assert emitted[0][1] == ""
+    assert query_page(project, "engravings", "movie")["total"] == int(blocked)
+    assert record["path"].exists() is blocked
+    assert resolve_silhouette(project, instance)["image"].is_file()
+    assert all(run.is_file() for run in runs)

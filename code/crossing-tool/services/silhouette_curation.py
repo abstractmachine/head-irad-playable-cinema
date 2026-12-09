@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import json
+from tool.project_access import project_operation
 
 HUMAN_BEST_FIELD = "human_best"
 
@@ -26,33 +27,47 @@ def label_bucket(label: str) -> str:
     return first if first.isalpha() else "#"
 
 
-def set_human_best(json_path: str | Path, *, human_best: bool = True) -> None:
-    """Write or remove the ``human_best`` flag in a catalog object JSON.
+@project_operation
+def set_human_best(json_path: str | Path, *, project_path, human_best: bool = True,
+                   registry=None, approved=False, expected_revision=None) -> dict:
+    """Commit artistic selection without changing the registered image or identity."""
+    from services.resource_resolution import resolve_silhouette, resolve_engraving
+    from services.resource_publication import publish_resource
 
-    When *human_best* is ``True``, ``"human_best": true`` is written.
-    When ``False``, the field is removed entirely (backward compatible).
-
-    Raises ``FileNotFoundError`` if the JSON file does not exist.
-    """
-    json_path = Path(json_path)
-    data = json.loads(json_path.read_text(encoding="utf-8"))
+    json_path = Path(json_path).resolve()
+    identity = json.loads(json_path.read_text(encoding="utf-8"))
+    kind = identity["resource_kind"]
+    if kind == "silhouettes":
+        current = resolve_silhouette(project_path, identity["instance_id"], registry=registry, active_only=False)
+    elif kind == "engravings":
+        current = resolve_engraving(project_path, identity["source_instance_id"], identity["mode"],
+                                    registry=registry, active_only=False)
+    else:
+        raise ValueError("Selection requires a silhouette or engraving publication")
+    if json_path != current["metadata"]:
+        raise ValueError("Selection target is not the exact committed publication")
+    data = dict(current["record"])
     if human_best:
         data[HUMAN_BEST_FIELD] = True
     else:
         data.pop(HUMAN_BEST_FIELD, None)
-    from data.annotate import atomic_write_text
-
-    atomic_write_text(json_path, json.dumps(data, indent=2, ensure_ascii=False))
-    try:
-        from services.illustration_index import invalidate_for_record
-        invalidate_for_record(json_path, "silhouettes")
-    except Exception:
-        pass
+    revision = current["revision"]
+    if expected_revision is not None and expected_revision != revision:
+        raise ValueError("Location revision changed")
+    if data != current["record"]:
+        result = publish_resource(
+            project_path, registry, current["instance_id"], kind, data, current["image"],
+            mode=identity.get("mode", ""), expected_revision=revision, approved=approved, _selection_only=True,
+        )
+        revision = result["revision"]
+    return {**data, "path": current["metadata"], "output_png": current["image"],
+            "location_revision": revision}
 
 
 def clear_human_best_for_label(
     all_label_records: list[dict],
     except_path: str | Path | None = None,
+    **context,
 ) -> None:
     """Clear ``human_best`` from every record in a label group, optionally excluding one.
 
@@ -76,38 +91,26 @@ def clear_human_best_for_label(
             continue
         if except_str and str(rec_path) == except_str:
             continue
-        json_path = Path(rec_path)
-        if not json_path.exists():
-            continue
-        try:
-            set_human_best(json_path, human_best=False)
-            rec.pop(HUMAN_BEST_FIELD, None)
-        except Exception:
-            pass
+        unmark_best(rec, **context)
 
 
-def mark_best(target_rec: dict, all_label_records: list[dict]) -> bool:
+def mark_best(target_rec: dict, all_label_records: list[dict] | None = None, **context) -> bool:
     """Mark *target_rec* as human-best.
 
     Multiple objects in the same label group can be marked simultaneously —
     this call does NOT clear other records' ``human_best`` flags.
-    Both in-memory and on-disk state are updated (best-effort).
-
-    Returns ``True`` on success, ``False`` when the target JSON is invalid.
+    Publication errors propagate; in-memory selection changes only after commit.
     """
     target_path = target_rec.get("path")
-    if not target_path or not Path(target_path).exists():
-        return False
-
-    try:
-        set_human_best(target_path, human_best=True)
-        target_rec[HUMAN_BEST_FIELD] = True
-        return True
-    except Exception:
-        return False
+    if not target_path:
+        raise ValueError("Selection requires a committed resource path")
+    result = set_human_best(target_path, human_best=True,
+                            expected_revision=target_rec.get("location_revision"), **context)
+    target_rec.update(result)
+    return True
 
 
-def unmark_best(rec: dict) -> bool:
+def unmark_best(rec: dict, **context) -> bool:
     """Remove the ``human_best`` marker from *rec*.
 
     Updates both the in-memory dict and the on-disk JSON.
@@ -115,15 +118,11 @@ def unmark_best(rec: dict) -> bool:
     """
     if not rec.get(HUMAN_BEST_FIELD):
         return False
-    json_path = Path(rec.get("path", ""))
-    if not json_path.exists():
-        return False
-    try:
-        set_human_best(json_path, human_best=False)
-        rec.pop(HUMAN_BEST_FIELD, None)
-        return True
-    except Exception:
-        return False
+    result = set_human_best(rec["path"], human_best=False,
+                            expected_revision=rec.get("location_revision"), **context)
+    rec.pop(HUMAN_BEST_FIELD, None)
+    rec.update(result)
+    return True
 
 
 def find_best_in_records(records: list[dict]) -> int:

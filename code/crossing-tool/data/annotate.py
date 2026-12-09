@@ -2473,7 +2473,7 @@ def canonical_shot_type(annotation: dict | None) -> str:
 def load_shot_type_lookup(
     project_path: str,
     media_type: str,
-    *, registry=None,
+    *, registry=None, filenames: set[str] | None = None,
 ) -> tuple[dict[tuple[str, str], str], dict[str, int]]:
     """Build one canonical ``(media_id, shot_id) -> shot_type`` lookup.
 
@@ -2489,7 +2489,7 @@ def load_shot_type_lookup(
         for record in get_metadata(project_path, media_type=media_type)
         if record.get("filename")
     }
-    from data.resource_locations import annotation_files
+    from data.resource_locations import annotation_files, resolve_annotation
     lookup: dict[tuple[str, str], str] = {}
     stats = {
         "annotation_files_read": 0,
@@ -2497,7 +2497,13 @@ def load_shot_type_lookup(
         "annotation_entries_read": 0,
         "shot_types_indexed": 0,
     }
-    for annotation_path in annotation_files(project_path, media_type, registry=registry):
+    paths = (
+        annotation_files(project_path, media_type, registry=registry)
+        if filenames is None else
+        [resolve_annotation(project_path, filename, media_type, registry=registry)
+         for filename in sorted(filenames)]
+    )
+    for annotation_path in paths:
         stats["annotation_files_read"] += 1
         try:
             entries = json.loads(annotation_path.read_text(encoding="utf-8"))

@@ -22,6 +22,129 @@ do not revisit, revalidate or execute archived procedures during ordinary develo
 
 ## Active development sequence
 
+### E2 — Local Qwen engraving workflow restoration
+
+Implemented with temporary fixtures only. Best/Enter now commits `human_best`
+through the existing resource publication journal and revision CAS, preserving
+image bytes, identity and lifecycle assignment. Multiple Best silhouettes remain
+supported; unmarking changes only artistic selection. Engravings display the same
+persisted marker as **Selected**, independently of human review or publication.
+
+Local generation/batch, retained-run publication and human review now accept the
+required authorization/context. Canonical project context supplies the registry
+when omitted; review still requires a loaded publication revision. Illustration's
+existing Engrave/Generate Marked subprocesses now use local Qwen with explicit
+publication selection. Batch skips already-generated publications in its configured
+mode. Existing repair source-frame evidence remains available; settings, prompts,
+preparation and alpha processing are unchanged.
+
+E2.1 below replaces manual engraving-index refresh after canonical publication
+with scoped row maintenance. E2.2 extends that same mechanism to silhouette Best
+edits; missing/incompatible silhouette indexes still require explicit construction.
+
+Future restrained automatic proposals should reuse existing quality, viability
+and proposal mechanisms to mark Best, followed by subtractive operator unmarking.
+No new ranking, selection store or curation interface is introduced.
+No production access, selection edits, generation/inference, model downloads,
+publication or index rebuilding were performed; no automatic commit.
+Verification: 60 focused temporary-fixture tests passed (293 deselected), including
+canonical checksum-safe selection, scoped invalidation, Best filtering after an
+explicit fixture index refresh, Qt dispatch, local source-frame evidence,
+publication/review authorization and publication recovery. Python syntax and
+patch whitespace checks passed.
+
+### E2.1 — Engraving index scope, visibility and linked counts
+
+Source-established cause: Illustration's existing index QThread called
+`rebuild_all` even from Engravings, authenticating every silhouette before
+reaching engravings, and building a media-wide annotation lookup. It now calls
+`rebuild_index` for the originating tab and selected media only. Engraving
+discovery uses the registry's existing unique canonical-path index, not a scan of
+silhouette rows; authentication covers only engraving publications and their
+exact source silhouettes. Shot-type enrichment reads only their associated
+media's annotation JSON.
+
+Bounded read-only operator-resource inspection found two completed local movie
+engravings: Companeros/bird and The Outlaw Josey Wales/cowboy hat, both registered
+as frame publications at revision 1. The persisted movie engraving index still
+contains only Bird and has stale revision evidence, explaining Project's last
+indexed count of one. The hat's complete canonical pair and source validate.
+Bird's engraving JSON fails its registered checksum; its PNG and source pair
+match. Unrestricted indexed browsing therefore reports a canonical integrity
+error, not a media/filter exclusion. No production metadata was repaired, index
+rebuilt or engraving regenerated; Bird requires a separately authorized repair
+before both resources can pass a rebuild.
+
+Canonical engraving publication/removal now updates only the affected instance's
+rows/count in the existing SQLite browse index. Ready indexes remain current;
+pre-existing stale evidence is preserved, and missing/incompatible indexes are
+constructed at the write boundary from engravings only. Replacement, review and
+Selected edits do not increase counts; unlinked attempts never affect them.
+Interrupted index updates remain explicit and use existing publication recovery.
+The existing registry lock protects rebuild snapshots against concurrent writes.
+
+Illustration's existing generation callbacks reload the engraving catalog and
+invalidate the relationship lookup. Its Delete worker now invokes canonical,
+reference-aware removal rather than recursively deleting an instance directory.
+Sources, sibling modes and retained runs are preserved, and errors are reported.
+The originating browser alone refreshes after a rebuild, even if tabs changed
+while its worker ran. Index errors identify the failing path rather than appearing
+as empty successful pages. Project reuses its column worker on reactivation; no
+corpus-statistics rebuild, new threading, cache or progress infrastructure.
+
+Verification: **96 focused temporary-fixture tests passed** (531 deselected);
+Python syntax checks for 13 affected files and patch whitespace checks passed.
+Tests cover linked/unlinked generation,
+replacement/selection/removal counts, scoped annotations, family/media dispatch,
+canonical integrity failure, recovery and visualizer refresh. No production
+writes, inference, model downloads, profiling, backup work or corpus traversal.
+
+### E2.2 — Bird repair and local workflow completion
+
+Authorized exact-resource comparison established a formatting-only discrepancy,
+not a selection or review field change: Bird's JSON lacked its trailing newline.
+Re-serializing its unchanged parsed content with the original two-space indentation
+and newline reproduced the committed SHA-256 exactly. Restored those bytes under
+the existing authorized ResourceStore transaction/lock using the atomic text helper.
+No registry checksum/revision was replaced; no fields, PNGs, source silhouette or
+retained run artifacts changed. The suspected earlier selection edit cannot be
+attributed conclusively, but no semantic discrepancy remains.
+
+Executed only `crossing index illustration --media movie --kind engravings`:
+**2 indexed**, **0.118 seconds** wall time including CLI startup. Both exact
+canonical relationships resolve at revision 1: Companeros/bird and The Outlaw
+Josey Wales/cowboy hat. Project's engraving-only index-backed statistics report
+ready, count 2 (animals 1, wearing 1). No silhouette or corpus-statistics rebuild.
+
+Operator terminology is Link/Linked/Derived: local commands expose `--link`,
+`link-run` and `--expected-link-revision`; previous publication spellings remain
+compatible and internal canonical publication infrastructure is unchanged.
+Illustration shows Linked state and Derived navigation in the existing controls.
+
+Single-item local generation now accepts `--verbose`. Single and batch CLI streams
+include evidence, model loading, repair/engrave stage starts and real Qwen
+step-end counts, alpha, validation and link/retain stages. Existing subprocess
+workers share the streaming mechanism; existing GUI buttons consume these
+messages, including combined diagnostic output on failure. No new threading,
+progress component, prompts, model settings or alpha algorithm.
+
+The existing per-instance engraving index updater is reused for silhouette
+Best mark/unmark. Ready indexes remain ready and Best filtering changes
+incrementally; previously stale evidence stays stale. Missing/incompatible
+silhouette indexes are invalidated only, never implicitly rebuilt. Canonical
+instance resolution and the existing composite filter index bound row maintenance;
+count maintenance applies the row delta instead of counting the whole table.
+Existing journal recovery retains the selection-only intent after interruption.
+
+Verification: **108 focused fixtures passed** (525 deselected), covering actual
+step callbacks without inference, verbose CLI and link compatibility, streamed
+GUI progress/errors, incremental Best filters and recovery. Syntax checks for
+10 affected Python files and patch whitespace checks passed. E2.2's net
+implementation delta is +70 lines; cumulative uncommitted E2–E2.2 implementation
+is +449/-238 lines versus HEAD, excluding tests/documentation. No production
+inference, selection changes, model downloads, extraction, backup operation or
+automatic commit.
+
 IDs below follow the latest agreed roadmap; earlier conversations grouped navigation/naming together as V1 and used different performance IDs. Use task names as well as IDs.
 
 | ID | Assignment | State |
@@ -46,6 +169,7 @@ IDs below follow the latest agreed roadmap; earlier conversations grouped naviga
 | V7.2 | Mosaic vocabulary population regression and optional selection | Operator-verified; measurements below |
 | V8 | Palette/Flipbook loading and Mosaic keyboard/startup coherence | Implemented with temporary fixtures; operator GUI confirmation pending |
 | V8.1 | Keyboard zoom coherence | Flipbook and Sync window delegation repaired; focused Qt verification below |
+| V9 | Hardware activity investigation | Complete; operator measurements show interaction/population CPU work, not sustained idle processing or NVIDIA inference |
 | H2 | Prevent recreation of obsolete catalog roots | Folded into R2 canonical-path cleanup; no production reconciliation |
 | D2 | Incremental documentation modernization | Alongside affected changes |
 | T1 | Misleading retained migration errors in status | Superseded by R2 command-family retirement |
@@ -426,12 +550,10 @@ Book's 40 ms spinner is generation-scoped; its rendering is CPU/PDF/image work.
 OpenCV/NumPy/PIL imports or Qt graphics/compositing are not evidence of inference.
 Sync's configured live-model activity remains intentional and unchanged.
 
-Physical fan attribution is unresolved: no workstation measurements were made.
-If needed, agree on one ten-second normal activation sample: per-process/thread
-CPU (`pidstat -u -t -p PID 1 10`) alongside GPU process activity
-(`nvidia-smi pmon -c 10 -s um`, where supported), including compositor/other-process
-activity. Correlate PIDs before attributing GPU work to Crossing; GPU utilization
-alone does not establish AI inference. No animation A/B test is requested.
+No workstation measurements were made during V7. The operator's subsequent
+measurements and completed hardware investigation are recorded under V9 below;
+the earlier profiling proposal is closed. Physical fan attribution remains
+unidentified, not an active investigation.
 
 **Smallest V5 follow-up (reuse first).**
 
@@ -575,12 +697,9 @@ the explicit SearchWorker Best branch, not VocabularyWorker or shot-type facets.
 SweepBar remains a 20 ms, two-pixel-strip animation, paused while hidden; the
 repair removes the prolonged population work rather than masking it with None.
 
-Physical fan ownership remains unmeasured. If needed, take one agreed ten-second
-normal activation sample with `pidstat -u -t -p PID 1 10`, plus GPU-process sampling
-such as `nvidia-smi pmon -c 10 -s um` where supported. Correlate Crossing and
-compositor/other-process PIDs to distinguish CPU work, graphics/compositing and
-compute. GPU utilization alone is not proof of inference. No production sample,
-inference, index rebuild, Palette/Flipbook work or automatic commit was performed.
+No production sample, inference, index rebuild, Palette/Flipbook work or automatic
+commit was performed during V7.2. Subsequent operator hardware measurements close
+the profiling question under V9 below; no further profiling is required.
 
 Verification: **147 focused tests passed in 9.55 seconds**, covering the real
 8,400-row population with a ten-second regression ceiling, interrupted population
@@ -713,6 +832,33 @@ passed. The pre-fix run demonstrated six window-focus failures and nine passing
 browser-focus cases across the two corrected visualizers.
 No production operations or automatic commit.
 
+### V9 — Hardware activity investigation completed
+
+**Complete.** Operator measurements during Mosaic vocabulary population:
+
+- NVIDIA RTX PRO 4500 GPU utilization remained at **0%**.
+- NVIDIA fan speed remained at **30%**; GPU temperature remained at **25°C**.
+- VRAM allocation remained at **39 MiB**.
+- GPU power remained approximately **9.8 W**, in **P8**.
+- Mosaic's Python process briefly utilized approximately **100% of one logical
+  CPU**; nearly all measured CPU activity occurred on the **main GUI thread**.
+
+During a subsequent **ten-second idle measurement**:
+
+- Mosaic process average CPU utilization: **0.10%**.
+- All individually reported threads averaged **0.00%** at displayed precision.
+- UV launcher average CPU utilization: **0.00%**.
+
+These observations establish that Mosaic's computational activity is associated
+with interaction and population rather than sustained idle processing. No NVIDIA
+inference or NVIDIA fan acceleration was observed. The exact physical fan
+responsible for audible acceleration was not directly identified.
+
+V7.2 already corrected excessive cumulative layout and repaint work. No further
+profiling or implementation changes are required for V9. Genuine vocabulary-list
+virtualization remains a deferred optimization opportunity, not an active defect.
+This entry records operator measurements only; no new profiling was initiated.
+
 ### H2 — Legacy roots
 
 Canonical-path prevention is included in R2; historical-remediation removal is
@@ -725,6 +871,9 @@ Inspect current path helpers and `.scanned` call sites only. Registered workflow
 Illustration/F7, Book/F10 and Sync/F12 open quickly; preserve them. Catalog via Movies/Gameplay headers and Shotlist via Shots header work. Mosaic/F4 is operator-verified after V7.2; V8 Palette/F8 and Flipbook/F9 await operator GUI confirmation. Use focused fixture tests, then operator-led representative GUI checks where needed. Record cold vs warm behavior and measured timings rather than inventing performance thresholds. Production profiling requires separate agreement and bounded scope.
 
 ## Deferred work
+
+Genuine Mosaic vocabulary-list virtualization is an optional future optimization,
+not an active defect or a reason to reopen the completed V7.2/V9 investigations.
 
 D2: `commands.md`, `project.md`, `mcp.md`, `source.md`, archive and individual visualizer docs contain mixed historical/current descriptions. Update affected sections with verified code, not a wholesale rewrite.
 

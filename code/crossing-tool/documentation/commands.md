@@ -83,10 +83,11 @@ committed logs remain unchanged. An interrupted collection requires explicit
 publication recovery, not a fallback to legacy paths. Provider publication, physical
 association changes and production registry adoption remain separately authorized.
 
-## Registered Silhouette And Engraving Publication
+## Registered Silhouettes And Linked Engravings
 
-These commands require an already adopted explicit fixture registry; they do not
-activate or migrate production. Omit resource context to retain legacy workflows.
+These commands use permanent canonical project admission and registered resources.
+Where supported, `--resource-registry PATH` overrides the canonical registry;
+omitting it does not enable a legacy workflow.
 
 `index silhouette extract LABEL --field FIELD --shot SHOT_ID` accepts repeatable
 `--registration-key HEX64` for fresh objects, or `--instance-id INSTANCE_ID --force`
@@ -97,17 +98,21 @@ shot ID to either `{"registration_keys": [...]}` or `{"instance_ids": [...]}`.
 `--dry-run` validates that plan without allocation, model loading or publication.
 Registered vocabulary expansion and `.scanned` publication are disabled.
 
-`engraving generate --provider openai`, `engraving local-generate`, and their batch
-commands accept `--resource-registry PATH --approved-resource-edit`. Each attempt
+`engraving local-generate`, `engraving local-batch`, `engraving link-run` and
+`engraving review` accept `--resource-registry PATH` and require
+`--approved-resource-edit`. Each generation attempt
 reserves a provider run number; failures retain it, and completed runs are immutable.
 The obsolete unregistered `prepare` provider is removed. `engraving generate`
 requires an explicit `--provider openai`; omission does not start an API call.
-Completion alone never changes a current engraving. `--publish-selected` explicitly
-selects the result, with `--expected-publication-revision N` for replacement CAS.
-`engraving publish-run --instance-id ID --provider local|openai --run-number N`
+Completion alone never changes a current engraving. `--link` explicitly
+links the derived result, with `--expected-link-revision N` for replacement CAS.
+`engraving link-run --instance-id ID --provider local|openai --run-number N`
 selects a retained completed run without inference, including exact prepared-run and
 selected-publication recovery. Unrelated pending operations still require recovery.
-`isolated` and `frame` are independent publications; provider is run provenance.
+`isolated` and `frame` are independent linked resources; provider is run provenance.
+Internal canonical publication APIs are unchanged. `publish-run`,
+`--publish-selected` and `--expected-publication-revision` remain compatibility
+spellings; the local operator vocabulary is Link, Linked and Derived.
 Mixed-revision batch replacements should generate without selection and then select
 each exact run separately. Registered local arbitrary `--output` copies are refused.
 
@@ -784,6 +789,67 @@ freshness evidence nor rebuild contents.
 
 ## Engravings
 
+### Local Qwen operator commands
+
+Local Qwen is the primary workflow. Use the existing configured project and an
+exact canonical silhouette JSON path for `SOURCE`. No extraction is needed.
+
+```sh
+# One silhouette: retain an immutable attempt without linking it
+crossing engraving local-generate --source "$SOURCE" --approved-resource-edit --verbose
+
+# One silhouette: generate and link a successful derived engraving
+crossing engraving local-generate --source "$SOURCE" --approved-resource-edit --link --verbose
+
+# Current Best silhouettes in one category; omit --label for all Best in that media
+crossing engraving local-batch --media movie --label bird --approved-resource-edit --link --verbose
+
+# Link a retained completed run without inference
+crossing engraving link-run --instance-id "$ID" --provider local --run-number "$RUN" \
+  --expected-link-revision "$REVISION" --approved-resource-edit
+```
+
+`REVISION` is zero for a mode with no current link; use the loaded current
+revision when replacing one. Single-generation output reports the immutable run
+path, instance ID and run number, and the linked path/revision when selected.
+To link a retained run, no generation command needs to be repeated.
+`isolated` and `frame` are independent links; the run records its mode.
+
+Single-item and batch `--verbose` stream evidence preparation, model loading,
+repair/engrave stage starts and actual completed diffusion steps (for example
+`Repair: Steps 7/40`), alpha processing, validation and linking/retention. Loading
+has no fabricated percentage or ETA. Illustration consumes the same stream in its
+existing generation controls.
+
+Both local generation commands accept `--config FILE`, `--backend
+bf16|q8|q6|q5|q4`, `--seed N`, `--steps N`, `--no-repair` and `--no-engrave`.
+Defaults remain Q8, seed 42, 40 steps per stage and a 1024-square working canvas.
+JSON overlays tune the existing stage/evidence/alpha/validation settings.
+Project prompt overrides remain `prompts/engravings-local/repair-*.txt` and
+`engrave-*.txt`; the alphabetically last file per stage wins, otherwise built-ins
+apply. No prompt or algorithm change accompanies the workflow repair.
+
+By default, the repair stage uses the silhouette and exact registered frame from
+the original shot video (`frame` mode). Setting `evidence.use_source_frame` false
+in the JSON overlay selects silhouette-only evidence (`isolated` mode).
+Additional context frames are not assembled by the current canonical path.
+Artistic preparation writes run-owned artifacts, never the canonical silhouette.
+
+Local batch selection reads active canonical `human_best` markers independently
+of browse-index freshness. Existing generated links in the requested mode
+are skipped unless `--force` is given. A forced replacement still requires the
+correct link revision; for mixed revisions, generate without
+`--link`, then link each exact retained run separately.
+`--limit N` bounds local batch targets; `--label` limits them to an exact category.
+Selection is separate from generation: Illustration's Best/Enter toggles only the
+selection marker, and permits multiple Best silhouettes per category.
+
+Future automated proposals may feed this same Best mechanism, followed by
+operator unmarking and explicit generation. No automatic selection campaign or
+separate candidate database is implemented by this workflow repair.
+
+### Linking and review
+
 An engraving becomes an Illustration through the registered pair publication
 transaction:
 
@@ -813,20 +879,30 @@ locally generated one, and does not need to.
 |---|---|
 | `needs_review` | automatic gates passed; structure not yet judged by a human |
 | `accepted` | a human approved it |
-| `rejected` | a human rejected it; `status` becomes `failed` so it leaves the browse index, but **no file is deleted** |
+| `rejected` | a human rejected it; the decision is recorded without deleting or unlinking the generated resource |
 
 Automatic gates can reject an output but never accept one, so a freshly
 generated engraving is always `needs_review`. It is still indexed, so it can be
 inspected in Illustration before approval.
 
+Canonical linking, replacement, review, Selected edits and removal maintain the
+affected engraving relationship in its existing family/media SQLite index.
+Unlinked generation does not affect that index or Project's count. No corpus
+statistics rebuild is needed. A ready index remains ready; an already stale index
+retains its stale warning until an explicit family-scoped refresh:
+`crossing index illustration --media movie --kind engravings`. This reads
+engravings and their directly associated source/annotation evidence, not the
+silhouette collection.
+
 ```sh
 # Inspect
 crossing engraving list --backend qwen-local --review-state needs_review
-crossing engraving inspect --source <path>/engraving.json
+crossing engraving inspect --source "$ENGRAVING"
 
-# Record a human decision, then refresh the browse index
-crossing engraving review --source <path>/engraving.json --state accepted
-crossing index illustration --media movie
+# Inspect reports the current publication revision. Use it for review:
+crossing engraving review --source "$ENGRAVING" --state accepted \
+  --expected-link-revision "$REVISION" --approved-resource-edit
+# --state rejected or needs_review records those decisions instead.
 
 # Audit integrity (indexes, provenance, orphans, Book references)
 crossing engraving doctor

@@ -1313,11 +1313,11 @@ def test_registered_openai_actual_adapter(request, monkeypatch, mode, media_type
     monkeypatch.setattr(provider, "_call_openai_api", api)
     monkeypatch.setattr(provider, "_call_openai_api_dual", api)
     def frame(project, source, output):
+        assert source["record"]["frame"] == content["frame"]
         output.write_bytes(image.read_bytes())
         return output
     monkeypatch.setattr(publication, "prepare_registered_frame", frame)
     import cli
-    from argparse import Namespace
     monkeypatch.setattr(cli, "_require_path", lambda: None)
     monkeypatch.setattr(cli.prefs, "get", lambda key, *args: str(project) if key == "path" else (args[0] if args else None))
     monkeypatch.setattr(cli.prefs, "set", lambda *args: None)
@@ -1327,6 +1327,7 @@ def test_registered_openai_actual_adapter(request, monkeypatch, mode, media_type
         generated.append(original(*args, **kwargs))
         return generated[-1]
     monkeypatch.setattr(provider, "generate_engraving_openai", capture)
+    from argparse import Namespace
     cli._engraving_generate(Namespace(source=source["metadata"], provider="openai", mode=mode, model="fixture-api", size="1024x1024", force=False,
                                       resource_registry=registry, approved_resource_edit=True, publish_selected=True, expected_publication_revision=0))
     result = generated[0]
@@ -1343,7 +1344,7 @@ def test_registered_openai_actual_adapter(request, monkeypatch, mode, media_type
 
 @pytest.mark.parametrize("frame_mode", [False, True])
 @pytest.mark.parametrize("media_type", ["movie", "gameplay"])
-def test_registered_local_actual_stages(request, monkeypatch, frame_mode, media_type):
+def test_registered_local_actual_stages(request, monkeypatch, frame_mode, media_type, capsys):
     import services.engraving_local_pipeline as provider
     import services.engraving_local_validate as validation
     import services.resource_publication as publication
@@ -1368,6 +1369,8 @@ def test_registered_local_actual_stages(request, monkeypatch, frame_mode, media_
             self.calls = []
         def edit(self, **kwargs):
             self.calls.append(kwargs)
+            if self.progress:
+                self.progress("Steps 1/1")
             output = Image.new("RGB", (32, 32), "white")
             ImageDraw.Draw(output).rectangle((8, 8, 23, 23), fill="black")
             return {"image": output, "seconds": 0.01, "peak_vram_bytes": 0}
@@ -1375,7 +1378,6 @@ def test_registered_local_actual_stages(request, monkeypatch, frame_mode, media_
             return {"pipeline_repo": "fixture/local-release", "model_version": "fixture-v1"}
     model = Model()
     import cli
-    from argparse import Namespace
     monkeypatch.setattr(cli, "_require_path", lambda: None)
     monkeypatch.setattr(cli.prefs, "get", lambda key, *args: str(project) if key == "path" else (args[0] if args else None))
     monkeypatch.setattr(cli.prefs, "set", lambda *args: None)
@@ -1386,11 +1388,26 @@ def test_registered_local_actual_stages(request, monkeypatch, frame_mode, media_
         generated.append(original(*args, model=model, **kwargs))
         return generated[-1]
     monkeypatch.setattr(provider, "convert_one", capture)
-    cli._engraving_local_generate(Namespace(source=source["metadata"], seed=17, force=False, output=None, resource_registry=registry,
-                                           approved_resource_edit=True, publish_selected=True, expected_publication_revision=0))
+    arguments = ["engraving", "local-generate", "--source", str(source["metadata"]),
+                 "--seed", "17", "--approved-resource-edit", "--verbose"]
+    if frame_mode:
+        arguments.append("--link")
+    if media_type == "gameplay":
+        arguments += ["--resource-registry", str(registry)]
+    parsed = cli.build_parser().parse_args(arguments)
+    parsed.func(parsed)
+    output = capsys.readouterr().out
+    for stage in ("Evidence:", "Repair: Steps 1/1", "Engrave: Steps 1/1", "Alpha:", "Validation:", "Complete"):
+        assert stage in output
     result = generated[0]
     run_path = result["registered_run"]["run"]
     run = json.loads(run_path.read_text())
+    if not frame_mode:
+        parsed = cli.build_parser().parse_args([
+            "engraving", "link-run", "--instance-id", instance, "--provider", "local",
+            "--run-number", str(result["generation_run"]["number"]), "--approved-resource-edit",
+        ])
+        parsed.func(parsed)
     current = resolve_engraving(project, instance, "frame" if frame_mode else "isolated", registry=registry)
     assert len(model.calls) == 2 and all(call["seed"] == 17 for call in model.calls)
     assert run["generation"]["seed"] == 17
@@ -1402,6 +1419,21 @@ def test_registered_local_actual_stages(request, monkeypatch, frame_mode, media_
     assert not (project / "data/engravings/catalog").exists()
     from services.engraving_local_publish import publish_run
     assert not publish_run(project, result, config, registry=registry, approved=True, expected_revision=current["revision"])["published"]
+
+    parsed = cli.build_parser().parse_args([
+        "engraving", "publish-run", "--instance-id", instance, "--provider", "local",
+        "--run-number", str(result["generation_run"]["number"]), "--approved-resource-edit",
+        "--expected-publication-revision", str(current["revision"]),
+    ])
+    parsed.func(parsed)
+    parsed = cli.build_parser().parse_args([
+        "engraving", "review", "--source", str(current["metadata"]), "--state", "accepted",
+        "--expected-publication-revision", str(current["revision"]), "--approved-resource-edit",
+    ])
+    parsed.func(parsed)
+    reviewed = resolve_engraving(project, instance, current["record"]["mode"])
+    assert reviewed["record"]["review_state"] == "accepted"
+    assert reviewed["image_bytes"] == current["image_bytes"]
 
 
 def test_registered_openai_failure_retains_number(writable, monkeypatch):
@@ -1616,7 +1648,8 @@ def test_actual_registered_local_batch_reuses_one_model(writable, monkeypatch):
     locations.annotation_commitment(project, media['filename'], 'movie', registry)
     second = store.register_extractions([{**content, "registration_key": "d" * 64}])[0][1]
     for identity in (instance, second):
-        publish_resource(project, registry, identity, "silhouettes", {**content, "instance_id": identity}, image, approved=True)
+        publish_resource(project, registry, identity, "silhouettes",
+                         {**content, "instance_id": identity, "human_best": True}, image, approved=True)
     sources = [resolve_silhouette(project, identity, registry=registry)["metadata"] for identity in (instance, second)]
     config = resolve_config()
     config["evidence"].update(working_size=32, use_source_frame=False, max_context_frames=0)
@@ -1631,11 +1664,37 @@ def test_actual_registered_local_batch_reuses_one_model(writable, monkeypatch):
     monkeypatch.setattr(model_module, "LocalEngravingModel", factory)
     monkeypatch.setattr(provider, "_environment", lambda: {"python": "fixture-python"})
     monkeypatch.setattr(validation, "validate_result", lambda *args: {"status": "needs_review"})
-    summary = provider.convert_batch(project, sources, config=config, registry=registry, approved=True)
-    assert summary["converted"] == 2 and summary["failed"] == 0
+    import cli
+    monkeypatch.setattr(cli, "_require_path", lambda: None)
+    monkeypatch.setattr(cli.prefs, "get", lambda key, default=None: str(project) if key == "path" else default)
+    monkeypatch.setattr(cli.prefs, "set", lambda *args: None)
+    monkeypatch.setattr(cli, "_local_engraving_config", lambda args: config)
+    parsed = cli.build_parser().parse_args([
+        "engraving", "local-batch", "--media", "movie", "--label", "field",
+        "--approved-resource-edit", "--publish-selected",
+    ])
+    parsed.func(parsed)
+    parsed.func(parsed)
     assert factory.call_count == model.release.call_count == 1 and model.edit.call_count == 4
+    assert all(resolve_engraving(project, identity, "isolated")["revision"] == 1 for identity in (instance, second))
     with sqlite3.connect(registry) as database:
         assert database.execute("SELECT number,state FROM generation_runs").fetchall() == [(1, "complete"), (1, "complete")]
+
+
+@pytest.mark.parametrize("arguments", [
+    ["local-generate", "--source", "silhouette.json"],
+    ["local-batch"],
+    ["publish-run", "--instance-id", "fixture", "--provider", "local", "--run-number", "1"],
+    ["review", "--source", "engraving-frame.json", "--state", "accepted",
+     "--expected-publication-revision", "1"],
+    ["review", "--source", "engraving-frame.json", "--state", "accepted",
+     "--approved-resource-edit"],
+])
+def test_local_cli_requires_explicit_write_approval_and_review_revision(arguments):
+    import cli
+    with pytest.raises(SystemExit) as error:
+        cli.build_parser(read_preferences=False).parse_args(["engraving", *arguments])
+    assert error.value.code == 2
 
 
 def test_registered_local_failure_retains_attempt(registered_gameplay, monkeypatch):

@@ -317,7 +317,7 @@ def current_location(project, binding, kind, mode):
     from data.resource_storage import digest
     for key, path in (("record_sha256", metadata_path), ("image_sha256", image_path)):
         if key in row and digest(path) != row[key]:
-            raise ValueError("Committed resource checksum differs from registry")
+            raise ValueError(f"Committed resource checksum differs from registry: {path}")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     identity_key = "instance_id" if kind == "silhouettes" else "source_instance_id"
     if (not isinstance(metadata, dict) or metadata.get(identity_key) != binding["instance_id"]

@@ -1879,6 +1879,9 @@ class IllustrationBrowser(QWidget):
         self._filtered_items = list(result.get("records", []))
         self._total_items = int(result.get("total", 0))
         self._index_status.update({key: result[key] for key in ("status", "usable") if key in result})
+        self._index_status.pop("error", None)
+        if result.get("error"):
+            self._index_status["error"] = result["error"]
         return result
 
     def _rebuild_grid(self, query: bool = True) -> None:
@@ -2125,8 +2128,9 @@ class IllustrationBrowser(QWidget):
     def _update_pagination(self) -> None:
         total      = self._total_items
         page_count = max(1, math.ceil(total / self._page_size))
-        if total == 0:
-            status = self._index_status.get("status")
+        status = self._index_status.get("status")
+        self._page_lbl.setToolTip(self._index_status.get("error", ""))
+        if total == 0 or status == "error":
             messages = {
                 "loading": "Loading",
                 "missing": "Index missing",

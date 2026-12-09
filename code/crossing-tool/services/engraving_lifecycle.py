@@ -10,8 +10,8 @@ Three rules shape this module:
 - **Unknown state is conservative.**  Anything that cannot be classified is
   reported as ``blocking`` and suppresses deletion rather than being assumed
   safe.
-- **Planning and rebuilding the index are different operations.**
-  Nothing here rebuilds or edits the SQLite index.
+- **Plans never edit indexes.** Committed removal updates only affected
+  engraving relationships; silhouette indexes retain explicit invalidation.
 """
 
 from __future__ import annotations
@@ -229,7 +229,7 @@ def resume_removal(project_path, registry, operation_id, *, approved=False, acti
     import os
     from data import resource_locations as locations
     from data.resource_storage import ResourceStore, digest, relative_path, sync_directory
-    from services.illustration_index import invalidate_index
+    from services.illustration_index import invalidate_index, update_engraving_index
 
     store = ResourceStore(project_path, registry, approved=approved)
     with store.transaction() as database:
@@ -289,7 +289,10 @@ def resume_removal(project_path, registry, operation_id, *, approved=False, acti
             if interrupt:
                 interrupt("committed")
         for kind, media_type in sorted({(row["kind"], row["media_type"]) for row in rows}):
-            invalidate_index(store.project, kind, media_type)
+            if kind == "engravings":
+                update_engraving_index(store.project, media_type, operation["instance_id"], registry=store.registry)
+            else:
+                invalidate_index(store.project, kind, media_type)
         if interrupt:
             interrupt("invalidated")
         database.execute("UPDATE publication_operations SET state='finished' WHERE operation_id=?", (operation_id,))

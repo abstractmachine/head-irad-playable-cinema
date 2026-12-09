@@ -1,84 +1,18 @@
-"""Tests for services/silhouette_curation.py.
-
-Covers:
-- label_bucket: letter → uppercase bucket, non-letter → '#'
-- set_human_best: writes/removes human_best field in JSON
-- clear_human_best_for_label: clears all except excluded path, in-memory + disk
-- mark_best: sets target, clears others, in-memory + disk round-trip
-- unmark_best: removes marker, returns correct bool
-- find_best_in_records: returns correct index or -1
-- Persistence round-trip: scan_catalog picks up human_best after write
-- Loading: find_best_in_records works on scan_catalog output
-"""
+"""Canonical artistic selection commits, independent from lifecycle and review."""
 
 import json
-import tempfile
 import unittest
-from pathlib import Path
 
-from PIL import Image
+import pytest
 
+from data.resource_storage import ResourceStore
+from services.resource_publication import publish_resource
+from services.resource_resolution import resolve_silhouette, resolve_engraving, indexed_publications
 from services.silhouette_curation import (
-    HUMAN_BEST_FIELD,
-    clear_human_best_for_label,
-    find_best_in_records,
-    label_bucket,
-    mark_best,
-    set_human_best,
-    unmark_best,
+    HUMAN_BEST_FIELD, label_bucket, find_best_in_records, mark_best, unmark_best, set_human_best,
 )
+from test_resource_storage import writable, _engraving_draft
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-def _make_catalog_entry(
-    label_dir: Path,
-    index: int,
-    extra: dict | None = None,
-) -> Path:
-    """Write a minimal object PNG + JSON pair and return the JSON path."""
-    label_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"object_{index:04d}"
-
-    png_path = label_dir / f"{stem}.png"
-    Image.new("RGBA", (10, 10), (0, 0, 0, 128)).save(png_path)
-
-    meta = {
-        "schema_version": "1",
-        "media_type": "movie",
-        "filename": "Test Film (1934) {tmdb-000001}.mp4",
-        "filename_stem": "Test Film (1934) {tmdb-000001}",
-        "media_id": "tmdb_1",
-        "shot_id": f"tmdb_1@f00{index:04d}-f00{index+1:04d}",
-        "frame": index * 100,
-        "label": label_dir.name,
-        "field": "objects",
-        "confidence": 0.8 - index * 0.1,
-        "bbox": [10, 20, 30, 40],
-        "mask_area": 1200,
-        "frame_size": [1920, 1080],
-        "png": f"{stem}.png",
-    }
-    if extra:
-        meta.update(extra)
-
-    json_path = label_dir / f"{stem}.json"
-    json_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-    return json_path
-
-
-def _rec(json_path: Path) -> dict:
-    """Load a record dict as scan_catalog would return it."""
-    data = json.loads(json_path.read_text(encoding="utf-8"))
-    data["path"] = json_path
-    return data
-
-
-# ---------------------------------------------------------------------------
-# label_bucket
-# ---------------------------------------------------------------------------
 
 class TestLabelBucket(unittest.TestCase):
     def test_letter_uppercased(self):
@@ -103,186 +37,6 @@ class TestLabelBucket(unittest.TestCase):
         self.assertEqual(label_bucket("fire tools"), "F")
 
 
-# ---------------------------------------------------------------------------
-# set_human_best
-# ---------------------------------------------------------------------------
-
-class TestSetHumanBest(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._tmp.name)
-        self.label_dir = self.tmp / "horse"
-        self.json_path = _make_catalog_entry(self.label_dir, 1)
-
-    def tearDown(self):
-        self._tmp.cleanup()
-
-    def test_set_true_writes_field(self):
-        set_human_best(self.json_path, human_best=True)
-        data = json.loads(self.json_path.read_text())
-        self.assertTrue(data.get(HUMAN_BEST_FIELD))
-
-    def test_set_false_removes_field(self):
-        set_human_best(self.json_path, human_best=True)
-        set_human_best(self.json_path, human_best=False)
-        data = json.loads(self.json_path.read_text())
-        self.assertNotIn(HUMAN_BEST_FIELD, data)
-
-    def test_set_false_when_absent_is_noop(self):
-        set_human_best(self.json_path, human_best=False)
-        data = json.loads(self.json_path.read_text())
-        self.assertNotIn(HUMAN_BEST_FIELD, data)
-
-    def test_preserves_other_fields(self):
-        set_human_best(self.json_path, human_best=True)
-        data = json.loads(self.json_path.read_text())
-        self.assertEqual(data["label"], "horse")
-        self.assertIn("confidence", data)
-
-    def test_raises_when_file_missing(self):
-        with self.assertRaises(FileNotFoundError):
-            set_human_best(self.tmp / "nonexistent.json", human_best=True)
-
-
-# ---------------------------------------------------------------------------
-# clear_human_best_for_label
-# ---------------------------------------------------------------------------
-
-class TestClearHumanBestForLabel(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._tmp.name)
-        self.label_dir = self.tmp / "horse"
-
-    def tearDown(self):
-        self._tmp.cleanup()
-
-    def _make_recs(self, n: int, best_idx: int | None = None) -> list[dict]:
-        recs = []
-        for i in range(1, n + 1):
-            jp = _make_catalog_entry(self.label_dir, i)
-            if best_idx is not None and i - 1 == best_idx:
-                set_human_best(jp, human_best=True)
-            recs.append(_rec(jp))
-        return recs
-
-    def test_clears_all_best_flags(self):
-        recs = self._make_recs(3, best_idx=1)
-        self.assertTrue(recs[1].get(HUMAN_BEST_FIELD))
-        clear_human_best_for_label(recs)
-        for rec in recs:
-            self.assertFalse(rec.get(HUMAN_BEST_FIELD))
-            data = json.loads(Path(rec["path"]).read_text())
-            self.assertNotIn(HUMAN_BEST_FIELD, data)
-
-    def test_except_path_is_untouched(self):
-        recs = self._make_recs(3, best_idx=1)
-        except_path = recs[1]["path"]
-        clear_human_best_for_label(recs, except_path=except_path)
-        self.assertTrue(recs[1].get(HUMAN_BEST_FIELD))
-        data = json.loads(Path(except_path).read_text())
-        self.assertTrue(data.get(HUMAN_BEST_FIELD))
-
-    def test_no_best_is_noop(self):
-        recs = self._make_recs(3)
-        clear_human_best_for_label(recs)  # should not raise
-        for rec in recs:
-            self.assertFalse(rec.get(HUMAN_BEST_FIELD))
-
-
-# ---------------------------------------------------------------------------
-# mark_best
-# ---------------------------------------------------------------------------
-
-class TestMarkBest(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._tmp.name)
-        self.label_dir = self.tmp / "horse"
-        self.paths = [_make_catalog_entry(self.label_dir, i) for i in range(1, 4)]
-        self.recs = [_rec(p) for p in self.paths]
-
-    def tearDown(self):
-        self._tmp.cleanup()
-
-    def test_sets_target_as_best(self):
-        result = mark_best(self.recs[0], self.recs)
-        self.assertTrue(result)
-        self.assertTrue(self.recs[0].get(HUMAN_BEST_FIELD))
-
-    def test_does_not_clear_previous_best(self):
-        """mark_best is non-exclusive: marking a new object leaves others marked."""
-        mark_best(self.recs[2], self.recs)
-        mark_best(self.recs[0], self.recs)
-        self.assertTrue(self.recs[0].get(HUMAN_BEST_FIELD))
-        # recs[2] stays marked — not cleared
-        self.assertTrue(self.recs[2].get(HUMAN_BEST_FIELD))
-
-    def test_persisted_to_disk(self):
-        mark_best(self.recs[1], self.recs)
-        data = json.loads(self.paths[1].read_text())
-        self.assertTrue(data.get(HUMAN_BEST_FIELD))
-        # Others are not touched (still absent unless marked)
-        for i in (0, 2):
-            d = json.loads(self.paths[i].read_text())
-            self.assertNotIn(HUMAN_BEST_FIELD, d)
-
-    def test_returns_false_for_missing_file(self):
-        bad_rec = {"path": self.tmp / "ghost.json"}
-        result = mark_best(bad_rec, self.recs)
-        self.assertFalse(result)
-
-    def test_returns_false_for_no_path(self):
-        result = mark_best({}, self.recs)
-        self.assertFalse(result)
-
-    def test_multiple_best_allowed(self):
-        """Multiple objects in a label group can be marked simultaneously."""
-        mark_best(self.recs[0], self.recs)
-        mark_best(self.recs[1], self.recs)
-        best_count = sum(1 for r in self.recs if r.get(HUMAN_BEST_FIELD))
-        self.assertEqual(best_count, 2)
-
-
-# ---------------------------------------------------------------------------
-# unmark_best
-# ---------------------------------------------------------------------------
-
-class TestUnmarkBest(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._tmp.name)
-        self.label_dir = self.tmp / "horse"
-        self.json_path = _make_catalog_entry(self.label_dir, 1)
-        self.rec = _rec(self.json_path)
-
-    def tearDown(self):
-        self._tmp.cleanup()
-
-    def test_removes_marker(self):
-        self.rec[HUMAN_BEST_FIELD] = True
-        set_human_best(self.json_path, human_best=True)
-        result = unmark_best(self.rec)
-        self.assertTrue(result)
-        self.assertFalse(self.rec.get(HUMAN_BEST_FIELD))
-        data = json.loads(self.json_path.read_text())
-        self.assertNotIn(HUMAN_BEST_FIELD, data)
-
-    def test_returns_false_when_not_marked(self):
-        result = unmark_best(self.rec)
-        self.assertFalse(result)
-
-    def test_in_memory_cleared(self):
-        self.rec[HUMAN_BEST_FIELD] = True
-        set_human_best(self.json_path, human_best=True)
-        unmark_best(self.rec)
-        self.assertNotIn(HUMAN_BEST_FIELD, self.rec)
-
-
-# ---------------------------------------------------------------------------
-# find_best_in_records
-# ---------------------------------------------------------------------------
-
 class TestFindBestInRecords(unittest.TestCase):
     def test_returns_index_of_best(self):
         recs = [{}, {HUMAN_BEST_FIELD: True}, {}]
@@ -300,48 +54,141 @@ class TestFindBestInRecords(unittest.TestCase):
         self.assertEqual(find_best_in_records([]), -1)
 
 
-# ---------------------------------------------------------------------------
-# Persistence round-trip via scan_catalog
-# ---------------------------------------------------------------------------
+def test_best_round_trip_preserves_canonical_pixels_and_batch_selection(writable, monkeypatch):
+    from services.engraving_batch import scan_best_silhouettes
+    from services import illustration_index
 
-class TestPersistenceRoundTrip(unittest.TestCase):
-    """Verify that human_best survives a full scan_catalog re-load."""
+    project, registry, instance, content, image = writable
+    second = ResourceStore(project, registry, approved=True).register_extractions(
+        [{**content, "registration_key": "2" * 64}])[0][1]
+    for identity in (instance, second):
+        publish_resource(project, registry, identity, "silhouettes",
+                         {**content, "instance_id": identity}, image, approved=True)
+    records = indexed_publications(project, "silhouettes", "movie", registry=registry)
+    invalidations = []
+    monkeypatch.setattr(illustration_index, "invalidate_index",
+                        lambda _p, kind, media: invalidations.append((kind, media)))
+    monkeypatch.setattr(illustration_index, "rebuild_index",
+                        lambda *a, **k: pytest.fail("Selection rebuilt an index"))
+    context = {"project_path": project, "approved": True}
+    for record in records:
+        assert mark_best(record, records, **context)
+        current = resolve_silhouette(project, record["instance_id"], registry=registry)
+        assert current["record"]["human_best"] is True
+        assert current["image"].read_bytes() == image.read_bytes()
+        assert current["revision"] == record["location_revision"] == 2
+    assert len(scan_best_silhouettes(project)) == 2
+    assert unmark_best(records[0], **context)
+    current = resolve_silhouette(project, records[0]["instance_id"], registry=registry)
+    assert "human_best" not in current["record"]
+    assert current["record"].get("assignment") == content.get("assignment")
+    assert current["image"].read_bytes() == image.read_bytes()
+    assert current["revision"] == records[0]["location_revision"] == 3
+    assert [item["meta"]["instance_id"] for item in scan_best_silhouettes(project)] == [second]
+    assert invalidations == [("silhouettes", "movie")] * 3
 
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.tmp = Path(self._tmp.name)
-        # Build a minimal catalog structure
-        self.catalog_dir = self.tmp / "data" / "silhouettes" / "catalog" / "movie"
-        self.label_dir = self.catalog_dir / "Test Film (1934) {tmdb-000001}" / "horse"
-        self.json_paths = [_make_catalog_entry(self.label_dir, i) for i in range(1, 4)]
 
-    def tearDown(self):
-        self._tmp.cleanup()
+def test_best_refuses_unapproved_or_stale_edits_without_mutating_record(writable):
+    project, registry, instance, content, image = writable
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    record = indexed_publications(project, "silhouettes", "movie")[0]
+    with pytest.raises(ValueError, match="approval"):
+        mark_best(record, project_path=project)
+    assert "human_best" not in record
+    stale = dict(record)
+    mark_best(record, project_path=project, approved=True)
+    with pytest.raises(ValueError, match="revision"):
+        mark_best(stale, project_path=project, approved=True)
+    assert "human_best" not in stale
+    assert resolve_silhouette(project, instance)["record"]["human_best"]
 
-    def test_scan_catalog_includes_human_best(self):
-        # Mark object_0002 as best
-        set_human_best(self.json_paths[1], human_best=True)
 
-        from services.silhouette_catalog import scan_catalog
-        records = scan_catalog(str(self.tmp), media_type="movie")
+def test_selection_guard_refuses_other_metadata_changes(writable):
+    project, registry, instance, content, image = writable
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    with pytest.raises(ValueError, match="Selection commit"):
+        publish_resource(project, registry, instance, "silhouettes",
+                         {**content, "human_best": True, "confidence": 0.1}, image,
+                         expected_revision=1, approved=True, _selection_only=True)
+    assert resolve_silhouette(project, instance)["record"] == content
 
-        best_recs = [r for r in records if r.get(HUMAN_BEST_FIELD)]
-        self.assertEqual(len(best_recs), 1)
-        self.assertEqual(Path(best_recs[0]["path"]).name, "object_0002.json")
 
-    def test_find_best_after_scan(self):
-        set_human_best(self.json_paths[2], human_best=True)
+def test_engraving_selection_is_not_review_or_source_best(writable):
+    project, registry, instance, _, image = writable
+    draft = _engraving_draft(writable)
+    publish_resource(project, registry, instance, "engravings", draft, image, mode="frame", approved=True)
+    record = indexed_publications(project, "engravings", "movie")[0]
+    before = resolve_engraving(project, instance)["record"]
+    mark_best(record, project_path=project, approved=True)
+    selected = resolve_engraving(project, instance)
+    assert selected["record"] == {**before, "human_best": True}
+    assert selected["image"].read_bytes() == image.read_bytes()
+    assert "human_best" not in resolve_silhouette(project, instance)["record"]
+    unmark_best(record, project_path=project, approved=True)
+    assert resolve_engraving(project, instance)["record"] == before
+    revision = resolve_engraving(project, instance)["revision"]
+    source = indexed_publications(project, "silhouettes", "movie")[0]
+    mark_best(source, project_path=project, approved=True)
+    assert resolve_engraving(project, instance)["revision"] == revision
+    assert resolve_engraving(project, instance)["record"] == before
 
-        from services.silhouette_catalog import scan_catalog
-        records = scan_catalog(str(self.tmp), media_type="movie")
-        idx = find_best_in_records(records)
-        self.assertNotEqual(idx, -1)
-        self.assertEqual(Path(records[idx]["path"]).name, "object_0003.json")
 
-    def test_unmark_then_rescan_has_no_best(self):
-        set_human_best(self.json_paths[0], human_best=True)
-        set_human_best(self.json_paths[0], human_best=False)
+def test_best_rejects_an_unregistered_copy(writable):
+    project, registry, instance, content, image = writable
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    copy = project / "copy.json"
+    copy.write_text(json.dumps(content))
+    with pytest.raises(ValueError, match="exact committed"):
+        set_human_best(copy, project_path=project, approved=True)
 
-        from services.silhouette_catalog import scan_catalog
-        records = scan_catalog(str(self.tmp), media_type="movie")
-        self.assertEqual(find_best_in_records(records), -1)
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_best_filter_is_maintained_incrementally_without_collection_scan(writable, monkeypatch, stale):
+    from services.illustration_index import rebuild_index, query_page, load_index
+    from services import resource_resolution, illustration_index
+
+    project, registry, instance, content, image = writable
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    record = indexed_publications(project, "silhouettes", "movie")[0]
+    rebuild_index(project, "silhouettes", "movie")
+    if stale:
+        illustration_index.invalidate_index(project, "silhouettes", "movie")
+    publications = resource_resolution.indexed_publications
+    def exact_instance(*args, **kwargs):
+        assert kwargs["instance_id"] == instance
+        return publications(*args, **kwargs)
+
+    monkeypatch.setattr(resource_resolution, "indexed_publications", exact_instance)
+    monkeypatch.setattr(illustration_index, "rebuild_index",
+                        lambda *a, **k: pytest.fail("Best edit rebuilt collection"))
+    mark_best(record, project_path=project, approved=True)
+    expected_status = "stale" if stale else "ready"
+    assert load_index(project, "silhouettes", "movie")["status"] == expected_status
+    selected = query_page(project, "silhouettes", "movie", human_best=True)
+    assert selected["total"] == 1 and selected["records"][0]["human_best"]
+    unmark_best(record, project_path=project, approved=True)
+    assert load_index(project, "silhouettes", "movie")["status"] == expected_status
+    assert query_page(project, "silhouettes", "movie", human_best=True)["total"] == 0
+
+
+def test_best_index_failure_recovers_committed_selection_without_rebuild(writable, monkeypatch):
+    from services import illustration_index
+    from services.resource_publication import recover_publication
+    from test_resource_storage import pending_id
+
+    project, registry, instance, content, image = writable
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    illustration_index.rebuild_index(project, "silhouettes", "movie")
+    record = indexed_publications(project, "silhouettes", "movie")[0]
+    def fail_index(*args):
+        raise OSError("fixture selection index failure")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(illustration_index, "_insert_records", fail_index)
+        with pytest.raises(OSError, match="fixture selection index failure"):
+            mark_best(record, project_path=project, approved=True)
+    operation = pending_id(registry)
+    recover_publication(project, registry, operation, approved=True)
+    assert resolve_silhouette(project, instance)["record"]["human_best"]
+    result = illustration_index.query_page(project, "silhouettes", "movie", human_best=True)
+    assert result["total"] == 1 and result["records"][0]["human_best"]

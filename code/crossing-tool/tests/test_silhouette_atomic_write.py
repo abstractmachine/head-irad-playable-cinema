@@ -26,6 +26,16 @@ from services.silhouette_catalog import scan_catalog
 from services.silhouette_curation import set_human_best
 from services.silhouette_scoring import compute_scores_for_catalog
 from services.silhouette_semantics import enrich_catalog
+from test_resource_storage import writable
+
+
+@pytest.fixture
+def best_resource(writable):
+    from services.resource_publication import publish_resource
+    from services.resource_resolution import resolve_silhouette
+    project, registry, instance, content, image = writable
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    return project, resolve_silhouette(project, instance)["metadata"]
 
 
 def _make_catalog_entry(project_path, media_type, filename_stem, label, index, extra=None):
@@ -97,25 +107,25 @@ def _no_real_clip_model(monkeypatch):
 
 
 class TestSetHumanBest:
-    def test_round_trip(self, tmp_path):
-        json_path = _make_catalog_entry(tmp_path, "movie", "Film", "horse", 1)
-        set_human_best(json_path, human_best=True)
+    def test_round_trip(self, best_resource):
+        project, json_path = best_resource
+        set_human_best(json_path, project_path=project, approved=True)
         assert json.loads(json_path.read_text(encoding="utf-8"))["human_best"] is True
 
-    def test_false_removes_field_rather_than_setting_false(self, tmp_path):
-        json_path = _make_catalog_entry(tmp_path, "movie", "Film", "horse", 1)
-        set_human_best(json_path, human_best=True)
-        set_human_best(json_path, human_best=False)
+    def test_false_removes_field_rather_than_setting_false(self, best_resource):
+        project, json_path = best_resource
+        set_human_best(json_path, project_path=project, approved=True)
+        set_human_best(json_path, project_path=project, approved=True, human_best=False)
         assert "human_best" not in json.loads(json_path.read_text(encoding="utf-8"))
 
-    def test_no_temp_file_left_behind(self, tmp_path):
-        json_path = _make_catalog_entry(tmp_path, "movie", "Film", "horse", 1)
-        set_human_best(json_path, human_best=True)
+    def test_no_temp_file_left_behind(self, best_resource):
+        project, json_path = best_resource
+        set_human_best(json_path, project_path=project, approved=True)
         leftovers = [p for p in json_path.parent.iterdir() if p.suffix not in (".json", ".png")]
         assert leftovers == []
 
-    def test_cleans_up_and_preserves_original_on_failure(self, tmp_path, monkeypatch):
-        json_path = _make_catalog_entry(tmp_path, "movie", "Film", "horse", 1)
+    def test_cleans_up_and_preserves_original_on_failure(self, best_resource, monkeypatch):
+        project, json_path = best_resource
         original = json_path.read_text(encoding="utf-8")
 
         def _boom(*args, **kwargs):
@@ -123,7 +133,7 @@ class TestSetHumanBest:
 
         monkeypatch.setattr("data.annotate.os.replace", _boom)
         with pytest.raises(OSError):
-            set_human_best(json_path, human_best=True)
+            set_human_best(json_path, project_path=project, approved=True)
 
         assert json_path.read_text(encoding="utf-8") == original
         leftovers = [p for p in json_path.parent.iterdir() if p.suffix not in (".json", ".png")]
@@ -232,7 +242,3 @@ class TestScanCatalogStillWorksAfterAllWrites:
         rec = records[0]
         assert rec["usefulness_score"] is not None
         assert rec["semantic_version"] == "1"
-
-        set_human_best(rec["path"], human_best=True)
-        records = scan_catalog(str(tmp_path), media_type="movie")
-        assert records[0]["human_best"] is True

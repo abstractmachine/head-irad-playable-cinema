@@ -72,11 +72,23 @@ crossing index process --all --media gameplay
 For vocabulary changes, use `crossing index vocabulary --all --force`.
 The Vocabulary DATAVIS orders its fields by indexed term count, largest first.
 
-After silhouette or engraving catalog changes, rebuild both media indexes:
+Engraving linking/removal maintains the corresponding SQLite rows and count at
+the canonical write boundary. Replacing a linked mode, reviewing it or toggling
+Selected does not add another engraving; unlinked experimental runs do not count.
+Project reloads its existing index-backed column worker when shown/reactivated,
+so returning from Illustration picks up these changes without rebuilding corpus
+statistics.
+
+Silhouette changes still use explicit refresh. To repair an already stale
+engraving index, select only that family/media rather than rebuilding silhouettes:
 
 ```bash
-crossing index illustration --media both
+crossing index illustration --media movie --kind engravings
 ```
+
+Use `--kind silhouettes` for silhouettes and `--media both` when both movie and
+gameplay need that family's refresh. Illustration's Rebuild Index button uses
+the active tab's family.
 
 Same-schema stale Illustration indexes keep displaying their last indexed field
 values while the count row says `INDEX STALE` on an orange background. Missing, malformed, or

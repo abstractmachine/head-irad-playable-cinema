@@ -7,6 +7,7 @@ small files on every visualizer launch.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
 import os
@@ -186,33 +187,49 @@ def _load_index_all_media(project_path: str | Path, source: str) -> dict:
 def rebuild_index(project_path: str | Path, source: str, media_type: str, *, registry=None) -> dict:
     """Rebuild one source index from canonical sidecars."""
     from data.annotate import load_shot_type_lookup
+    from data.resource_storage import registry_lock
+
     project = Path(project_path)
-    shot_type_lookup, lookup_stats = load_shot_type_lookup(str(project), media_type, **{'registry': registry} if registry is not None else {})
-    kwargs = {'registry': registry}
-    return _rebuild_index(project, source, media_type, shot_type_lookup, lookup_stats, **kwargs)
+    with registry_lock(project, registry) if registry is not None else nullcontext():
+        revision = _read_revision(project, source, media_type)
+        records = None
+        scope = {}
+        if source == "engravings":
+            from services.resource_resolution import indexed_publications
+            records = indexed_publications(project, source, media_type, registry=registry)
+            scope["filenames"] = {record["filename"] for record in records}
+        shot_type_lookup, lookup_stats = load_shot_type_lookup(
+            str(project), media_type, registry=registry, **scope,
+        )
+        return _rebuild_index(project, source, media_type, shot_type_lookup, lookup_stats,
+                              records=records, revision=revision, registry=registry)
 
 
 @project_operation
 def rebuild_all(project_path: str | Path, media_type: str, *, registry=None) -> dict:
     """Rebuild both source indexes from one shared annotation type lookup."""
     from data.annotate import load_shot_type_lookup
+    from data.resource_storage import registry_lock
 
     project = Path(project_path)
-    shot_type_lookup, lookup_stats = load_shot_type_lookup(str(project), media_type, **({"registry": registry} if registry is not None else {}))
-    return {
-        source: _rebuild_index(project, source, media_type, shot_type_lookup, lookup_stats, **({"registry": registry} if registry is not None else {}))
-        for source in SOURCES
-    }
+    with registry_lock(project, registry) if registry is not None else nullcontext():
+        shot_type_lookup, lookup_stats = load_shot_type_lookup(str(project), media_type, registry=registry)
+        return {
+            source: _rebuild_index(project, source, media_type, shot_type_lookup, lookup_stats, registry=registry)
+            for source in SOURCES
+        }
 
 
-def _rebuild_index(project: Path, source: str, media_type: str, shot_type_lookup: dict[tuple[str, str], str], lookup_stats: dict[str, int], *, registry=None) -> dict:
+def _rebuild_index(project: Path, source: str, media_type: str, shot_type_lookup: dict[tuple[str, str], str], lookup_stats: dict[str, int], *, registry=None, records=None, revision=None) -> dict:
     """Build one index using a precomputed canonical shot-type lookup."""
     _validate_source(source)
-    revision = _read_revision(project, source, media_type)
+    if revision is None:
+        revision = _read_revision(project, source, media_type)
     if registry is None:
         raise ValueError('Illustration indexing requires a canonical registry')
     from services.resource_resolution import indexed_publications
-    records = indexed_publications(project, source, media_type, registry=registry)
+    if records is None:
+        records = indexed_publications(project, source, media_type, registry=registry)
     _apply_shot_types(records, shot_type_lookup)
     if revision != _read_revision(project, source, media_type):
         return {'status': 'stale', 'count': 0}
@@ -222,15 +239,7 @@ def _rebuild_index(project: Path, source: str, media_type: str, shot_type_lookup
     try:
         with sqlite3.connect(temporary) as connection:
             _create_schema(connection)
-            connection.executemany("""
-                INSERT INTO records (
-                    title, field, initial, label, shot_type, mode, object_id, assignment_state, human_best,
-                    confidence_score, usefulness_score, engraving_score,
-                    fullness_score, size_score, completeness_score,
-                    isolation_score, semantic_label_score, semantic_field_score,
-                    engraved_score, payload
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (_record_row(project, record) for record in records))
+            _insert_records(connection, project, records)
             meta = {'schema_version': str(INDEX_SCHEMA_VERSION), 'source': source, 'media_type': media_type, 'revision': revision, 'generated_at': datetime.now(timezone.utc).isoformat(), 'record_count': str(len(records))}
             connection.executemany('INSERT INTO meta (key, value) VALUES (?, ?)', meta.items())
             connection.commit()
@@ -240,6 +249,79 @@ def _rebuild_index(project: Path, source: str, media_type: str, shot_type_lookup
     for obsolete in _obsolete_index_paths(project, source, media_type):
         obsolete.unlink(missing_ok=True)
     return {'status': 'ready', 'count': len(records), 'path': path, 'shot_type_lookup': dict(lookup_stats)}
+
+
+@project_operation
+def update_engraving_index(project_path, media_type, instance_id, *, registry=None):
+    """Refresh one committed relationship at the publication/removal boundary."""
+    return update_resource_index(project_path, "engravings", media_type, instance_id, registry=registry)
+
+
+@project_operation
+def update_resource_index(project_path, source, media_type, instance_id, *, registry=None):
+    """Maintain one instance using the existing family index and revision evidence."""
+    from data.annotate import load_shot_type_lookup
+    from services.resource_resolution import indexed_publications
+
+    project = Path(project_path)
+    status = load_index(project, source, media_type)
+    invalidate_index(project, source, media_type)
+    if not status.get("usable"):
+        if source == "silhouettes":
+            return
+        result = rebuild_index(project, source, media_type, registry=registry)
+        if result["status"] != "ready":
+            raise ValueError("Engraving index changed during publication refresh")
+        return
+    records = indexed_publications(
+        project, source, media_type, registry=registry, instance_id=instance_id,
+    )
+    lookup, _ = load_shot_type_lookup(
+        str(project), media_type, registry=registry,
+        filenames={record["filename"] for record in records},
+    )
+    _apply_shot_types(records, lookup)
+    path = index_path(project, source, media_type)
+    with sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True) as connection:
+        connection.execute("PRAGMA journal_mode=DELETE")
+        connection.execute("PRAGMA synchronous=FULL")
+        connection.execute("BEGIN IMMEDIATE")
+        removed = 0
+        if source == "silhouettes":
+            for record in records:
+                scope = _record_row(project, record)[:4]
+                removed += connection.execute(
+                    "DELETE FROM records WHERE title=? AND field=? AND initial=? AND label=? AND object_id=?",
+                    (*scope, instance_id),
+                ).rowcount
+        else:
+            removed = connection.execute("DELETE FROM records WHERE object_id=?", (instance_id,)).rowcount
+        _insert_records(connection, project, records)
+        connection.execute(
+            "UPDATE meta SET value=CAST(value AS INTEGER)+? WHERE key='record_count'",
+            (len(records) - removed,),
+        )
+        connection.execute(
+            "UPDATE meta SET value=? WHERE key='generated_at'",
+            (datetime.now(timezone.utc).isoformat(),),
+        )
+        if status["status"] == "ready":
+            connection.execute(
+                "UPDATE meta SET value=? WHERE key='revision'",
+                (_read_revision(project, source, media_type),),
+            )
+
+
+def _insert_records(connection, project, records):
+    connection.executemany("""
+        INSERT INTO records (
+            title, field, initial, label, shot_type, mode, object_id, assignment_state, human_best,
+            confidence_score, usefulness_score, engraving_score,
+            fullness_score, size_score, completeness_score,
+            isolation_score, semantic_label_score, semantic_field_score,
+            engraved_score, payload
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (_record_row(project, record) for record in records))
 
 
 @project_operation
