@@ -199,6 +199,60 @@ no fringe investigation or generation was repeated. Syntax and whitespace checks
 passed. No production reads or writes, inference, registry/index work, new
 dependencies, services, controls or automatic commit.
 
+### E3.4 — Reprocess retained local engravings without inference
+
+`engraving reprocess --source ENGRAVING_JSON` (or the existing instance-ID/mode
+selectors) now authenticates the currently linked local run and its retained raw
+engraving. It calls the existing alpha finishing pipeline and final validator,
+then retains a new immutable local run. `--link` replaces the current link using
+the loaded revision CAS and existing incremental index maintenance. Both paths
+require `--approved-resource-edit`; current alpha/validation settings accept the
+existing `--config` overlay. Original model provenance, prompts, seed, source
+relationships and immutable artifacts are preserved. Reprocessing provenance
+records the parent run, raw checksum, finishing settings/counts and validation.
+Missing raw data is an explicit failure; rejected results are retained but never
+linked. No model initialization or inference path is called.
+
+Shared run-linking now reuses exact run/manifest authentication. Replacement
+also preserves an absent Selected marker instead of inadvertently inheriting
+the source silhouette's Best marker. Ready engraving indexes update only the
+affected instance; linked counts do not increase and unlinked runs do not alter
+the browser index. CLI documentation includes exact Bird and cowboy-hat recipes.
+
+Verification: **54 focused tests passed**, with 23 subtests, covering reprocessing,
+alpha/config contracts, existing local/OpenAI linking and interrupted-run
+recovery. Reprocessing fixtures cover both retained evidence-mask names, both
+source selectors, selected/unselected links, once-only finishing/validation,
+repeatability (including reprocessing a replacement), no model/evidence assembly,
+unchanged raw and original runs, disabled finishing, missing/corrupt raw,
+rejected validation, CAS/approval/source guards and incremental index/counts.
+Syntax and whitespace checks passed. No production access or modifications,
+inference, model downloads, corpus traversal, full index rebuild or commit.
+
+### E3.4b — Project statistics dependency scope
+
+Project's cached Shots/shot-type column now checks committed annotation JSON and
+annotated-media membership independently of aggregate statistics freshness.
+Vocabulary consumes its independently validated persisted index and indexed count,
+even without aggregate statistics. Silhouette and engraving index consumption is
+unchanged. Full corpus-statistics freshness retains its broader dependencies.
+
+Explicit statistics publication records named evidence alongside the existing
+fingerprint, preserving the existing fingerprint byte order and schema. The same
+comparison supplies `index stats --verbose`, stale `--json` output and the existing
+Project stale-label tooltip. Older aggregate snapshots report unavailable
+historical component values rather than fabricated differences; their Shots
+checks conservatively use the saved broader annotation token until an explicit
+refresh. No automatic refresh or new invalidation mechanism is introduced.
+
+The engineering guide now distinguishes content revision from count revision.
+Verification: **68 focused tests passed**, covering unrelated Illustration and
+unchanged vocabulary rebuilds, actual linked engraving replacement, annotation
+and embedding dependency separation, stale vocabulary, older snapshots and
+shared verbose/JSON/tooltip diagnostics. Syntax and whitespace checks passed.
+Temporary canonical fixtures only; no production inspection, index rebuilding,
+statistics refresh, inference or commit.
+
 IDs below follow the latest agreed roadmap; earlier conversations grouped navigation/naming together as V1 and used different performance IDs. Use task names as well as IDs.
 
 | ID | Assignment | State |

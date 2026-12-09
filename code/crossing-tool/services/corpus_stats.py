@@ -514,6 +514,8 @@ class ProjectColumn:
     ``"ready"``/``"loading"`` columns, and for a bare/unspecified
     unavailable state.
 
+    ``message`` carries service-provided stale-state evidence for tooltips.
+
     ``datavis`` is a small, renderer-agnostic dict describing what (if
     anything) the column's DATAVIS region should draw. Movies and Gameplay
     use ``{"kind": "media_items", "count": int, "items": [...]}``; Shots uses
@@ -529,6 +531,7 @@ class ProjectColumn:
     datavis: dict[str, Any]
     state: str = "ready"
     reason: Optional[str] = None
+    message: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -577,33 +580,66 @@ def load_cached_corpus_stats(project_path: str, *, registry=None) -> Optional[di
     return stats if isinstance(stats, dict) else None
 
 
-def _annotations_fingerprint(project_path: str, *, registry=None, _context_token=None) -> str:
+def _stats_dependencies(project_path: str, *, registry=None, _context_token=None) -> dict[str, str]:
     """Committed source dependencies plus persisted-index and metadata stamps."""
-    import hashlib
-    digest = hashlib.md5()
     from data.resource_locations import annotation_context_token
     token = _context_token if _context_token is not None else annotation_context_token(project_path, registry, suffixes=_STATS_ANNOTATION_SUFFIXES)
     if token is not None:
-        digest.update(token.encode())
+        dependencies = {"annotation_context": token}
         for scope in ('movie', 'gameplay'):
             metadata = Path(project_path) / 'data' / 'metadata' / f'{scope}.json'
             if metadata.exists():
                 stamp = metadata.stat()
-                digest.update(f'{scope}:{stamp.st_mtime_ns}:{stamp.st_size}'.encode())
+                dependencies[f"metadata.{scope}"] = f'{scope}:{stamp.st_mtime_ns}:{stamp.st_size}'
         from services.vocabulary_index import _readable_vocab_path
         vocabulary = _readable_vocab_path(project_path, 'movie')
         if vocabulary.exists():
             stamp = vocabulary.stat()
-            digest.update(f'{stamp.st_mtime_ns}:{stamp.st_size}'.encode())
+            dependencies["vocabulary.movie"] = f'{stamp.st_mtime_ns}:{stamp.st_size}'
         from services.illustration_index import index_path, _read_revision
         for scope in ('movie', 'gameplay'):
             illustration = index_path(project_path, 'silhouettes', scope)
-            digest.update(f"{scope}:{_read_revision(project_path, 'silhouettes', scope)}".encode())
+            dependencies[f"silhouettes.{scope}.revision"] = f"{scope}:{_read_revision(project_path, 'silhouettes', scope)}"
             if illustration.exists():
                 stamp = illustration.stat()
-                digest.update(f'{stamp.st_mtime_ns}:{stamp.st_size}'.encode())
-        return digest.hexdigest()
+                dependencies[f"silhouettes.{scope}.index"] = f'{stamp.st_mtime_ns}:{stamp.st_size}'
+        return dependencies
     raise ValueError('Statistics freshness requires a canonical registry')
+
+
+def _annotations_fingerprint(project_path: str, *, registry=None, _context_token=None, _dependencies=None) -> str:
+    import hashlib
+    dependencies = _dependencies if _dependencies is not None else _stats_dependencies(
+        project_path, registry=registry, _context_token=_context_token,
+    )
+    # Keep the existing byte order so older snapshots remain comparable.
+    return hashlib.md5("".join(dependencies.values()).encode()).hexdigest()
+
+
+def _stats_dependency_changes(saved: dict, current: dict) -> list[dict[str, Any]]:
+    return [
+        {"dependency": name, "saved": saved.get(name), "current": current.get(name)}
+        for name in sorted(saved.keys() | current.keys())
+        if saved.get(name) != current.get(name)
+    ]
+
+
+def _stale_stats(stats: dict, changes: list[dict[str, Any]], *, historical: bool = True) -> dict[str, Any]:
+    messages = [
+        f"{item['dependency']}: {item['saved']} -> {item['current']}"
+        for item in changes
+    ]
+    if not historical:
+        messages.append("Aggregate dependency fingerprint changed; historical component values are unavailable.")
+    elif not messages:
+        messages.append("Aggregate dependency fingerprint changed.")
+    return {
+        "state": "stale", "stats": stats,
+        "reason": "annotation_context_changed" if any(
+            item["dependency"] == "annotation_context" for item in changes
+        ) else "dependencies_changed",
+        "dependency_changes": changes, "message": "\n".join(messages),
+    }
 
 
 @project_operation
@@ -620,9 +656,11 @@ def refresh_corpus_stats_cache(project_path: str, *, registry=None) -> dict[str,
     from data.resource_locations import annotation_context_token
     context = {'registry': registry} if registry is not None else {}
     token = annotation_context_token(project_path, registry, suffixes=_STATS_ANNOTATION_SUFFIXES)
-    fingerprint = _annotations_fingerprint(project_path, _context_token=token, **context)
+    dependencies = _stats_dependencies(project_path, _context_token=token, **context)
+    fingerprint = _annotations_fingerprint(project_path, _dependencies=dependencies)
+    shot_token = annotation_context_token(project_path, registry, suffixes=(".annotations.json",))
     stats = get_corpus_stats(project_path, **context)
-    payload = {'schema_version': CORPUS_STATS_SCHEMA_VERSION, 'generated_at': datetime.now(timezone.utc).isoformat(), 'annotations_fingerprint': fingerprint, 'annotation_context': token, 'stats': stats}
+    payload = {'schema_version': CORPUS_STATS_SCHEMA_VERSION, 'generated_at': datetime.now(timezone.utc).isoformat(), 'annotations_fingerprint': fingerprint, 'dependencies': dependencies, 'annotation_context': token, 'shot_annotation_context': shot_token, 'stats': stats}
     path = corpus_stats_cache_path(project_path)
     if token != annotation_context_token(project_path, registry, suffixes=_STATS_ANNOTATION_SUFFIXES) or fingerprint != _annotations_fingerprint(project_path, _context_token=token, **context):
         raise ValueError('Source dependencies changed while computing corpus statistics')
@@ -632,11 +670,12 @@ def refresh_corpus_stats_cache(project_path: str, *, registry=None) -> dict[str,
 
 
 @project_operation
-def get_corpus_stats_state(project_path: Optional[str], *, registry=None) -> dict[str, Any]:
+def get_corpus_stats_state(project_path: Optional[str], *, registry=None, shots_only: bool = False) -> dict[str, Any]:
     """Return the corpus-stats cache's current read-only state.
 
-    Never recomputes anything — the only work here is a small JSON read plus
-    a cheap mtime/size fingerprint comparison (see `_annotations_fingerprint`).
+    Never recomputes anything. ``shots_only`` checks committed annotation JSON
+    dependencies, not embedding inventory or unrelated persisted indexes.
+    Older snapshots conservatively use their broader annotation token.
     One of:
 
       ``{"state": "missing"}``                  — no valid cache exists yet
@@ -657,17 +696,32 @@ def get_corpus_stats_state(project_path: Optional[str], *, registry=None) -> dic
     if not isinstance(stats, dict):
         return {"state": "missing"}
     from data.resource_locations import annotation_context_token
+    if shots_only:
+        scoped = "shot_annotation_context" in payload
+        token = annotation_context_token(
+            project_path, registry,
+            suffixes=(".annotations.json",) if scoped else _STATS_ANNOTATION_SUFFIXES,
+        )
+        if token is None:
+            raise ValueError("Statistics freshness requires a canonical registry")
+        changes = _stats_dependency_changes(
+            {"annotation_context": payload.get("shot_annotation_context" if scoped else "annotation_context")},
+            {"annotation_context": token},
+        )
+        return _stale_stats(stats, changes) if changes else {"state": "ready", "stats": stats}
     token = annotation_context_token(project_path, registry, suffixes=_STATS_ANNOTATION_SUFFIXES)
-    if payload.get("annotation_context") != token:
-        return {"state": "stale", "stats": stats, "reason": "annotation_context_changed"}
     try:
-        fingerprint = _annotations_fingerprint(project_path, registry=registry, _context_token=token)
+        dependencies = _stats_dependencies(project_path, registry=registry, _context_token=token)
+        fingerprint = _annotations_fingerprint(project_path, _dependencies=dependencies)
     except (ValueError, OSError) as exc:
         if registry is None:
             raise
-        return {"state": "stale", "stats": stats, "reason": str(exc)}
-    if payload.get("annotations_fingerprint") != fingerprint:
-        return {"state": "stale", "stats": stats}
+        return {"state": "stale", "stats": stats, "reason": str(exc), "message": str(exc)}
+    if payload.get("annotation_context") != token or payload.get("annotations_fingerprint") != fingerprint:
+        historical = isinstance(payload.get("dependencies"), dict)
+        saved = payload["dependencies"] if historical else {"annotation_context": payload.get("annotation_context")}
+        current = dependencies if historical else {"annotation_context": token}
+        return _stale_stats(stats, _stats_dependency_changes(saved, current), historical=historical)
     return {"state": "ready", "stats": stats}
 
 
@@ -682,14 +736,6 @@ _LIVE_COLUMN_TITLES: tuple[tuple[str, str], ...] = (
     ("gameplay", "Gameplay"),
     ("silhouettes", "Silhouettes"),
     ("engravings", "Engravings"),
-)
-
-# Columns sourced only from the persisted corpus-stats cache — never
-# recomputed here, per the "GUI opening -> READ CACHED STATS, never
-# RECALCULATE STATS" rule. (id, title, corpus_stats key)
-_CACHED_COLUMN_SPECS: tuple[tuple[str, str, str], ...] = (
-    ("shots", "Shots", "annotated_shots"),
-    ("vocabulary", "Vocabulary", "vocabulary_terms"),
 )
 
 # The fixed (id, title) pairs for all six V0 columns, in the display order
@@ -875,62 +921,53 @@ def get_live_project_columns(project_path: Optional[str]) -> list[ProjectColumn]
 
 @project_operation
 def get_cached_project_columns(project_path: Optional[str], *, registry=None) -> list[ProjectColumn]:
-    """Return the Shots/Vocabulary columns.
-
-    Sourced only from the persisted stats cache (see `get_corpus_stats_state`)
-    — never recomputed here. Columns come back ``state="unavailable"`` when
-    no cache exists yet, or ``state="stale"`` when the cache exists but the
-    annotation data it was computed from has changed since — never silently
-    triggering a rebuild in either case.
-    """
-    result = get_corpus_stats_state(project_path, registry=registry)
+    """Read Shots from scoped cached statistics and Vocabulary from its index."""
+    result = get_corpus_stats_state(project_path, registry=registry, shots_only=True)
     state = result["state"]
     if state == "missing":
-        return [
-            _make_column(col_id, title, None, state="unavailable", reason="corpus_stats_missing")
-            for col_id, title, _stat_key in _CACHED_COLUMN_SPECS
-        ]
-    if state == "stale":
-        return [
-            _make_column(col_id, title, None, state="stale", reason="corpus_stats_stale")
-            for col_id, title, _stat_key in _CACHED_COLUMN_SPECS
-        ]
-    stats = result["stats"]
-    columns = [
-        _make_column(col_id, title, stats.get(stat_key))
-        for col_id, title, stat_key in _CACHED_COLUMN_SPECS
-    ]
-    shots = columns[0]
-    try:
-        shots.datavis = _shot_types_datavis(stats)
-    except ValueError:
-        shots.count = None
-        shots.state = "stale"
-        shots.reason = "shot_type_stats_invalid"
+        shots = _make_column("shots", "Shots", None, state="unavailable", reason="corpus_stats_missing")
+    elif state == "stale":
+        shots = _make_column("shots", "Shots", None, state="stale", reason="corpus_stats_stale")
+        shots.message = result.get("message")
+    else:
+        stats = result["stats"]
+        shots = _make_column("shots", "Shots", stats.get("annotated_shots"))
+        try:
+            shots.datavis = _shot_types_datavis(stats)
+        except ValueError as exc:
+            shots.count = None
+            shots.state = "stale"
+            shots.reason = "shot_type_stats_invalid"
+            shots.message = str(exc)
 
-    vocabulary = columns[1]
-    if project_path and vocabulary.count is not None:
+    vocabulary = _make_column("vocabulary", "Vocabulary", None, reason="vocabulary_index_missing")
+    if project_path:
         try:
             from services.vocabulary_index import _compute_source_hash
             source_hash = _compute_source_hash(project_path, "movie", registry=registry)
             index = load_vocabulary_index(project_path, "movie", registry=registry, _source_hash=source_hash)
-            fields = get_vocabulary_field_counts(project_path, vocabulary.count, registry=registry, _index=index)
+            fields = get_vocabulary_field_counts(project_path, registry=registry, _index=index)
         except FileNotFoundError:
             vocabulary.count = None
             vocabulary.state = "unavailable"
             vocabulary.reason = "vocabulary_index_missing"
-        except ValueError:
+        except ValueError as exc:
             vocabulary.count = None
             vocabulary.state = "stale"
-            vocabulary.reason = "vocabulary_count_mismatch"
+            vocabulary.reason = "vocabulary_index_stale"
+            vocabulary.message = str(exc)
         else:
             if vocabulary_cache_is_stale(project_path, "movie", registry=registry, _index=index, _source_hash=source_hash):
                 vocabulary.count = None
                 vocabulary.state = "stale"
                 vocabulary.reason = "vocabulary_index_stale"
+                vocabulary.message = "Vocabulary annotation dependencies or normalization changed; rebuild the vocabulary index."
             else:
+                vocabulary.count = int(index["meta"]["total_tokens"])
+                vocabulary.state = "ready"
+                vocabulary.reason = None
                 vocabulary.datavis = {"kind": "vocabulary_fields", "fields": fields}
-    return columns
+    return [shots, vocabulary]
 
 
 def get_project_columns(project_path: Optional[str], *, registry=None) -> list[ProjectColumn]:

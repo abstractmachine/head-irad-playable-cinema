@@ -191,10 +191,18 @@ runs at a time. While it runs, the pressed button reads
 system's default text viewer, without silently falling back to a GUI-side
 annotation traversal.
 
-Statistics depend on Illustration index revisions as well as annotation/index
-state. Removing silhouettes and rebuilding Illustration can therefore stale the
-shared statistics cache; both Shots and Vocabulary report `STATS STALE` until it
-is refreshed. This does not itself mean that vocabulary needs rebuilding.
+The full statistics summary depends on Illustration revisions as well as
+annotation/index state. Project does not apply that aggregate gate to unrelated
+columns: Shots checks committed annotation JSON and annotated-media membership;
+Vocabulary reads its independently validated index and its own count. Silhouettes
+and Engravings retain their independent index consumption. An Illustration rebuild
+or engraving replacement therefore does not suppress valid Shots or Vocabulary.
+
+Hover a stale-state count label for the service's explanation. The same statistics
+comparison supplies `crossing index stats --verbose` and `--json` diagnostics.
+Older snapshots lack historical component values, so aggregate mismatches say so
+without guessing. Their Shots checks conservatively use the existing broader
+annotation token until an explicit statistics refresh records JSON-only evidence.
 
 ### Thumbnail colours and semantic palettes
 

@@ -171,6 +171,26 @@ def resume_registered_generation_run(project, registry, instance_id, provider, n
                                       reservation_token=row["reservation"])
 
 
+def read_generation_run(project, row):
+    """Authenticate one committed run and its exact retained artifact manifest."""
+    if row is None or row["state"] != "complete":
+        raise ValueError("Explicit selection requires an immutable completed generation run")
+    run_path = locations.project_file(project, row["run_path"])
+    if digest(run_path) != row["run_sha256"]:
+        raise ValueError("Selected run commitment changed")
+    payload = json.loads(run_path.read_text())
+    if payload.get("artifacts") != json.loads(row["manifest"]):
+        raise ValueError("Selected run artifact manifest changed")
+    artifacts = {}
+    for name, sha in payload["artifacts"].items():
+        locations.component(name)
+        path = locations.project_file(project, run_path.parent / name)
+        if digest(path) != sha:
+            raise ValueError(f"Selected run artifact checksum mismatch: {path}")
+        artifacts[name] = path
+    return run_path, payload, artifacts
+
+
 def publish_registered_engraving_run(project, registry, instance_id, provider, number, *, approved=False, expected_revision=0, interrupt=None):
     store = ResourceStore(project, registry, approved=approved)
     with store.transaction() as database:
@@ -178,12 +198,7 @@ def publish_registered_engraving_run(project, registry, instance_id, provider, n
         if row is not None and row["state"] == "prepared":
             resume_registered_generation_run(project, registry, instance_id, provider, number, approved=approved)
             row = database.execute("SELECT * FROM generation_runs WHERE instance_id=? AND provider=? AND number=?", (instance_id, provider, number)).fetchone()
-        if row is None or row["state"] != "complete":
-            raise ValueError("Explicit selection requires an immutable completed generation run")
-        run_path = locations.project_file(project, row["run_path"])
-        if digest(run_path) != row["run_sha256"]:
-            raise ValueError("Selected run commitment changed")
-        payload = json.loads(run_path.read_text())
+        run_path, payload, artifacts = read_generation_run(project, row)
         if payload.get("review_state") == "rejected":
             raise ValueError("Automatically rejected generation is not publishable")
         pending = database.execute("SELECT * FROM publication_operations WHERE kind NOT IN ('dirty-propagation','annotation-collection') AND state NOT IN ('finished','rolled_back')").fetchall()
@@ -206,10 +221,12 @@ def publish_registered_engraving_run(project, registry, instance_id, provider, n
             for key in ("assignment", "human_best", "source_validation"):
                 if key in current["record"]:
                     metadata[key] = current["record"][key]
+                elif key == "human_best":
+                    metadata.pop(key, None)
             if current["record"].get("reviewed_at") and current["record"].get("published_run") != metadata["published_run"]:
                 metadata["prior_review"] = {key: current["record"][key] for key in ("review_state", "reviewed_at", "published_run") if key in current["record"]}
                 metadata.pop("reviewed_at", None)
-        output = locations.project_file(project, run_path.parent / "result.png")
+        output = artifacts["result.png"]
         binding = locations.registered_instance(project, registry, instance_id)
         findings = validate_metadata(project, binding, metadata, "engravings", row["mode"])
         if findings["state"] not in ("valid", "historical"):

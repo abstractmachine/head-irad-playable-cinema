@@ -5303,9 +5303,11 @@ def _index_stats(args):
             sys.exit(1)
         if state == "stale":
             if output_json:
-                print(json.dumps({"state": "stale", "stats": result["stats"]}, indent=2, ensure_ascii=False))
+                print(json.dumps(result, indent=2, ensure_ascii=False))
             else:
                 print("Corpus statistics are stale.", file=sys.stderr)
+                if verbose and result.get("message"):
+                    print(result["message"], file=sys.stderr)
                 print("Rebuild statistics before using them.", file=sys.stderr)
             sys.exit(1)
         stats = result["stats"]
@@ -7092,6 +7094,8 @@ def cmd_engraving(args):
         _engraving_local_download(args)
     elif sub == "local-generate":
         _engraving_local_generate(args)
+    elif sub == "reprocess":
+        _engraving_reprocess(args)
     elif sub == "local-batch":
         _engraving_local_batch(args)
     elif sub == "list":
@@ -7412,6 +7416,26 @@ def _engraving_local_generate(args):
 
     _print_local_run(run, project_path)
     if run.get("status") == "rejected":
+        sys.exit(1)
+
+
+def _engraving_reprocess(args):
+    """Retain or link a newly finished local raw engraving, without inference."""
+    _require_path()
+    from services.engraving_local_pipeline import reprocess_one
+
+    try:
+        run = reprocess_one(
+            prefs.get("path"), args.source, instance_id=args.instance_id, mode=args.mode,
+            config=_local_engraving_config(args),
+            progress=(lambda message: print(message, flush=True)) if args.verbose else None,
+            **_registered_generation_context(args),
+        )
+    except (ValueError, KeyError, OSError) as exc:
+        print(f"✗ Engraving reprocessing failed: {exc}", file=sys.stderr)
+        sys.exit(1)
+    _print_local_run(run, prefs.get("path"))
+    if run["status"] == "rejected":
         sys.exit(1)
 
 
@@ -11855,6 +11879,23 @@ def build_parser(*, read_preferences=True):
                            help="Report evidence, model loading, stages and inference step progress")
     p_eng_lgen.set_defaults(func=cmd_engraving)
 
+    p_eng_reprocess = engraving_sub.add_parser(
+        "reprocess", help="Reapply alpha finishing to a retained local raw engraving without inference",
+    )
+    reprocess_source = p_eng_reprocess.add_mutually_exclusive_group(required=True)
+    reprocess_source.add_argument("--source", metavar="ENGRAVING_JSON", help="Exact linked engraving JSON")
+    reprocess_source.add_argument("--instance-id", help="Canonical source silhouette identity")
+    p_eng_reprocess.add_argument("--mode", choices=["isolated", "frame"], default=None,
+                                 help="Mode for --instance-id (default: frame); --source uses its stored mode")
+    p_eng_reprocess.add_argument("--config", metavar="JSON", help="Current alpha/validation config overlay")
+    p_eng_reprocess.add_argument("--link", dest="publish_selected", action="store_true",
+                                 help="Replace the loaded link with the reprocessed engraving")
+    p_eng_reprocess.add_argument("--expected-link-revision", "--expected-publication-revision",
+                                 dest="expected_publication_revision", type=int, default=None,
+                                 help="Optional expected CAS revision (default: revision loaded at start)")
+    p_eng_reprocess.add_argument("--verbose", "-v", action="store_true")
+    p_eng_reprocess.set_defaults(func=cmd_engraving)
+
     p_eng_lbatch = engraving_sub.add_parser(
         "local-batch",
         help="Convert all human-best silhouettes with the local model",
@@ -12192,12 +12233,12 @@ def build_parser(*, read_preferences=True):
     )
     p_sync_fv.set_defaults(func=cmd_sync)
 
-    for engraving_parser in (p_eng_lgen, p_eng_lbatch, p_eng_publish, p_eng_review):
+    for engraving_parser in (p_eng_lgen, p_eng_lbatch, p_eng_reprocess, p_eng_publish, p_eng_review):
         engraving_parser.add_argument("--approved-resource-edit", action="store_true",
                                       help="Approve controlled registered generation or publication")
         engraving_parser.require_any("approved_resource_edit",
                                       message="Controlled resource writes require --approved-resource-edit")
-    for engraving_parser in (p_eng_lgen, p_eng_lbatch, p_eng_publish):
+    for engraving_parser in (p_eng_lgen, p_eng_lbatch, p_eng_reprocess, p_eng_publish):
         engraving_parser.add_argument("--resource-registry", default=None, metavar="PATH",
                                       help="Committed resource registry (default: canonical project context)")
 

@@ -1029,6 +1029,7 @@ class _ProjectColumnWidget(QWidget):
         """Update this widget's displayed data for a refreshed ProjectColumn."""
         self.column = column
         self._header_label.setText(column.title.upper())
+        self._count_label.setToolTip(column.message or "")
         if column.state == "loading":
             self._loading_bar.start()
             self._count_label.setFont(self._ready_font)

@@ -1456,6 +1456,258 @@ def test_registered_local_actual_stages(request, monkeypatch, frame_mode, media_
     assert reviewed["image_bytes"] == current["image_bytes"]
 
 
+@pytest.fixture
+def local_reprocess_resource(writable, request):
+    from PIL import Image, ImageDraw
+    from services.engraving_local_alpha import postprocess_file
+    from services.resource_publication import complete_registered_engraving_run
+    project, registry, instance, content, source_image = writable
+    publish_resource(project, registry, instance, "silhouettes",
+                     {**content, "human_best": True}, source_image, approved=True)
+    source = resolve_silhouette(project, instance, registry=registry)
+    raw = project / "raw.png"
+    image = Image.new("RGB", (64, 64), "white")
+    ImageDraw.Draw(image).rectangle((16, 16, 47, 47), outline="black", width=4)
+    image.putpixel((16, 24), (120, 135, 150))
+    image.putpixel((8, 8), (0, 0, 0))
+    image.save(raw)
+    mask = project / "mask.png"
+    image = Image.new("L", (64, 64))
+    ImageDraw.Draw(image).rectangle((16, 16, 47, 47), fill=255)
+    image.save(mask)
+    final = project / "old-final.png"
+    postprocess_file(raw, final, max_island_area=0, boundary_unmatting=False)
+    provider = project / "provider.json"
+    provider.write_text(json.dumps({"evidence_review": {"reasons": ["fixture-review"]}}))
+    generation = {
+        "service": "qwen-local", "model": "fixture-qwen", "model_version": "fixture-v1",
+        "seed": 17, "prompt": "original repair and engrave prompts",
+        "parameters": {"config": {"repair": {"num_inference_steps": 30}}, "model": {"backend": "q8"}},
+        "software": {"python": "fixture-python"}, "created": "2026-09-21T00:00:00Z",
+    }
+    source_info = {"image_sha256": digest(source["image"]), "mask_association": "silhouette-alpha",
+                   "evidence": [{"media_id": "tmdb_1", "frame": 12, "image_sha256": digest(source_image)}]}
+    reservation = ResourceStore(project, registry, approved=True).reserve_generation_run(
+        instance, "objects", "field", "local", "frame",
+    )
+    run = complete_registered_engraving_run(
+        project, registry, reservation, generation, source_info,
+        {"result.png": final, "02-engraving-raw.png": raw,
+         "evidence-mask.png" if getattr(request, "param", False) else "mask.png": mask,
+         "provider-run.json": provider, "input.png": source["image"]},
+        approved=True, publish_selected=True,
+    )
+    return project, registry, instance, run
+
+
+def test_engraving_replacement_keeps_unrelated_project_statistics(local_reprocess_resource, monkeypatch):
+    from PIL import Image
+    from services import corpus_stats, vocabulary_index, illustration_index
+    project, registry, instance, _run = local_reprocess_resource
+    source_hash = vocabulary_index._compute_source_hash(project, "movie", registry=registry)
+    vocabulary_path = vocabulary_index._vocab_path(project, "movie")
+    vocabulary_path.parent.mkdir(parents=True, exist_ok=True)
+    vocabulary_path.write_text(json.dumps({
+        "meta": {"total_tokens": 1, "source_hash": source_hash,
+                 "canonicalization": vocabulary_index.CANONICALIZATION_VERSION},
+        "fields": {"objects": {"field": 1}},
+    }))
+    monkeypatch.setattr(corpus_stats, "get_corpus_stats", lambda *args, **kwargs: {
+        "annotated_shots": 1, "annotated_shot_types": [
+            {"name": "<untyped>", "count": 1, "synthetic": True},
+        ],
+    })
+    corpus_stats.refresh_corpus_stats_cache(project, registry=registry)
+    before = corpus_stats.get_cached_project_columns(project, registry=registry)
+    current = resolve_engraving(project, instance, registry=registry)
+    replacement = project / "replacement.png"
+    Image.new("RGBA", (16, 16), (0, 0, 0, 255)).save(replacement)
+    publish_resource(project, registry, instance, "engravings", current["record"], replacement,
+                     mode="frame", expected_revision=current["revision"], approved=True)
+    assert resolve_engraving(project, instance, registry=registry)["revision"] == current["revision"] + 1
+    assert illustration_index.load_index(project, "engravings", "movie")["count"] == 1
+    assert corpus_stats.get_corpus_stats_state(project, registry=registry)["state"] == "ready"
+    after = corpus_stats.get_cached_project_columns(project, registry=registry)
+    assert after == before
+    assert all(c.state == "ready" for c in after)
+
+
+@pytest.mark.parametrize("selected", [False, True])
+@pytest.mark.parametrize("identity_selector", [False, True])
+@pytest.mark.parametrize("local_reprocess_resource", [False, True], indirect=True)
+def test_local_reprocess_cli_is_deterministic_and_preserves_links(
+    local_reprocess_resource, monkeypatch, capsys, selected, identity_selector,
+):
+    import cli
+    import numpy as np
+    from PIL import Image
+    import services.engraving_local_alpha as alpha
+    import services.engraving_local_pipeline as pipeline
+    import services.engraving_local_model as model
+    import services.engraving_local_stages as stages
+    import services.engraving_local_validate as validation
+    import services.illustration_index as index
+    from services.silhouette_curation import set_human_best
+    from services.resource_publication import publish_registered_engraving_run
+    project, registry, instance, original_run = local_reprocess_resource
+    current = resolve_engraving(project, instance, registry=registry)
+    set_human_best(current["metadata"], project_path=project, human_best=selected, approved=True)
+    current = resolve_engraving(project, instance, registry=registry)
+    original_files = {path: path.read_bytes() for path in original_run["run"].parent.iterdir()}
+    before = (current["metadata"].read_bytes(), current["image"].read_bytes(), current["revision"])
+    def forbidden(*args, **kwargs):
+        pytest.fail("Reprocessing must not initialize a model, infer, assemble evidence or rebuild an index")
+    monkeypatch.setattr(model, "LocalEngravingModel", forbidden)
+    monkeypatch.setattr(pipeline, "_environment", forbidden)
+    monkeypatch.setattr(pipeline, "convert_one", forbidden)
+    monkeypatch.setattr(stages, "run_repair", forbidden)
+    monkeypatch.setattr(stages, "run_engrave", forbidden)
+    import services.engraving_local_evidence as evidence
+    monkeypatch.setattr(evidence, "assemble_evidence", forbidden)
+    monkeypatch.setattr(index, "rebuild_index", forbidden)
+    monkeypatch.setattr(index, "rebuild_all", forbidden)
+    calls = []
+    def track(module, name):
+        original = getattr(module, name)
+        def wrapper(*args, **kwargs):
+            calls.append(name)
+            return original(*args, **kwargs)
+        monkeypatch.setattr(module, name, wrapper)
+    for name in ("white_to_alpha", "remove_alpha_islands", "unmatte_exterior_boundary"):
+        track(alpha, name)
+    track(validation, "validate_result")
+    monkeypatch.setattr(cli, "_require_path", lambda: None)
+    monkeypatch.setattr(cli.prefs, "get", lambda key, *args: str(project) if key == "path" else (args[0] if args else None))
+    monkeypatch.setattr(cli.prefs, "set", lambda *args: None)
+    results = []
+    original = pipeline.reprocess_one
+    def capture(*args, **kwargs):
+        results.append(original(*args, **kwargs))
+        return results[-1]
+    monkeypatch.setattr(pipeline, "reprocess_one", capture)
+    selector = (["--instance-id", instance, "--mode", "frame"] if identity_selector
+                else ["--source", str(current["metadata"])])
+    arguments = ["engraving", "reprocess", *selector, "--approved-resource-edit", "--verbose"]
+    for link in (False, True):
+        args = cli.build_parser().parse_args(arguments + (["--link"] if link else []))
+        args.func(args)
+        result = results[-1]
+        assert result["status"] == "needs_review"
+        assert calls == ["white_to_alpha", "remove_alpha_islands",
+                         "unmatte_exterior_boundary", "validate_result"]
+        calls.clear()
+        retained = json.loads(result["registered_run"]["run"].read_text())
+        original_payload = json.loads(original_run["run"].read_text())
+        new_generation = retained["generation"]
+        processing = new_generation["parameters"].pop("reprocessing")
+        assert new_generation == original_payload["generation"]
+        assert retained["source"] == original_payload["source"]
+        assert processing["alpha"]["island_cleanup"]["removed_pixels"] == 1
+        assert processing["alpha"]["boundary_unmatting"]["changed_pixels"] > 0
+        assert processing["validation"]["evidence_review_reasons"] == ["fixture-review"]
+        if not link:
+            untouched = resolve_engraving(project, instance)
+            assert (untouched["metadata"].read_bytes(), untouched["image"].read_bytes(),
+                    untouched["revision"]) == before
+            assert index.load_index(project, "engravings", "movie")["status"] == "ready"
+            assert index.query_page(project, "engravings", "movie")["total"] == 1
+    assert "model" not in capsys.readouterr().out.lower()
+    with Image.open(results[0]["outputs"]["final_png"]) as first, Image.open(results[1]["outputs"]["final_png"]) as second:
+        np.testing.assert_array_equal(np.asarray(first), np.asarray(second))
+    linked = resolve_engraving(project, instance)
+    assert linked["record"].get("human_best", False) is selected
+    assert linked["record"]["source_instance_id"] == instance
+    assert linked["revision"] == before[2] + 1
+    assert linked["image"].read_bytes() != before[1]
+    page = index.query_page(project, "engravings", "movie")
+    assert page["total"] == 1
+    assert page["records"][0]["location_revision"] == linked["revision"]
+    assert page["records"][0].get("human_best", False) is selected
+    assert index.load_index(project, "engravings", "movie")["count"] == 1
+    assert all(path.read_bytes() == data for path, data in original_files.items())
+    # Reprocessing the replacement must still consume its retained raw, not RGBA.
+    again = original(project, instance_id=instance, approved=True)
+    with Image.open(again["outputs"]["final_png"]) as third, Image.open(results[0]["outputs"]["final_png"]) as first:
+        np.testing.assert_array_equal(np.asarray(third), np.asarray(first))
+    # The unlinked inspection run can still be explicitly linked using the same API.
+    publish_registered_engraving_run(
+        project, registry, instance, "local", results[0]["generation_run"]["number"],
+        approved=True, expected_revision=linked["revision"],
+    )
+    assert resolve_engraving(project, instance)["record"].get("human_best", False) is selected
+
+
+@pytest.mark.parametrize("failure", ["missing-raw", "changed-raw", "rejected", "stale-revision", "unapproved"])
+def test_local_reprocess_failures_preserve_link(local_reprocess_resource, monkeypatch, failure):
+    import services.engraving_local_pipeline as pipeline
+    import services.engraving_local_validate as validation
+    project, registry, instance, original = local_reprocess_resource
+    current = resolve_engraving(project, instance)
+    before = current["metadata"].read_bytes(), current["image"].read_bytes()
+    raw = original["run"].parent / "02-engraving-raw.png"
+    if failure == "missing-raw":
+        raw.unlink()
+    elif failure == "changed-raw":
+        raw.write_bytes(b"corrupt")
+    if failure == "rejected":
+        monkeypatch.setattr(validation, "validate_result", lambda *args: {"status": "rejected"})
+        result = pipeline.reprocess_one(project, instance_id=instance, approved=True, publish_selected=True)
+        assert result["status"] == "rejected"
+        assert "publication" not in result["registered_run"]
+    else:
+        with pytest.raises((ValueError, OSError)):
+            pipeline.reprocess_one(
+                project, instance_id=instance, approved=failure != "unapproved", publish_selected=True,
+                expected_revision=0 if failure == "stale-revision" else None,
+            )
+    after = resolve_engraving(project, instance)
+    assert (after["metadata"].read_bytes(), after["image"].read_bytes()) == before
+
+
+def test_local_reprocess_config_and_source_guards(local_reprocess_resource, tmp_path):
+    from services.engraving_local_config import resolve_config
+    from services.engraving_local_pipeline import reprocess_one
+    from services.resource_publication import complete_registered_engraving_run
+    project, registry, instance, original = local_reprocess_resource
+    current = resolve_engraving(project, instance)
+    config = resolve_config(overrides={"alpha": {"max_island_area": 0, "boundary_unmatting": False}})
+    result = reprocess_one(project, current["metadata"], config=config, approved=True)
+    assert result["reprocessing"]["alpha"]["island_cleanup"]["removed_pixels"] == 0
+    assert not result["reprocessing"]["alpha"]["boundary_unmatting"]["enabled"]
+    assert (original["run"].parent / "result.png").read_bytes() == (
+        result["registered_run"]["run"].parent / "result.png").read_bytes()
+    copied = tmp_path / "copied.json"
+    copied.write_bytes(current["metadata"].read_bytes())
+    with pytest.raises(ValueError, match="exact committed"):
+        reprocess_one(project, copied, approved=True)
+    with pytest.raises(ValueError, match="mode differs"):
+        reprocess_one(project, current["metadata"], mode="isolated", approved=True)
+    # A valid retained run without the raw artifact must not use its result PNG.
+    payload = json.loads(original["run"].read_text())
+    reservation = ResourceStore(project, registry, approved=True).reserve_generation_run(
+        instance, "objects", "field", "local", "frame",
+    )
+    complete_registered_engraving_run(
+        project, registry, reservation, payload["generation"], payload["source"],
+        {"result.png": original["run"].parent / "result.png"}, approved=True,
+        publish_selected=True, expected_revision=current["revision"],
+    )
+    with pytest.raises(ValueError, match="raw engraving.*unavailable"):
+        reprocess_one(project, instance_id=instance, approved=True)
+
+
+def test_local_reprocess_cli_requires_source_and_approval():
+    import cli
+    parser = cli.build_parser()
+    for arguments in (
+        ["engraving", "reprocess", "--approved-resource-edit"],
+        ["engraving", "reprocess", "--instance-id", "tmdb_1@f000010-f000020#0001"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(arguments)
+        assert exc.value.code == 2
+
+
 def test_registered_openai_failure_retains_number(writable, monkeypatch):
     import services.engraving_generate_openai as provider
     project, registry, instance, content, image = writable

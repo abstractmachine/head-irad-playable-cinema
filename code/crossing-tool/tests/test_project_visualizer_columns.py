@@ -546,7 +546,7 @@ def test_get_cached_project_columns_keeps_stale_vocabulary_distinct(tmp_path, mo
     )
 
 
-def test_get_cached_project_columns_surfaces_vocabulary_count_mismatch(tmp_path, monkeypatch):
+def test_get_cached_project_columns_uses_vocabulary_index_not_snapshot_count(tmp_path, monkeypatch):
     enroll(tmp_path, approved=True)
     monkeypatch.setattr(
         corpus_stats_mod, "get_corpus_stats_state",
@@ -565,13 +565,13 @@ def test_get_cached_project_columns_surfaces_vocabulary_count_mismatch(tmp_path,
             "fields": {"objects": {"chair": {}, "table": {}}},
         },
     )
+    monkeypatch.setattr(corpus_stats_mod, "vocabulary_cache_is_stale", lambda *args, **kwargs: False)
 
     columns = get_cached_project_columns(str(tmp_path))
 
-    assert columns[1].count is None
-    assert columns[1].state == "stale"
-    assert columns[1].reason == "vocabulary_count_mismatch"
-    assert columns[1].datavis == {"kind": "empty"}
+    assert columns[1].count == 2
+    assert columns[1].state == "ready"
+    assert columns[1].datavis["fields"] == [{"field": "objects", "count": 2}]
     assert (columns[0].id, columns[0].count) == ("shots", 0)
 
 
@@ -641,16 +641,18 @@ def test_vocabulary_field_counts_surface_total_discrepancy(tmp_path, monkeypatch
 
 
 def test_get_cached_project_columns_unavailable_without_cache(tmp_path, monkeypatch):
+    enroll(tmp_path, approved=True)
     monkeypatch.setattr(corpus_stats_mod, "get_corpus_stats_state", lambda p, **kwargs: {"state": "missing"})
 
     columns = get_cached_project_columns(str(tmp_path))
 
     assert all(c.count is None for c in columns)
     assert all(c.state == "unavailable" for c in columns)
-    assert all(c.reason == "corpus_stats_missing" for c in columns)
+    assert [c.reason for c in columns] == ["corpus_stats_missing", "vocabulary_index_missing"]
 
 
 def test_get_cached_project_columns_stale_without_recomputing(tmp_path, monkeypatch):
+    enroll(tmp_path, approved=True)
     monkeypatch.setattr(
         corpus_stats_mod, "get_corpus_stats_state",
         lambda p, **kwargs: {"state": "stale", "stats": {"vocabulary_terms": 1}},
@@ -659,8 +661,8 @@ def test_get_cached_project_columns_stale_without_recomputing(tmp_path, monkeypa
     columns = get_cached_project_columns(str(tmp_path))
 
     assert all(c.count is None for c in columns)
-    assert all(c.state == "stale" for c in columns)
-    assert all(c.reason == "corpus_stats_stale" for c in columns)
+    assert [c.state for c in columns] == ["stale", "unavailable"]
+    assert [c.reason for c in columns] == ["corpus_stats_stale", "vocabulary_index_missing"]
 
 
 # ---------------------------------------------------------------------------
@@ -696,6 +698,7 @@ def test_project_column_ids_and_titles_matches_get_project_columns_order():
 # ---------------------------------------------------------------------------
 
 def test_refresh_corpus_stats_cache_writes_and_load_reads_it_back(tmp_path, monkeypatch):
+    enroll(tmp_path, approved=True)
     fake_stats = {
         "movie_videos": 9,
         "annotated_shots": 5,
@@ -705,7 +708,7 @@ def test_refresh_corpus_stats_cache_writes_and_load_reads_it_back(tmp_path, monk
         ],
         "vocabulary_terms": 5,
     }
-    monkeypatch.setattr(corpus_stats_mod, "get_corpus_stats", lambda p: fake_stats)
+    monkeypatch.setattr(corpus_stats_mod, "get_corpus_stats", lambda p, **kwargs: fake_stats)
 
     result = refresh_corpus_stats_cache(str(tmp_path))
 
@@ -824,6 +827,41 @@ def test_stale_project_column_keeps_status_and_previous_datavis(app):
         widget.close()
         widget.deleteLater()
         app.processEvents()
+
+
+def test_project_stale_tooltip_uses_scoped_statistics_evidence(tmp_path, monkeypatch, app):
+    from services.corpus_stats import get_corpus_stats_state
+    from visualizers.project_visualizer import _ProjectColumnWidget
+    from tool.project_access import canonical_registry
+    import sqlite3
+
+    enroll(tmp_path, approved=True)
+    registry = canonical_registry(tmp_path)
+    metadata = tmp_path / "data/metadata/movie.json"
+    metadata.parent.mkdir(parents=True, exist_ok=True)
+    metadata.write_text(json.dumps({"media": [{"filename": "Film.mp4", "media_id": "tmdb_1"}]}))
+    with sqlite3.connect(registry) as database:
+        database.execute("INSERT INTO annotation_layouts VALUES(?,?,?,?,?,?)", (
+            "movie", "tmdb_1", "Film.mp4", "media-first-v1", 1,
+            json.dumps({".annotations.json": "1" * 64}),
+        ))
+    monkeypatch.setattr(corpus_stats_mod, "get_corpus_stats", lambda *args, **kwargs: {
+        "annotated_shots": 0, "annotated_shot_types": [],
+    })
+    refresh_corpus_stats_cache(tmp_path, registry=registry)
+    with sqlite3.connect(registry) as database:
+        database.execute("UPDATE annotation_layouts SET artifacts=?,revision=revision+1", (json.dumps({".annotations.json": "2" * 64}),))
+    result = get_corpus_stats_state(tmp_path, registry=registry, shots_only=True)
+    column = get_cached_project_columns(tmp_path, registry=registry)[0]
+    widget = _ProjectColumnWidget(column)
+    try:
+        assert widget._count_label.text() == "STATS STALE"
+        assert widget._count_label.toolTip() == result["message"]
+        widget.set_column(ProjectColumn("shots", "Shots", 0, {"kind": "empty"}))
+        assert widget._count_label.toolTip() == ""
+    finally:
+        widget.close()
+        widget.deleteLater()
 
 
 def test_get_illustration_stats_no_project_path_is_unavailable():

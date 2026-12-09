@@ -134,6 +134,14 @@ publication evidence and dirty state rather than another invalidation system or
 cache. Expensive computation and integrity validation belong at publication,
 explicit construction, actual consumption of the particular resource, or audit.
 
+**Content revision is not count revision.** Rebuilding an index does not
+necessarily change its contents. Changing resource contents does not necessarily
+change statistical quantities. Ordinary visualizers consume the relevant
+persisted indexes and follow actual data dependencies rather than reject valid
+data because unrelated aggregate freshness conditions fail. Reuse existing
+revision tracking and index mechanisms; do not introduce parallel invalidation
+infrastructure.
+
 Consuming a vocabulary index is not consuming all of its source annotation JSON.
 R2b replaces ordinary corpus hashing with relevant committed source/dependency
 evidence and dirty-state checks, without annotation or embedding authentication.
@@ -220,8 +228,17 @@ Asset-only counters (shotlists, subtitles, palettes and flipbooks) retain their
 existing explicit statistics-refresh contract; R2b adds no asset-directory scan
 or parallel revision system.
 
-Project's cached Shots/Vocabulary path consults statistics metadata and loads one
-canonical vocabulary index; it no longer gathers authenticated annotation paths.
+Project gates cached Shots and shot types on committed annotation JSON, including
+annotated-media membership, not embedding inventory or Illustration revisions.
+Vocabulary reads its own independently validated canonical index, including its
+count and field distribution, even when aggregate statistics are stale or absent.
+Neither path gathers authenticated annotation paths.
+Statistics publication retains named dependency evidence alongside the existing
+aggregate fingerprint. The same comparison supplies verbose/JSON CLI diagnostics
+and Project's stale-label tooltip. Older snapshots remain readable; without saved
+component evidence, aggregate mismatches explicitly report unavailable historical
+values. Older Shots snapshots conservatively retain their saved broader annotation
+token until the next explicitly requested statistics refresh.
 V3.1's parsed-index reuse, ordering, counts and provenance remain unchanged.
 No freshness TTL is introduced. R2c removes the unregistered filesystem-token and
 TTL branches; canonical consumers use committed dependency evidence.

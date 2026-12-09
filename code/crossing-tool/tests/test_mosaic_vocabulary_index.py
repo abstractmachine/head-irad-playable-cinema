@@ -418,6 +418,8 @@ def test_committed_source_dependencies_invalidate_scoped_indexes(registered_voca
     assert search_mod.vocabulary_from_index("--all", str(project), registry=registry)["status"] == expected
     assert search_mod.vocabulary_from_index("--all", str(project), "gameplay", registry=registry)["status"] == "ready"
     assert corpus_stats.get_corpus_stats_state(str(project), registry=registry)["state"] == "stale"
+    shots, vocabulary = corpus_stats.get_cached_project_columns(project, registry=registry)
+    assert shots.state == vocabulary.state == expected
 
 
 def test_embedding_inventory_is_a_statistics_dependency_only(registered_vocabulary):
@@ -461,6 +463,92 @@ def test_statistics_publication_is_clean_and_rejects_dependency_races(registered
         corpus_stats.refresh_corpus_stats_cache(project, registry=registry)
     assert path.read_bytes() == before
     assert corpus_stats.get_corpus_stats_state(project, registry=registry)["state"] == "stale"
+
+
+@pytest.mark.parametrize("dependency", ["silhouettes", "vocabulary", "engravings"])
+def test_project_columns_ignore_unrelated_index_rebuilds(registered_vocabulary, monkeypatch, dependency):
+    from services import corpus_stats, illustration_index
+
+    project, registry = registered_vocabulary
+    stats = json.loads(corpus_stats.corpus_stats_cache_path(project).read_text())["stats"]
+    if dependency == "vocabulary":
+        build_vocabulary_index(project, registry=registry, force=True)
+    monkeypatch.setattr(corpus_stats, "get_corpus_stats", lambda *args, **kwargs: stats)
+    corpus_stats.refresh_corpus_stats_cache(project, registry=registry)
+    before = corpus_stats.get_cached_project_columns(project, registry=registry)
+    if dependency == "vocabulary":
+        build_vocabulary_index(project, registry=registry, force=True)
+    else:
+        illustration_index.rebuild_index(project, dependency, "movie", registry=registry)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Ordinary statistics consumption must not traverse or authenticate source payloads")
+
+    monkeypatch.setattr(corpus_stats, "get_corpus_stats", forbidden)
+    monkeypatch.setattr("data.resource_locations.annotation_files", forbidden)
+    monkeypatch.setattr("data.resource_locations.resolve_annotation", forbidden)
+    after = corpus_stats.get_cached_project_columns(project, registry=registry)
+    assert [(c.state, c.count, c.datavis) for c in after] == [
+        (c.state, c.count, c.datavis) for c in before
+    ]
+    assert all(c.state == "ready" for c in after)
+    result = corpus_stats.get_corpus_stats_state(project, registry=registry)
+    assert result["state"] == ("ready" if dependency == "engravings" else "stale")
+    if result["state"] == "stale":
+        assert any(item["dependency"].startswith(dependency) for item in result["dependency_changes"])
+
+
+@pytest.mark.parametrize("suffix", [".annotations.json", ".annotations.npy"])
+def test_project_shots_follow_only_committed_json(registered_vocabulary, monkeypatch, suffix):
+    import sqlite3
+    from services import corpus_stats
+
+    project, registry = registered_vocabulary
+    stats = json.loads(corpus_stats.corpus_stats_cache_path(project).read_text())["stats"]
+    monkeypatch.setattr(corpus_stats, "get_corpus_stats", lambda *args, **kwargs: stats)
+    corpus_stats.refresh_corpus_stats_cache(project, registry=registry)
+    with sqlite3.connect(registry) as database:
+        artifacts = json.loads(database.execute("SELECT artifacts FROM annotation_layouts WHERE media_type='movie'").fetchone()[0])
+        artifacts[suffix] = "7" * 64
+        database.execute("UPDATE annotation_layouts SET artifacts=?,revision=revision+1 WHERE media_type='movie'", (json.dumps(artifacts),))
+
+    result = corpus_stats.get_corpus_stats_state(project, registry=registry)
+    assert result["state"] == "stale"
+    assert [item["dependency"] for item in result["dependency_changes"]] == ["annotation_context"]
+    shots, vocabulary = corpus_stats.get_cached_project_columns(project, registry=registry)
+    if suffix == ".annotations.json":
+        assert shots.state == vocabulary.state == "stale"
+        assert shots.count is vocabulary.count is None
+        scoped = corpus_stats.get_corpus_stats_state(project, registry=registry, shots_only=True)
+        assert shots.message == scoped["message"]
+        assert "annotation_context" in shots.message
+        assert vocabulary.reason == "vocabulary_index_stale"
+    else:
+        assert shots.state == vocabulary.state == "ready"
+
+
+def test_old_statistics_diagnostics_do_not_invent_dependency_history(registered_vocabulary):
+    from services import corpus_stats, illustration_index
+
+    project, registry = registered_vocabulary
+    assert corpus_stats.get_corpus_stats_state(project, registry=registry)["state"] == "ready"
+    illustration_index.invalidate_index(project, "silhouettes", "movie")
+    result = corpus_stats.get_corpus_stats_state(project, registry=registry)
+    assert result["state"] == "stale"
+    assert result["dependency_changes"] == []
+    assert "historical component values are unavailable" in result["message"]
+    assert all(c.state == "ready" for c in corpus_stats.get_cached_project_columns(project, registry=registry))
+
+
+def test_project_vocabulary_does_not_require_statistics_snapshot(registered_vocabulary):
+    from services import corpus_stats
+
+    project, registry = registered_vocabulary
+    corpus_stats.corpus_stats_cache_path(project).unlink()
+    shots, vocabulary = corpus_stats.get_cached_project_columns(project, registry=registry)
+    assert shots.state == "unavailable"
+    assert vocabulary.state == "ready"
+    assert vocabulary.count == 4
 
 
 @pytest.mark.parametrize("family", ["canonical", "derived"])

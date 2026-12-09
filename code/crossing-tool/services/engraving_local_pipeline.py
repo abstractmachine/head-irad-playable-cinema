@@ -159,7 +159,7 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
             current.save(paths['raw_engraving_png'])
         alpha_cfg = config['alpha']
         report("Alpha: processing exterior background")
-        alpha_stats = postprocess_file(paths['raw_engraving_png'], paths['final_png'], white_point=alpha_cfg['white_point'], padding_fraction=alpha_cfg['padding_fraction'], seal_size=alpha_cfg['seal_size'], max_island_area=alpha_cfg['max_island_area'], boundary_unmatting=alpha_cfg['boundary_unmatting'])
+        alpha_stats = postprocess_file(paths['raw_engraving_png'], paths['final_png'], **alpha_cfg)
         run['stages'].append({'stage': 'postprocess', 'output': str(paths['final_png']), 'output_sha256': _sha256(paths['final_png']), 'output_size': alpha_stats['size'], 'settings': dict(alpha_cfg), 'alpha': {k: v for k, v in alpha_stats.items() if k not in {'path', 'size'}}})
         from PIL import Image
         with Image.open(paths['final_png']) as opened:
@@ -211,6 +211,116 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
         artifacts['frame.png'] = frame
     report("Link: committing derived engraving" if publish_selected and run['status'] != 'rejected' else "Retaining unlinked run")
     run['registered_run'] = complete_registered_engraving_run(project_path, registry, reservation, generation, source_info, artifacts, approved=approved, publish_selected=publish_selected, expected_revision=expected_revision, review_state='rejected' if run['status'] == 'rejected' else 'needs_review')
+    report("Complete")
+    return run
+
+
+@project_operation
+def reprocess_one(
+    project_path, source_json=None, *, instance_id=None, mode=None, config=None,
+    registry=None, approved=False, publish_selected=False, expected_revision=None, progress=None,
+):
+    """Finish the linked local run's retained raw engraving without model access."""
+    import copy
+    from PIL import Image
+    from data import resource_locations as locations
+    from data.resource_storage import ResourceStore, create_storage_directory
+    from services.engraving_local_alpha import postprocess_file
+    from services.engraving_local_validate import validate_result
+    from services.resource_publication import read_generation_run, complete_registered_engraving_run
+    from services.resource_resolution import resolve_engraving
+
+    def report(message):
+        if progress:
+            progress(message)
+
+    project = Path(project_path).resolve()
+    store = ResourceStore(project, registry, approved=approved)
+    config = config or resolve_config()
+    if source_json is not None:
+        target = locations.project_file(project, source_json)
+        metadata = json.loads(target.read_text(encoding="utf-8"))
+        if not isinstance(metadata, dict) or not metadata.get("source_instance_id") or not metadata.get("mode"):
+            raise ValueError("Reprocessing source must be a canonical engraving JSON")
+        if mode is not None and mode != metadata["mode"]:
+            raise ValueError("Requested mode differs from the source engraving")
+        instance_id, mode = metadata["source_instance_id"], metadata["mode"]
+    with store.transaction():
+        current = resolve_engraving(project, instance_id, mode or "frame", registry=registry)
+        if source_json is not None and target != current["metadata"]:
+            raise ValueError("Reprocessing target is not the exact committed engraving")
+        if expected_revision is not None and expected_revision != current["revision"]:
+            raise ValueError("Reprocessing link revision conflict")
+        expected_revision = current["revision"]
+        selected = current["record"].get("published_run") or {}
+        if selected.get("provider") != "local":
+            raise ValueError("Reprocessing requires a linked local engraving run")
+        binding = locations.registered_instance(project, registry, current["instance_id"])
+        row = next((run for run in binding.get("runs", [])
+                    if run["provider"] == "local" and run["number"] == selected["number"]), None)
+        if row is None or row["run_sha256"] != selected.get("sha256") or row["mode"] != current["record"]["mode"]:
+            raise ValueError("Linked local run commitment is missing or inconsistent")
+        report("Resolving retained raw engraving")
+        run_path, payload, artifacts = read_generation_run(project, row)
+        raw = artifacts.get("02-engraving-raw.png")
+        if raw is None:
+            raise ValueError("Retained raw engraving 02-engraving-raw.png is unavailable; no inference fallback")
+        mask = artifacts.get("mask.png") or artifacts.get("evidence-mask.png")
+        if mask is None:
+            raise ValueError("Retained evidence mask is unavailable for final validation")
+        if "provider-run.json" not in artifacts:
+            raise ValueError("Retained local provider record is unavailable for final validation")
+        provider_run = json.loads(artifacts["provider-run.json"].read_text(encoding="utf-8"))
+        reservation = store.reserve_generation_run(
+            current["instance_id"], current["record"]["field"], current["record"]["label"],
+            "local", current["record"]["mode"],
+        )
+    work = store.registry.parent / ".resource-attempts" / reservation["token"]
+    started = time.monotonic()
+    try:
+        create_storage_directory(project, work, exclusive=True)
+        final = work / "result.png"
+        report("Alpha: reprocessing retained raw engraving")
+        alpha_stats = postprocess_file(raw, final, **config["alpha"])
+        with Image.open(mask) as opened:
+            evidence_mask = opened.convert("L")
+        evidence = {"mask": evidence_mask, "review": provider_run.get("evidence_review", {})}
+        report("Validation: checking result")
+        with Image.open(final) as opened:
+            verdict = validate_result(opened.convert("RGBA"), evidence, alpha_stats, config)
+        processing = {
+            "operation": "alpha-reprocess", "created_at": _now(),
+            "source_run": {**selected, "path": str(run_path.relative_to(project))},
+            "raw_sha256": payload["artifacts"]["02-engraving-raw.png"],
+            "alpha_config": copy.deepcopy(config["alpha"]),
+            "validation_config": copy.deepcopy(config["validate"]),
+            "alpha": {key: value for key, value in alpha_stats.items() if key not in {"path", "size"}},
+            "validation": verdict, "seconds": time.monotonic() - started,
+        }
+        generation = copy.deepcopy(payload["generation"])
+        generation["parameters"]["reprocessing"] = processing
+        run = {
+            "status": verdict["status"], "generation_run": reservation, "mode": reservation["mode"],
+            "run_json": str(work / "provider-run.json"), "outputs": {"final_png": str(final)},
+            "validation": verdict, "evidence_review": evidence["review"], "reprocessing": processing,
+            "total_seconds": processing["seconds"],
+        }
+        _write_json(Path(run["run_json"]), run)
+    except Exception:
+        store.finish_generation_attempt(reservation, "failed")
+        raise
+    # Keep every original artifact under the old immutable run; preserve copies
+    # of raw/evidence in this run so later reprocessing still starts from raw.
+    retained = {name: path for name, path in artifacts.items() if name not in {"result.png", "provider-run.json"}}
+    retained.update({"result.png": final, "provider-run.json": Path(run["run_json"])})
+    report("Link: replacing derived engraving" if publish_selected and verdict["status"] != "rejected" else "Retaining unlinked run")
+    run["registered_run"] = complete_registered_engraving_run(
+        project, registry, reservation, generation, payload["source"], retained, approved=approved,
+        publish_selected=publish_selected and verdict["status"] != "rejected",
+        expected_revision=expected_revision, review_state=verdict["status"],
+    )
+    run["outputs"]["final_png"] = str(run["registered_run"]["run"].parent / "result.png")
+    run["run_json"] = str(run["registered_run"]["run"].parent / "provider-run.json")
     report("Complete")
     return run
 

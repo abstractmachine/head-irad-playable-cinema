@@ -132,6 +132,34 @@ def test_cli_index_stats_stale_cache_reports_stale_without_recomputing(tmp_path,
     assert "stale" in err.lower()
 
 
+@pytest.mark.parametrize("output_json", [False, True])
+def test_stale_statistics_diagnostics_reuse_service_evidence(tmp_path, monkeypatch, capsys, output_json):
+    from services import corpus_stats
+    from services.illustration_index import invalidate_index
+    from tool.project_access import enroll
+
+    enroll(tmp_path, approved=True)
+    monkeypatch.setattr(corpus_stats, "get_corpus_stats", lambda *args, **kwargs: {"annotated_shots": 0})
+    corpus_stats.refresh_corpus_stats_cache(tmp_path)
+    invalidate_index(tmp_path, "silhouettes", "movie")
+    result = corpus_stats.get_corpus_stats_state(tmp_path)
+    monkeypatch.setattr(cli.prefs, "get", lambda *args: str(tmp_path))
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Diagnostics must not recompute statistics")
+
+    monkeypatch.setattr(corpus_stats, "get_corpus_stats", forbidden)
+    with pytest.raises(SystemExit) as exc:
+        cli._index_stats(Namespace(json=output_json, verbose=True, force=False))
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    if output_json:
+        assert json.loads(captured.out) == result
+    else:
+        assert result["message"] in captured.err
+        assert "silhouettes.movie.revision" in captured.err
+
+
 def test_cli_index_stats_force_recomputes_even_with_valid_cache(tmp_path, capsys):
     from tool.project_access import enroll, canonical_registry
     enroll(tmp_path, approved=True)

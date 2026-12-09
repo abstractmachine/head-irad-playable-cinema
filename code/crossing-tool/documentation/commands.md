@@ -783,6 +783,21 @@ Committed annotation JSON edits and annotated-media membership changes stale the
 dependent indexes. Full statistics also depend on embedding inventory.
 Publication and actual source retrieval retain their integrity checks.
 
+Project's Shots column checks only its annotation dependencies; Vocabulary reads
+its independently validated index, not the aggregate statistics count. Rebuilding
+Illustration or replacing an engraving does not suppress these unrelated columns.
+The full statistics summary retains its broader freshness checks.
+
+```bash
+crossing index stats --verbose  # Explain stale dependencies; does not rebuild.
+crossing index stats --json     # Same evidence as structured dependency_changes.
+```
+
+Stale reads still exit with status 1. New statistics snapshots retain named
+dependency values; older snapshots report an aggregate fingerprint change with
+historical component values unavailable rather than guessing which index changed.
+File stamps/revisions describe dependency changes, not necessarily changed counts.
+
 The [R2b metadata conversion](archive/index-freshness-refresh.md) is operator-confirmed
 completed; its executable helpers are retired. Ordinary reads neither convert
 freshness evidence nor rebuild contents.
@@ -878,6 +893,67 @@ selection marker, and permits multiple Best silhouettes per category.
 Future automated proposals may feed this same Best mechanism, followed by
 operator unmarking and explicit generation. No automatic selection campaign or
 separate candidate database is implemented by this workflow repair.
+
+### Reprocess an existing local engraving without inference
+
+Reprocessing uses the currently linked local run's authenticated
+`02-engraving-raw.png`, never its finished RGBA image. It runs only current
+exterior extraction, detached-island cleanup, boundary unmatting and final
+validation. No Qwen initialization, inference, source-frame extraction or
+structural repair is performed. Missing raw/evidence or a checksum discrepancy
+is an explicit error, never a request to regenerate.
+
+```sh
+# SOURCE is the exact canonical engraving JSON, not the silhouette JSON
+crossing engraving reprocess --source "$SOURCE" --approved-resource-edit --verbose
+
+# Reprocess and replace the loaded link if validation does not reject the result
+crossing engraving reprocess --source "$SOURCE" --link --approved-resource-edit --verbose
+```
+
+Alternatively use `--instance-id ID --mode frame` (or `isolated`) instead of
+`--source`. Identity selection defaults to `frame`; a source JSON supplies its
+stored mode. `--config FILE` uses the existing JSON configuration overlay;
+only its current `alpha` and `validate` settings are executed. Original model
+configuration, prompts, seed, source evidence and run artifacts are preserved.
+
+Each invocation retains a new immutable local run and prints its result and
+run number, even without `--link`. Updated finishing settings, counts, validation,
+timing and exact parent-run/raw checksum are recorded under
+`generation.parameters.reprocessing`; original generation fields remain intact.
+An automatically rejected result is retained for inspection but cannot replace
+the current link. Reprocessing an already reprocessed link still starts at raw.
+
+`--link` uses the revision loaded at the start as its canonical CAS revision.
+Optionally supply `--expected-link-revision N` to require a particular revision.
+Concurrent changes are not silently overwritten. Replacement preserves artistic
+Selected state and silhouette identity, updates the existing engraving index
+entry and leaves the linked count unchanged. No manual index rebuild is needed;
+reload Illustration's browser to view externally changed links.
+Without `--link`, the current engraving, review/selection and index stay untouched.
+The new run may also be linked later using the existing `engraving link-run`
+command with its printed run number and current expected link revision.
+
+Operator recipes for the two existing frame engravings, using the configured
+project (these are single-item commands, not batch reprocessing):
+
+```sh
+# Compañeros — Bird: retain a reprocessed preview
+crossing engraving reprocess --instance-id 'tmdb_61044@f078383-f078476#0001' \
+  --mode frame --approved-resource-edit --verbose
+
+# Cowboy hat: retain a reprocessed preview
+crossing engraving reprocess --instance-id 'tmdb_10747@f000862-f001063#0007' \
+  --mode frame --approved-resource-edit --verbose
+
+# Bird: reprocess and replace the current link
+crossing engraving reprocess --instance-id 'tmdb_61044@f078383-f078476#0001' \
+  --mode frame --link --approved-resource-edit --verbose
+
+# Cowboy hat: reprocess and replace the current link
+crossing engraving reprocess --instance-id 'tmdb_10747@f000862-f001063#0007' \
+  --mode frame --link --approved-resource-edit --verbose
+```
 
 ### Linking and review
 
