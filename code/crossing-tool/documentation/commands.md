@@ -816,7 +816,7 @@ crossing engraving local-generate --source "$SOURCE" --approved-resource-edit --
 # One silhouette: generate and link a successful derived engraving
 crossing engraving local-generate --source "$SOURCE" --approved-resource-edit --link --verbose
 
-# Current Best silhouettes in one category; omit --label for all Best in that media
+# Pending marked silhouettes in one category; omit --label for all categories
 crossing engraving local-batch --media movie --label bird --approved-resource-edit --link --verbose
 
 # Link a retained completed run without inference
@@ -881,16 +881,22 @@ in the JSON overlay selects silhouette-only evidence (`isolated` mode).
 Additional context frames are not assembled by the current canonical path.
 Artistic preparation writes run-owned artifacts, never the canonical silhouette.
 
-Local batch selection reads active canonical `human_best` markers independently
-of browse-index freshness. Existing generated links in the requested mode
+Local batch selection reads active canonical `human_best` markers. With ready
+browse indexes it shares Illustration's indexed pending selection; otherwise
+explicit generation retains the existing canonical marker discovery.
+`--media both` selects movie and gameplay targets with one shared model.
+Existing generated links in the requested mode
 are skipped unless `--force` is given. A forced replacement still requires the
 correct link revision; for mixed revisions, generate without
 `--link`, then link each exact retained run separately.
 `--limit N` bounds local batch targets; `--label` limits them to an exact category.
-Selection is separate from generation: Illustration's Best/Enter toggles only the
-selection marker, and permits multiple Best silhouettes per category.
+Marking is separate from generation: Illustration's Mark/Unmark button or Enter
+toggles only `human_best`, and permits multiple marked silhouettes per category.
+Marked means intended for generation, not objectively best. Failed generations
+and retained but unlinked experimental runs remain pending. Explicit single-item
+regeneration is unchanged.
 
-Future automated proposals may feed this same Best mechanism, followed by
+Future automated proposals may feed this same marking mechanism, followed by
 operator unmarking and explicit generation. No automatic selection campaign or
 separate candidate database is implemented by this workflow repair.
 

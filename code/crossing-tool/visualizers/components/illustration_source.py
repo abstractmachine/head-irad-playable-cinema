@@ -72,6 +72,15 @@ class IllustrationSource(ABC):
         self._records: list[dict] = []
         self._load_status: dict = {"status": "missing"}
         self._media_type = "movie"
+        self._selection_filter: bool | None = None
+        self._engraving_filter: bool | None = None
+
+    def set_selection_filter(self, value: bool | None) -> None:
+        """Filter browsing only; explicit action queries keep their own scope."""
+        self._selection_filter = value
+
+    def set_engraving_filter(self, value: bool | None) -> None:
+        self._engraving_filter = value
 
     def reload(self, media_type: str = "movie") -> None:
         """Refresh index status without materializing the complete catalog."""
@@ -136,6 +145,7 @@ class IllustrationSource(ABC):
         """Return indexed browse facets for the current media type."""
         from services.illustration_index import ALL
 
+        filters.setdefault("human_best", self._selection_filter)
         records = self._filter_records(self._records, filters)
         title = filters.get("title")
         field = filters.get("field")
@@ -158,6 +168,7 @@ class IllustrationSource(ABC):
 
     def page(self, **filters) -> dict:
         """Return one filtered page; custom in-memory sources use this fallback."""
+        filters.setdefault("human_best", self._selection_filter)
         records = self._filter_records(
             self._records,
             filters,
@@ -179,6 +190,8 @@ class IllustrationSource(ABC):
         from services.illustration_index import ALL
 
         result = list(records)
+        if filters.get("human_best") is not None:
+            result = [r for r in result if bool(r.get("human_best")) == filters["human_best"]]
         if filters.get("title"):
             result = [r for r in result if _record_title(r) == filters["title"]]
         if filters.get("field") not in (None, "", ALL):
@@ -354,6 +367,9 @@ class SilhouetteSource(IllustrationSource):
 
     def facets(self, **filters) -> dict:
         from services.illustration_index import query_facets
+        filters.setdefault("human_best", self._selection_filter)
+        filters.setdefault("engraved", self._engraving_filter)
+        filters.setdefault("engraving_mode", "frame")
         return query_facets(
             self._project_path, "silhouettes", self._media_type,
             **filters,
@@ -361,6 +377,9 @@ class SilhouetteSource(IllustrationSource):
 
     def page(self, **filters) -> dict:
         from services.illustration_index import query_page
+        filters.setdefault("human_best", self._selection_filter)
+        filters.setdefault("engraved", self._engraving_filter)
+        filters.setdefault("engraving_mode", "frame")
         result = query_page(
             self._project_path, "silhouettes", self._media_type,
             sort_keys=self._sort_keys,
@@ -443,6 +462,7 @@ class EngravingSource(IllustrationSource):
 
     def facets(self, **filters) -> dict:
         from services.illustration_index import query_facets
+        filters.setdefault("human_best", self._selection_filter)
         return query_facets(
             self._project_path, "engravings", self._media_type,
             mode=self._mode_filter, **filters,
@@ -450,6 +470,7 @@ class EngravingSource(IllustrationSource):
 
     def page(self, **filters) -> dict:
         from services.illustration_index import query_page
+        filters.setdefault("human_best", self._selection_filter)
         result = query_page(
             self._project_path, "engravings", self._media_type,
             mode=self._mode_filter, sort_keys=self._sort_keys, **filters,

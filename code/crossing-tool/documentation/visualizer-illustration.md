@@ -25,6 +25,43 @@ Click any thumbnail to select it and view its metadata in the Object panel.
 
 ### Right — Control Panel
 
+#### Selection
+
+The dropdown at the top of each inspector defaults to **<All Silhouettes>**
+or **<All Engravings>**. Choose **Marked** / **Unmarked** for silhouettes, or
+**Selected** / **Unselected** for engravings.
+
+Selection filters the complete indexed collection within the current media scope,
+not just the loaded page. It combines with title, field, letter, vocabulary and
+engraving mode filters; use their unrestricted values to browse marked items
+across every title and category. Pagination and keyword counts reflect the
+selection filter. A chosen vocabulary label with no matches stays selected with
+a zero count rather than silently widening the query.
+Title, field and letter choices remain available across marker states, including
+after a media change, so switching Selection does not hide reachable scopes.
+
+In a filtered collection, **Enter** or the existing marking/selection button removes
+an item when its new marker no longer matches. Selection moves to the following
+item, or the preceding item at the end; an exhausted final page moves back.
+The current page is reconciled through the existing index query, retaining
+unchanged cells and thumbnails and filling its vacant place when another item
+is available. No index rebuild or full browser reload occurs. Negative filters
+behave symmetrically when marking an item. Ordinary arrow/mouse navigation keeps
+the fast loaded-record path.
+
+#### Engraving state (silhouettes)
+
+The independent **<All States>** / **Engraved** / **Not Engraved** dropdown
+checks linked engravings in `frame` mode, matching Illustration's default
+generation mode. It combines with Marked/Unmarked and all existing browse
+filters. **Marked + Not Engraved** is the pending engraving collection.
+
+Availability comes from indexed canonical resource relationships, not silhouette
+JSON scans or retained generation runs. A failed attempt or an unlinked experiment
+remains pending. Generation and removal completion refresh the bounded page
+without rebuilding the silhouette index. Exact navigation resets both Selection
+and engraving state so an explicitly requested destination cannot be hidden.
+
 #### Scope
 
 Filter by **All films** or a specific film title.
@@ -77,18 +114,24 @@ Old classification-section preferences are no longer read or written.
 
 ## Local engraving workflow
 
-In **Silhouettes**, select an object and click **Best**, or press **Enter**, to
-mark/unmark it. Multiple objects per category may be Best. This commits only
+In **Silhouettes**, select an object and click **Mark** / **Unmark**, or press
+**Enter**, to toggle its marking. Marked expresses an intention to generate an
+engraving, not a judgement that the silhouette is objectively best. Multiple
+objects per category may be marked. This commits only
 `human_best` through canonical publication: identity, image pixels and assignment
 are unchanged. Unmarking does not delete or deactivate the silhouette.
-In **Engravings**, the equivalent artistic marker is labelled **Selected**;
+In **Engravings**, use **Select** / **Deselect** for Selected / Unselected state;
 it uses the same persisted field and is independent of publication and human review.
 
 **Engrave** generates the current silhouette with local Qwen and explicitly
 links a successful derived result. Its state becomes **Linked** once generated;
 **Derived** opens the linked engraving(s). **Generate Marked** uses local Qwen for the active
-Best silhouettes in the selected movie/gameplay scope, not just the visible
-category. Already-generated publications in the default `frame` mode are skipped.
+marked silhouettes without linked `frame` engravings in the selected media scope.
+Both its pending count and generation cover all titles and categories in that
+scope, independently of browse filters; All Media generates across both movie
+and gameplay. Already-linked engravings in the requested mode are skipped.
+During generation, the countdown retains the batch's original media scope.
+Explicit single-item regeneration remains available through the existing CLI.
 The existing subprocess, progress and cancellation controls are reused. Single
 and batch controls show real repair/engrave step counts, stage transitions and
 model-loading status from the verbose CLI stream, rather than animated dots
@@ -102,13 +145,16 @@ video. The canonical path does not add other same-shot context frames.
 Source silhouettes are never rewritten by artistic preparation. New publications
 remain `needs_review`; **Selected** does not mean accepted.
 
-Silhouette Best changes maintain only the affected instance in its existing
+Silhouette marking changes maintain only the affected instance in its existing
 silhouette family/media index using the same scoped updater as engravings.
-A ready index stays ready: Best filtering and indexed markers update without a
+A ready index stays ready: Marked filtering and indexed markers update without a
 rebuild or a silhouette collection scan. Existing stale evidence is not cleared;
 a missing/incompatible silhouette index is only invalidated, never automatically
 rebuilt. When the marked count is unavailable, **Generate Marked** remains usable:
-its CLI reads current canonical Best selections rather than trusting that count.
+its CLI retains current canonical marker discovery when the browse index is not
+ready, rather than trusting an unavailable count. With a ready index, count and
+batch selection reuse the same indexed pending predicate; counts do not load or
+authenticate silhouette payloads or read engraving sidecars.
 
 Engraving publication, replacement, review, Selected edits and canonical removal
 update the affected instance's rows and count in the existing engraving index.
@@ -141,8 +187,32 @@ provider; Illustration's existing generation buttons now use local Qwen.
 | `←` / `→` | Previous / next thumbnail in the grid |
 | `Home` / `End` | Previous / next film |
 | `PgUp` / `PgDn` | Previous / next annotation field |
-| `Enter` | Toggle Best (silhouette) / Selected (engraving) |
+| `Enter` | Mark / Unmark (silhouette), Select / Deselect (engraving) |
+| `Ctrl+Plus` / `Ctrl+Equals` | Zoom in the active source tab |
+| `Ctrl+Minus` | Zoom out the active source tab |
+| `Ctrl+0` | Reset the active source tab's zoom |
 | `Escape` / `Ctrl+Q` / `Ctrl+W` | Close |
+
+### Thumbnail zoom
+
+Both tabs provide **Zoom +** and **Zoom -** in Tools and **Ctrl+wheel**
+over the grid. Keyboard zoom also works with window, browser or thumbnail
+focus. The shared `ZoomManager` uses Catalog's 0.4 increments and 0.6-7.0
+limits (default 1.0); Silhouettes and Engravings remember zoom separately
+through `illustration_browser_zoom_silhouettes` and
+`illustration_browser_zoom_engravings`.
+
+Zoom reflows existing cells and rescales their loaded images, preserving
+selection, filters, marking/selection state, page number and page capacity.
+Capacity still follows window size at the default thumbnail size, not zoom:
+larger thumbnails scroll within the same bounded page. Ordinary scrolling
+and arrow navigation remain available, and the selected cell is brought
+into view. Existing scrollbar footprints are unchanged.
+
+As in Catalog, the existing thumbnail worker loads each page's images up to
+the maximum display size once. Zoom does not restart loading, resolve
+resources, query indexes, recount generation targets or refresh the Inspector.
+Other users of the shared browser retain their existing non-zoom behavior.
 
 ### Exact Record Navigation
 
@@ -173,7 +243,9 @@ published-relationship check uses the existing bounded index query.
 
 On completion, Media/Film/Field/A-Z/Keyword are applied together with signals
 blocked, and existing bounded cell population selects the exact record and
-updates the Inspector. Catalog-worker identity and the browser cascade generation
+updates the Inspector. Selection resets to its unrestricted value so a Marked or
+Selected filter cannot hide an explicitly requested destination.
+Catalog-worker identity and the browser cascade generation
 discard superseded results. Another navigation, a manual filter/page/selection
 change, or a tab switch interrupts the request without waiting for its I/O.
 Retired workers cannot change the current filters, selection or loading state.
@@ -196,6 +268,26 @@ crossing index illustration --media both  # movie and gameplay
 ```
 
 Missing or stale indexes are reported in the pagination area; the visualizer does not silently scan canonical catalog directories.
+
+### Item selection cost
+
+Arrow keys and mouse clicks reuse the current page records and thumbnail cells.
+Info and marking/selection controls read that loaded record directly; selection
+does not query another page, reconstruct thumbnails or recount the marked set.
+Double-click activates the item without repeating the preceding selection callback.
+
+The existing bounded background relationship lookup supplies both Derived and
+Engrave/Linked availability. Engrave stays disabled while that lookup is pending;
+superseded results cannot change the current item's tools. Selecting an engraving
+does not check silhouette-generation availability.
+
+A collapsed Annotation section performs no source-annotation I/O. Expanding it
+loads the current selection, not the item selected when it was collapsed.
+While expanded, selecting a silhouette still authenticates and parses its actual
+source annotation once; no new annotation cache or integrity bypass is introduced.
+Batch totals refresh on catalogue reloads, silhouette marking edits and generation/
+removal completion, not item selection or engraving Selected edits. Existing
+explicit generation actions retain their authoritative checks.
 
 Indexes use SQLite with precomputed filter values so opening filter menus remains responsive while large catalogs load. Only the visible source loads at startup; the other source loads when its tab is first selected.
 

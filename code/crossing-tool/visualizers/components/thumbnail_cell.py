@@ -16,6 +16,7 @@ Features
 - ``set_selected(bool)`` — accent color border around the cell
 - ``set_highlighted(bool)`` — thicker accent color border (marks the "best" item)
 - ``set_image(QImage)`` — update the displayed thumbnail
+- ``set_zoom(float)`` — opt into resizing the loaded image without I/O
 - Drag-and-drop: set ``drag_path`` and ``drag_meta`` before the user drags
 
 Usage::
@@ -77,6 +78,8 @@ class ThumbnailCell(QLabel):
         self._highlighted  = False   # "best" state — thicker accent border
         self._light_bg     = False   # engraving mode: white/grey backgrounds
         self._press_pos: Optional[QPoint] = None
+        self._base_size: Optional[int] = None
+        self._qimg: Optional[QImage] = None
 
         # Drag-and-drop — set these before the user can drag
         self.drag_path: str  = ""    # absolute path to the draggable PNG
@@ -94,8 +97,26 @@ class ThumbnailCell(QLabel):
 
     def set_image(self, qimg: QImage) -> None:
         """Set the displayed thumbnail from a QImage (GUI thread only)."""
-        self.setPixmap(QPixmap.fromImage(qimg))
+        self._qimg = qimg
         self.setText("")
+        self._update_image()
+
+    def set_zoom(self, zoom: float) -> None:
+        """Resize relative to the original cell size without reloading pixels."""
+        if self._base_size is None:
+            self._base_size = self.width()
+        size = max(1, round(self._base_size * zoom))
+        self.setFixedSize(size, size)
+        self._update_image()
+
+    def _update_image(self) -> None:
+        if self._qimg is not None:
+            image = self._qimg
+            if self._base_size is not None:
+                image = image.scaled(
+                    self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+                )
+            self.setPixmap(QPixmap.fromImage(image))
 
     def set_selected(self, selected: bool) -> None:
         """Toggle the selection border (accent color, 2 px)."""

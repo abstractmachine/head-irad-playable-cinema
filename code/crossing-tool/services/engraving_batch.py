@@ -38,7 +38,35 @@ from services.silhouette_catalog import assignment_state_for_record
 # ---------------------------------------------------------------------------
 
 @project_operation
-def scan_best_silhouettes(project_path: str, media_type: str='movie', label: str | None=None, *, registry=None) -> list[dict]:
+def query_pending_silhouettes(project_path, media_type="movie", *, mode="frame",
+                             label=None, count_only=False, registry=None) -> dict:
+    """Query pending canonical relationships; counts never consume resource payloads."""
+    from data.resource_storage import registry_lock
+    from services.illustration_index import ALL_MEDIA, MEDIA_TYPES, load_index, query_page
+
+    with registry_lock(project_path, registry):
+        scopes = MEDIA_TYPES if media_type == ALL_MEDIA else (media_type,)
+        count = 0
+        for scope in scopes:
+            state = load_index(project_path, "silhouettes", scope)
+            if state["status"] != "ready":
+                raise ValueError(
+                    f"Pending count unavailable: {scope} silhouette index is {state['status']}. "
+                    + (state.get("error") or "Generation can still read current canonical markings.")
+                )
+            count += state["count"]
+        result = query_page(
+            project_path, "silhouettes", media_type, human_best=True,
+            engraved=False, engraving_mode=mode, label=label,
+            include_records=not count_only, limit=max(1, count),
+        )
+        if result["status"] != "ready":
+            raise ValueError(result.get("error") or "Pending silhouette index changed during selection")
+        return result
+
+
+@project_operation
+def scan_best_silhouettes(project_path: str, media_type: str='movie', label: str | None=None, *, registry=None, pending_mode=None) -> list[dict]:
     """Return catalog objects that are marked ``human_best=true``.
 
     Parameters
@@ -59,8 +87,25 @@ def scan_best_silhouettes(project_path: str, media_type: str='movie', label: str
     """
     if not registry:
         raise ValueError('Canonical operation requires a registry')
+    if pending_mode is not None:
+        from services.illustration_index import load_index
+        if load_index(project_path, "silhouettes", media_type)["status"] == "ready":
+            records = query_pending_silhouettes(
+                project_path, media_type, mode=pending_mode, label=label, registry=registry,
+            )["records"]
+            return [{"path": Path(record["path"]), "meta": record,
+                     "media_type": media_type, "label": record["label"]} for record in records]
     from services.resource_resolution import indexed_publications
-    return [{'path': Path(record['path']), 'meta': record, 'media_type': media_type, 'label': record['label']} for record in indexed_publications(project_path, 'silhouettes', media_type, registry=registry) if assignment_state_for_record(record) == 'active' and record.get('human_best') and (label is None or record['label'] == label)]
+    records = [record for record in indexed_publications(project_path, 'silhouettes', media_type, registry=registry)
+               if assignment_state_for_record(record) == 'active' and record.get('human_best')
+               and (label is None or record['label'] == label)]
+    if pending_mode is not None:
+        from services.engraving_paths import engraving_is_generated
+        records = [record for record in records if not engraving_is_generated(
+            project_path, record["path"], record, pending_mode,
+        )]
+    return [{'path': Path(record['path']), 'meta': record, 'media_type': media_type,
+             'label': record['label']} for record in records]
 
 
 # ---------------------------------------------------------------------------

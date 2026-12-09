@@ -336,6 +336,9 @@ def query_facets(
     mode: str | None = None,
     assignment_state: str | None = None,
     shot_type: str | None = None,
+    human_best: bool | None = None,
+    engraved: bool | None = None,
+    engraving_mode: str | None = None,
     include_titles: bool = True,
     include_fields: bool = True,
     include_letters: bool = True,
@@ -352,6 +355,8 @@ def query_facets(
             project_path, source, title=title, field=field, letter=letter, mode=mode,
             assignment_state=assignment_state,
             shot_type=shot_type,
+            human_best=human_best,
+            engraved=engraved, engraving_mode=engraving_mode,
             include_titles=include_titles,
             include_fields=include_fields,
             include_letters=include_letters,
@@ -367,8 +372,11 @@ def query_facets(
         mode=mode,
         assignment_state=_default_assignment_state(source, assignment_state),
         shot_type=shot_type,
+        human_best=human_best,
+        engraved=engraved, engraving_mode=engraving_mode, engraving_media_type=media_type,
     )
     with sqlite3.connect(index_path(project_path, source, media_type).resolve().as_uri() + "?mode=ro", uri=True) as connection:
+        _attach_relationships(connection, project_path, source, engraved)
         titles = (
             [row[0] for row in connection.execute(
                 f"SELECT DISTINCT title FROM records {where} ORDER BY title COLLATE NOCASE",
@@ -561,6 +569,8 @@ def query_page(
     mode: str | None = None,
     object_id: str | None = None,
     human_best: bool | None = None,
+    engraved: bool | None = None,
+    engraving_mode: str | None = None,
     assignment_state: str | None = None,
     shot_type: str | None = None,
     min_mask_area: float | None = None,
@@ -569,6 +579,7 @@ def query_page(
     descending: bool | None = None,
     offset: int = 0,
     limit: int = 50,
+    include_records: bool = True,
 ) -> dict:
     """Return one materialized browse page and its matching total count.
 
@@ -584,12 +595,14 @@ def query_page(
             media_id=media_id, shot_id=shot_id, frame_index=frame_index,
             record_path=record_path, mode=mode,
             object_id=object_id, human_best=human_best,
+            engraved=engraved, engraving_mode=engraving_mode,
             assignment_state=assignment_state,
             shot_type=shot_type,
             min_mask_area=min_mask_area,
             min_confidence=min_confidence,
             sort_keys=sort_keys, descending=descending,
             offset=offset, limit=limit,
+            include_records=include_records,
         )
     status = load_index(project_path, source, media_type)
     if not status.get("usable"):
@@ -599,15 +612,19 @@ def query_page(
         media_id=media_id, shot_id=shot_id, frame_index=frame_index,
         record_path=record_path, mode=mode,
         object_id=object_id, human_best=human_best,
+        engraved=engraved, engraving_mode=engraving_mode, engraving_media_type=media_type,
         assignment_state=_default_assignment_state(source, assignment_state),
         shot_type=shot_type,
         min_mask_area=min_mask_area,
         min_confidence=min_confidence,
     )
     with sqlite3.connect(index_path(project_path, source, media_type).resolve().as_uri() + "?mode=ro", uri=True) as connection:
+        _attach_relationships(connection, project_path, source, engraved)
         total = int(connection.execute(
             f"SELECT COUNT(*) FROM records {where}", params
         ).fetchone()[0])
+        if not include_records:
+            return {**status, "total": total, "records": []}
         rows = connection.execute(
             f"SELECT payload FROM records {where} {_order_by(sort_keys or [], descending)} "
             "LIMIT ? OFFSET ?",
@@ -913,6 +930,18 @@ def _numeric_score(record: dict, key: str) -> float:
     return 0.0
 
 
+def _attach_relationships(connection, project_path, source, engraved):
+    if engraved is None:
+        return
+    if source != "silhouettes":
+        raise ValueError("Engraving-state filtering requires silhouettes")
+    from tool.project_access import canonical_registry
+    registry = canonical_registry(project_path)
+    if registry is None:
+        raise ValueError("Engraving-state filtering requires a canonical registry")
+    connection.execute("ATTACH DATABASE ? AS linked", (registry.as_uri() + "?mode=ro",))
+
+
 def _where(**filters) -> tuple[str, list]:
     clauses: list[str] = []
     params: list = []
@@ -935,6 +964,23 @@ def _where(**filters) -> tuple[str, list]:
     if filters.get("human_best") is not None:
         clauses.append("human_best = ?")
         params.append(1 if filters["human_best"] else 0)
+    if filters.get("engraved") is not None:
+        root = f"data/engravings/{filters['engraving_media_type']}"
+        relationship = (
+            "EXISTS (SELECT 1 FROM linked.resource_locations AS l "
+            "WHERE l.instance_id=records.object_id AND l.kind='engravings' "
+            "AND l.record_path>=? AND l.record_path<?"
+        )
+        params.extend((root + "/", root + "0"))
+        mode = filters.get("engraving_mode")
+        if mode is not None:
+            from data.resource_locations import MODES
+            if mode not in MODES:
+                raise ValueError("Unsupported engraving mode")
+            relationship += " AND l.mode=?"
+            params.append(mode)
+        relationship += ")"
+        clauses.append(relationship if filters["engraved"] else "NOT " + relationship)
     if filters.get("min_mask_area") is not None:
         clauses.append("CAST(json_extract(payload, '$.mask_area') AS REAL) >= ?")
         params.append(float(filters["min_mask_area"]))

@@ -88,6 +88,7 @@ from visualizers.components.thumbnail_loader import ThumbnailLoader
 from visualizers.components.combo_popup import attach_combo_popup
 from visualizers.components.deferred import defer_callback
 from visualizers.components.sweep_bar import SweepBar
+from visualizers.components.zoom_manager import ZoomManager
 
 
 def _timing_print(start: float | None, thread: str, message: str, phase=None) -> None:
@@ -227,6 +228,8 @@ class _CatalogLoader(QThread):
             cache_start = time.perf_counter()
             status = self._source.load_status()
             facets = self._source.facets(
+                human_best=None,
+                engraved=None,
                 include_fields=False,
                 include_letters=False,
                 include_labels=False,
@@ -410,6 +413,8 @@ class IllustrationBrowser(QWidget):
 
     # ------------------------------------------------------------------
     selectionChanged = pyqtSignal(dict)
+    selectionFilterChanged = pyqtSignal(object)
+    engravingFilterChanged = pyqtSignal(object)
     navigationStarted = pyqtSignal()
     navigationFinished = pyqtSignal(str)
     navigationChoices = pyqtSignal(list)
@@ -449,6 +454,7 @@ class IllustrationBrowser(QWidget):
         auto_load: bool = True,
         timing_start: float | None = None,
         parent: Optional[QWidget] = None,
+        zoom_pref_key: Optional[str] = None,
     ) -> None:
         """Create an IllustrationBrowser.
 
@@ -467,6 +473,15 @@ class IllustrationBrowser(QWidget):
         self._source           = source
         self._media_type       = media_type
         self._thumb_size       = thumb_size
+        self._zoom_manager: Optional[ZoomManager] = None
+        if zoom_pref_key is not None:
+            from tool import prefs
+
+            self._zoom_manager = ZoomManager(
+                self, 1.0, 0.60, 7.00, 0.40,
+                persist_cb=lambda value: prefs.set(zoom_pref_key, value),
+            )
+            self.setFocusPolicy(Qt.StrongFocus)
         self._light_bg         = light_bg
         self._timing_start     = timing_start
         self._timing_ready     = False
@@ -511,6 +526,7 @@ class IllustrationBrowser(QWidget):
         self._pending_keyword_index = 0
         self._pending_keyword_previous = ALL
         self._pending_keyword_cascade = -1
+        self._keyword_refresh_only = False
         self._pending_initial_filters: Optional[dict[str, Optional[str]]] = None
         self._provisional_keyword: Optional[str] = None
         self._has_completed_catalog_load = False
@@ -540,6 +556,10 @@ class IllustrationBrowser(QWidget):
         self._updating: bool = False
 
         self._build_ui()
+        if self._zoom_manager is not None:
+            self._zoom_manager.set_zoom(
+                float(prefs.get(zoom_pref_key, 1.0) or 1.0), persist=False
+            )
         _timing_print(self._timing_start, "GUI", "Silhouettes browser UI constructed")
         if auto_load:
             # Defer first load until Qt finishes the initial layout pass.
@@ -772,6 +792,10 @@ class IllustrationBrowser(QWidget):
             return
         self._media_type = record["media_type"]
         self._source._media_type = self._media_type
+        self._source.set_selection_filter(None)
+        self.selectionFilterChanged.emit(None)
+        self._source.set_engraving_filter(None)
+        self.engravingFilterChanged.emit(None)
         if hasattr(self._source, "set_mode_filter"):
             self._source.set_mode_filter(None)
         self._index_status = {key: destination[key] for key in ("status", "usable") if key in destination}
@@ -1150,6 +1174,10 @@ class IllustrationBrowser(QWidget):
         (where ``setCurrentIndex`` to the same index would be a no-op and
         fire no signal).
         """
+        self._source.set_selection_filter(None)
+        self.selectionFilterChanged.emit(None)
+        self._source.set_engraving_filter(None)
+        self.engravingFilterChanged.emit(None)
         if self._media_type != ALL_MEDIA:
             self._media_combo.blockSignals(True)
             idx = self._media_combo.findData(ALL_MEDIA)
@@ -1376,11 +1404,13 @@ class IllustrationBrowser(QWidget):
         self._scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setFrameShape(QFrame.NoFrame)
         self._scroll.setFocusPolicy(Qt.NoFocus)
+        self._scroll.viewport().installEventFilter(self)
         self._scroll.setStyleSheet(
             f"QScrollArea {{ background: {theme.CANVAS_BG}; border: none; }}"
         )
 
         self._grid_widget = QWidget()
+        self._grid_widget.installEventFilter(self)
         self._grid_widget.setStyleSheet(f"background: {theme.CANVAS_BG};")
         self._grid_layout = QGridLayout(self._grid_widget)
         self._grid_layout.setContentsMargins(
@@ -1616,6 +1646,8 @@ class IllustrationBrowser(QWidget):
         scope = self._item_combo.currentData()  # None → all
         facets = self._source.facets(
             title=scope,
+            human_best=None,
+            engraved=None,
             include_titles=False,
             include_letters=False,
             include_labels=False,
@@ -1659,6 +1691,8 @@ class IllustrationBrowser(QWidget):
         facets = self._source.facets(
             title=scope,
             field=field,
+            human_best=None,
+            engraved=None,
             include_titles=False,
             include_fields=False,
             include_labels=False,
@@ -1688,7 +1722,7 @@ class IllustrationBrowser(QWidget):
         )
         defer_callback(self, lambda: self._rebuild_keyword_combo() if self._cascade_id == _cid else None)
 
-    def _rebuild_keyword_combo(self) -> None:
+    def _rebuild_keyword_combo(self, *, refresh_only: bool = False) -> None:
         """Rebuild the Keyword combo for the current item+field+letter scope."""
         self._cascade_id += 1
         _cid = self._cascade_id
@@ -1696,6 +1730,7 @@ class IllustrationBrowser(QWidget):
         field  = self._field_combo.currentData()  or ALL
         letter = self._letter_combo.currentData() or ALL
         self._stop_keyword_loader()
+        self._keyword_refresh_only = refresh_only
         self._keyword_scope_items = None
         initial_filters = self._pending_initial_filters or {}
         self._pending_keyword_previous = (
@@ -1762,7 +1797,7 @@ class IllustrationBrowser(QWidget):
 
     def _append_keyword_batch(self, batch_size: int = 100) -> None:
         phase_start = time.perf_counter()
-        if self._pending_keyword_cascade != self._cascade_id:
+        if not self._keyword_refresh_only and self._pending_keyword_cascade != self._cascade_id:
             return
         stop = min(
             self._pending_keyword_index + batch_size,
@@ -1799,7 +1834,12 @@ class IllustrationBrowser(QWidget):
         ):
             provisional_index = self._keyword_combo.findData(self._provisional_keyword)
             if provisional_index >= 0:
-                self._keyword_combo.removeItem(provisional_index)
+                if self._keyword_refresh_only:
+                    self._keyword_combo.setItemText(
+                        provisional_index, f"{self._provisional_keyword}  (0)",
+                    )
+                else:
+                    self._keyword_combo.removeItem(provisional_index)
         index = self._keyword_combo.findData(self._pending_keyword_previous)
         self._keyword_combo.blockSignals(True)
         self._keyword_combo.setCurrentIndex(max(0, index))
@@ -1808,7 +1848,12 @@ class IllustrationBrowser(QWidget):
         self._provisional_keyword = None
         self._pending_keyword_labels = []
         self._pending_keyword_counts = {}
-        self._keyword_combo.currentIndexChanged.emit(self._keyword_combo.currentIndex())
+        if self._keyword_refresh_only:
+            if not self._grid_population_timer.isActive():
+                self._loading_timer.stop()
+                self._loading_bar.stop()
+        else:
+            self._keyword_combo.currentIndexChanged.emit(self._keyword_combo.currentIndex())
         _timing_print(
             self._timing_start,
             "GUI",
@@ -1847,17 +1892,38 @@ class IllustrationBrowser(QWidget):
         vw = self._scroll.viewport().width()
         if vw <= 0:
             vw = 200
-        return max(1, (vw - _THUMB_GAP) // (self._thumb_size + _THUMB_GAP))
+        size = self._thumb_size
+        if self._zoom_manager is not None:
+            size = round(size * self._zoom_manager.zoom())
+        return max(1, (vw - _THUMB_GAP) // (size + _THUMB_GAP))
+
+    def request_reflow(self) -> None:
+        if self._zoom_manager is None:
+            return
+        self._grid_cols = self._cols()
+        for index, cell in enumerate(self._cells):
+            cell.set_zoom(self._zoom_manager.zoom())
+            self._grid_layout.addWidget(
+                cell, index // self._grid_cols, index % self._grid_cols
+            )
+        self._grid_layout.activate()
+        defer_callback(self, self._ensure_selection_visible)
+
+    def _ensure_selection_visible(self) -> None:
+        local = self._selected_index - self._page_index * self._page_size
+        if 0 <= local < len(self._cells):
+            self._scroll.ensureWidgetVisible(self._cells[local])
 
     @property
     def _page_size(self) -> int:
-        """Dynamic page size: exactly the thumbnails that fit in the viewport.
+        """Page capacity at the unzoomed thumbnail size.
 
-        Columns × rows, where rows is derived from the scroll-area viewport
-        height the same way columns are derived from its width.  Falls back
-        to a 3-row default when the viewport height is not yet known.
+        Zoom reflows the loaded page without changing its offsets or querying
+        another page. Window resizing still adjusts the bounded page capacity.
         """
-        cols = self._cols()
+        vw = self._scroll.viewport().width()
+        cols = max(1, ((vw if vw > 0 else 200) - _THUMB_GAP)
+                   // (self._thumb_size + _THUMB_GAP))
         vh   = self._scroll.viewport().height()
         if vh <= 0:
             return max(1, cols * 3)
@@ -1883,6 +1949,88 @@ class IllustrationBrowser(QWidget):
         if result.get("error"):
             self._index_status["error"] = result["error"]
         return result
+
+    def set_selection_filter(self, value: bool | None) -> None:
+        if value == self._source._selection_filter:
+            return
+        self._source.set_selection_filter(value)
+        self.selectionFilterChanged.emit(value)
+        self._apply_selection_filters()
+
+    def set_engraving_filter(self, value: bool | None) -> None:
+        if value == self._source._engraving_filter:
+            return
+        self._source.set_engraving_filter(value)
+        self.engravingFilterChanged.emit(value)
+        self._apply_selection_filters()
+
+    def _apply_selection_filters(self) -> None:
+        self.interrupt_navigation()
+        self.navigationStarted.emit()
+        if not self._has_completed_catalog_load:
+            self.reload()
+            return
+        self._page_index = 0
+        self._selected_index = -1
+        self._rebuild_keyword_combo(refresh_only=True)
+        self._query_current_page()
+        self._rebuild_grid(query=False)
+
+    def refresh_selection(self, *, force: bool = False) -> None:
+        """Reconcile a curated item with the indexed page, retaining existing cells."""
+        record = self.currentItem()
+        predicate = self._source._selection_filter
+        if not force and (record is None or predicate is None or bool(record.get("human_best")) == predicate):
+            self.refresh_highlights()
+            return
+        selected = self._selected_index
+        old_cells = {
+            (str(rec.get("path")), rec.get("location_revision")): cell
+            for rec, cell in zip(self._filtered_items, self._cells)
+        }
+        self._stop_loader()
+        self._grid_population_timer.stop()
+        self._pending_page_records = []
+        self._query_current_page()
+        last_page = max(0, (self._total_items - 1) // self._page_size)
+        if self._page_index > last_page:
+            self._page_index = last_page
+            self._query_current_page()
+        self._selected_index = -1
+        self._cells = []
+        self._pending_abs_start = self._page_index * self._page_size
+        self._grid_cols = self._cols()
+        self._grid_page_size = self._page_size
+        missing_images = []
+        for index, rec in enumerate(self._filtered_items):
+            cell = old_cells.pop((str(rec.get("path")), rec.get("location_revision")), None)
+            if cell is None:
+                self._append_cell(index, rec)
+                cell = self._cells[-1]
+            else:
+                cell._index = index
+                cell.set_selected(False)
+                cell.set_highlighted(bool(rec.get("human_best")))
+                self._grid_layout.addWidget(cell, index // self._grid_cols, index % self._grid_cols)
+                self._cells.append(cell)
+            if cell.pixmap() is None or cell.pixmap().isNull():
+                missing_images.append(index)
+        for cell in old_cells.values():
+            self._grid_layout.removeWidget(cell)
+            cell.hide()
+            cell.deleteLater()
+        self._update_status()
+        self._update_pagination()
+        if self._filtered_items:
+            if selected >= 0:
+                target = min(selected, self._total_items - 1) - self._pending_abs_start
+                self._on_cell_clicked(target)
+            if missing_images:
+                self._start_loader(missing_images)
+        else:
+            self.navigationStarted.emit()
+        self._rebuild_keyword_combo(refresh_only=True)
+        self.pageReady.emit()
 
     def _rebuild_grid(self, query: bool = True) -> None:
         """Clear the grid and populate it with ThumbnailCell widgets for the
@@ -2028,6 +2176,9 @@ class IllustrationBrowser(QWidget):
             tip += f"  f:{frame}"
 
         cell = ThumbnailCell(index=index, size=self._thumb_size, tooltip=tip)
+        if self._zoom_manager is not None:
+            cell.set_zoom(self._zoom_manager.zoom())
+            cell.installEventFilter(self)
         cell.set_light_bg(self._light_bg)
         cell.set_selected(is_selected)
         cell.set_highlighted(is_best)
@@ -2055,16 +2206,22 @@ class IllustrationBrowser(QWidget):
         )
         self._cells.append(cell)
 
-    def _start_loader(self) -> None:
+    def _start_loader(self, indices: Optional[list[int]] = None) -> None:
         """Start a ThumbnailLoader for the current page records."""
         page_records = self._current_page_records()
         if not page_records:
             return
+        if indices is not None:
+            page_records = [page_records[index] for index in indices]
+        load_size = self._thumb_size
+        if self._zoom_manager is not None:
+            load_size = round(load_size * self._zoom_manager._max)
         self._loader = ThumbnailLoader(
-            page_records, self._thumb_size,
+            page_records, load_size,
             path_for=self._source.thumbnail_path,
             timing_start=self._timing_start,
         )
+        self._loader.page_indices = indices
         self._loader.thumbReady.connect(self._on_thumb_ready)
         self._loader.loadFinished.connect(self._on_thumb_load_finished)
         self._loader.start()
@@ -2098,6 +2255,9 @@ class IllustrationBrowser(QWidget):
     def _on_thumb_ready(self, idx: int, qimg: QImage) -> None:
         if self.sender() is not None and self.sender() is not self._loader:
             return
+        indices = getattr(self._loader, "page_indices", None)
+        if indices is not None:
+            idx = indices[idx]
         if 0 <= idx < len(self._cells):
             phase_start = time.perf_counter()
             self._cells[idx].set_image(qimg)
@@ -2170,7 +2330,8 @@ class IllustrationBrowser(QWidget):
             self.selectionChanged.emit(item)
 
     def _on_cell_double_clicked(self, idx: int) -> None:
-        self._on_cell_clicked(idx)   # keep selection state consistent
+        if self._selected_index != self._page_index * self._page_size + idx:
+            self._on_cell_clicked(idx)
         item = self.currentItem()
         if item is not None:
             self.itemActivated.emit(item)
@@ -2205,6 +2366,8 @@ class IllustrationBrowser(QWidget):
         combo.setCurrentIndex((combo.currentIndex() + delta) % n)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
+        if self.handle_zoom_key(event):
+            return
         key = event.key()
         mod = event.modifiers()
         shift = bool(mod & Qt.ShiftModifier) and not (
@@ -2241,8 +2404,21 @@ class IllustrationBrowser(QWidget):
         else:
             super().keyPressEvent(event)
 
+    def handle_zoom_key(self, event) -> bool:
+        if (self._zoom_manager is not None and self.isVisible()
+                and self._zoom_manager.handle_key_event(event, 1.0)):
+            event.accept()
+            return True
+        return False
+
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         """Redirect navigation keys from combo dropdowns to the browser."""
+        if (event.type() == QEvent.Wheel
+                and (obj in (self._scroll.viewport(), self._grid_widget)
+                     or isinstance(obj, ThumbnailCell))
+                and self._zoom_manager is not None and self.isVisible()
+                and self._zoom_manager.handle_wheel_event(event)):
+            return True
         if event.type() == QEvent.KeyPress:
             nav_keys = {
                 Qt.Key_Home, Qt.Key_End,

@@ -7450,20 +7450,24 @@ def _engraving_local_batch(args):
     from services.engraving_local_pipeline import convert_batch
 
     from services.engraving_local_config import canonical_mode
-    from services.engraving_paths import engraving_is_generated
-    targets = [entry["path"] for entry in scan_best_silhouettes(
-        project_path,
-        media_type=getattr(args, "media", "movie"),
-        label=getattr(args, "label", None),
-        **({"registry": args.resource_registry} if getattr(args, "resource_registry", None) else {}),
-    ) if getattr(args, "force", False) or not engraving_is_generated(
-        project_path, entry["path"], entry["meta"], canonical_mode(config))]
+    from services.illustration_index import ALL_MEDIA, MEDIA_TYPES
+    media = getattr(args, "media", "movie")
+    scopes = MEDIA_TYPES if media in ("both", ALL_MEDIA) else (normalize_media_type(media),)
+    try:
+        targets = [entry["path"] for scope in scopes for entry in scan_best_silhouettes(
+            project_path, media_type=scope, label=getattr(args, "label", None),
+            pending_mode=None if getattr(args, "force", False) else canonical_mode(config),
+            **({"registry": args.resource_registry} if getattr(args, "resource_registry", None) else {}),
+        )]
+    except (ValueError, OSError) as exc:
+        print(f"✗ Pending engraving selection failed: {exc}", file=sys.stderr)
+        sys.exit(1)
     limit = getattr(args, "limit", None)
     if limit:
         targets = targets[:limit]
 
     if not targets:
-        print("No Best silhouettes need a new engraving in this mode.")
+        print("No marked silhouettes need a new engraving in this mode.")
         return
 
     print(f"Local engraving batch: {len(targets)} silhouette(s)  backend={config['model']['transformer_backend']}")
@@ -11898,14 +11902,14 @@ def build_parser(*, read_preferences=True):
 
     p_eng_lbatch = engraving_sub.add_parser(
         "local-batch",
-        help="Convert all human-best silhouettes with the local model",
+        help="Convert marked silhouettes without linked engravings using the local model",
     )
     p_eng_lbatch.add_argument(
         "--media",
         dest="media",
         default="movie",
         metavar="MEDIA_TYPE",
-        help="Media type to scan (default: movie)",
+        help="Media type: movie, gameplay or both (default: movie)",
     )
     p_eng_lbatch.add_argument(
         "--label",

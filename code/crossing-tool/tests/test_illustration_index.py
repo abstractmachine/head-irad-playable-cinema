@@ -3,7 +3,7 @@ import sqlite3
 import pytest
 from argparse import Namespace
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 import cli
 import services.illustration_index as illustration_index_mod
@@ -26,6 +26,225 @@ from services.illustration_index import (
     rebuild_index,
 )
 from test_resource_storage import writable
+
+
+@pytest.fixture
+def pending_collection(writable):
+    from data.resource_storage import ResourceStore
+    from services.resource_publication import publish_resource
+    from test_resource_storage import _engraving_draft
+
+    project, registry, instance, content, image = writable
+    identities = {}
+    for index, state in enumerate(("frame", "isolated", "unlinked", "unmarked", "failed")):
+        if index:
+            instance = ResourceStore(project, registry, approved=True).register_extractions([
+                {**content, "registration_key": f"{index + 2:064x}"},
+            ])[0][1]
+        identities[state] = instance
+        metadata = {**content, "instance_id": instance, "human_best": state != "unmarked"}
+        if state in ("frame", "isolated", "unlinked"):
+            draft = _engraving_draft((project, registry, instance, metadata, image),
+                                     mode="isolated" if state == "isolated" else "frame")
+            if state != "unlinked":
+                publish_resource(project, registry, instance, "engravings", draft, image,
+                                 mode=state, approved=True)
+        else:
+            publish_resource(project, registry, instance, "silhouettes", metadata, image, approved=True)
+            if state == "failed":
+                store = ResourceStore(project, registry, approved=True)
+                attempt = store.reserve_generation_run(instance, "objects", "field", "local", "frame")
+                store.finish_generation_attempt(attempt, "failed")
+    rebuild_index(project, "silhouettes", "movie")
+    rebuild_index(project, "silhouettes", "gameplay")
+    return project, registry, identities
+
+
+@pytest.mark.parametrize("mode", [None, "frame", "isolated"])
+@pytest.mark.parametrize("engraved", [None, True, False])
+def test_engraving_state_filters_use_only_linked_relationships(pending_collection, monkeypatch, mode, engraved):
+    project, registry, identities = pending_collection
+    linked = {identities[state] for state in ("frame", "isolated") if mode is None or state == mode}
+    marked = set(identities.values()) - {identities["unmarked"]}
+    expected = marked if engraved is None else marked & linked if engraved else marked - linked
+    monkeypatch.setattr(illustration_index_mod, "rebuild_index",
+                        Mock(side_effect=AssertionError("Rebuilt an index while filtering")))
+    with patch.object(illustration_index_mod, "_deserialize_record",
+                      wraps=illustration_index_mod._deserialize_record) as consume:
+        facets = query_facets(project, "silhouettes", ALL_MEDIA,
+                              human_best=True, engraved=engraved, engraving_mode=mode)
+        assert facets["labels"] == ([{"label": "field", "count": len(expected)}] if expected else [])
+        consume.assert_not_called()
+        page = query_page(
+            project, "silhouettes", ALL_MEDIA, human_best=True,
+            engraved=engraved, engraving_mode=mode, title="film",
+            field="objects", letter="F", label="field", offset=0, limit=1,
+        )
+        assert page["status"] == "ready"
+        assert page["total"] == len(expected)
+        assert len(page["records"]) == min(1, len(expected))
+        assert consume.call_count <= 1
+        if expected:
+            assert page["records"][0]["instance_id"] in expected
+        missing = query_page(project, "silhouettes", "movie", human_best=True,
+                             engraved=engraved, engraving_mode=mode, field="animals")
+        assert missing["total"] == 0
+    assert query_page(project, "silhouettes", "movie", human_best=False,
+                      engraved=False, engraving_mode=mode)["total"] == 1
+
+
+def test_pending_counts_and_batch_selection_share_indexed_scope(pending_collection, monkeypatch):
+    from services import resource_resolution
+    from services.engraving_batch import query_pending_silhouettes, scan_best_silhouettes
+
+    project, registry, identities = pending_collection
+    forbidden = Mock(side_effect=AssertionError("Pending count consumed a resource"))
+    with monkeypatch.context() as scoped:
+        scoped.setattr(illustration_index_mod, "_deserialize_record", forbidden)
+        scoped.setattr(resource_resolution, "indexed_publications", forbidden)
+        scoped.setattr(resource_resolution, "resolve_silhouette", forbidden)
+        scoped.setattr("services.engraving_paths.engraving_is_generated", forbidden)
+        assert query_pending_silhouettes(project, ALL_MEDIA, count_only=True)["total"] == 3
+        assert query_pending_silhouettes(project, "movie", mode="isolated", count_only=True)["total"] == 3
+        assert query_pending_silhouettes(project, "movie", label="other", count_only=True)["total"] == 0
+    monkeypatch.setattr(resource_resolution, "indexed_publications", forbidden)
+    monkeypatch.setattr("services.engraving_paths.engraving_is_generated", forbidden)
+    pending = scan_best_silhouettes(project, "movie", pending_mode="frame", registry=registry)
+    assert {entry["meta"]["instance_id"] for entry in pending} == {
+        identities["isolated"], identities["unlinked"], identities["failed"],
+    }
+
+
+def test_local_batch_consumes_pending_mode_and_all_media_scope(pending_collection, writable, monkeypatch, capsys):
+    from services.engraving_local_config import resolve_config
+    from services.engraving_batch import query_pending_silhouettes
+    from data import resource_locations
+    from data.resource_storage import ResourceStore
+    from services.resource_publication import publish_resource
+
+    project, registry, _ = pending_collection
+    _, _, _, content, image = writable
+    media = {"media_id": "game_rdr2_ce5e0bba", "filename": "recording.mp4"}
+    record = {**media, "media_type": "gameplay", "filename_stem": "recording",
+              "shot_id": media["media_id"] + "@f000010-f000020",
+              "frame": 12, "field": "objects", "label": "field"}
+    (project / "data/metadata/gameplay.json").write_text(json.dumps({"media": [media]}))
+    annotation = resource_locations.annotation_destination(project, media, "gameplay")
+    annotation.parent.mkdir(parents=True)
+    annotation.write_text(json.dumps([{"shot": {"shot_id": record["shot_id"],
+                                               "annotation": {"objects": ["field"]}}}]))
+    store = ResourceStore(project, registry, approved=True)
+    store.commit_annotation_layout(media, "gameplay", "media-first-v1")
+    instance = store.register_extractions([{**record, "registration_key": "f" * 64}])[0][1]
+    publish_resource(project, registry, instance, "silhouettes",
+                     {**content, **record, "instance_id": instance, "human_best": True}, image, approved=True)
+    rebuild_index(project, "silhouettes", "gameplay")
+    expected = query_pending_silhouettes(project, ALL_MEDIA)["records"]
+    assert {record["media_type"] for record in expected} == {"movie", "gameplay"}
+    monkeypatch.setattr(cli, "_require_path", lambda: None)
+    monkeypatch.setattr(cli.prefs, "get", lambda key, default=None: str(project) if key == "path" else default)
+    monkeypatch.setattr(cli.prefs, "set", lambda *args: None)
+    monkeypatch.setattr(cli, "_local_engraving_config", lambda args: resolve_config())
+    convert = Mock(side_effect=lambda project, sources, **kwargs: {
+        "converted": 0, "reused": 0, "needs_review": 0, "rejected": 0,
+        "failed": len(sources), "total": len(sources),
+    })
+    monkeypatch.setattr("services.engraving_local_pipeline.convert_batch", convert)
+    monkeypatch.setattr("services.resource_resolution.indexed_publications",
+                        Mock(side_effect=AssertionError("Enumerated silhouettes")))
+    args = cli.build_parser().parse_args([
+        "engraving", "local-batch", "--media", "both", "--approved-resource-edit", "--link",
+    ])
+    args.resource_registry = registry
+    for limit in (None, 2):
+        args.limit = limit
+        with pytest.raises(SystemExit) as failure:
+            args.func(args)
+        assert failure.value.code == 1
+        assert convert.call_args.args[1] == [record["path"] for record in expected[:limit]]
+        assert convert.call_args.kwargs["force"] is False
+        assert query_pending_silhouettes(project, ALL_MEDIA, count_only=True)["total"] == 4
+    assert "failed=2" in capsys.readouterr().out
+
+
+def test_link_removal_updates_pending_without_silhouette_rebuild(pending_collection, monkeypatch):
+    from services.engraving_batch import query_pending_silhouettes
+    from services.engraving_lifecycle import plan_resource_removal, apply_removal
+
+    project, registry, identities = pending_collection
+    before = load_index(project, "silhouettes", "movie")
+    assert query_pending_silhouettes(project, "movie", count_only=True)["total"] == 3
+    monkeypatch.setattr(illustration_index_mod, "rebuild_index",
+                        Mock(side_effect=AssertionError("Removal rebuilt an index")))
+    plan = plan_resource_removal(project, [
+        {"instance_id": identities["frame"], "kind": "engravings", "mode": "frame"},
+    ])
+    apply_removal(project, plan, approved=True)
+    assert load_index(project, "silhouettes", "movie") == before
+    assert query_pending_silhouettes(project, "movie", count_only=True)["total"] == 4
+
+
+@pytest.mark.parametrize("kind", ["silhouettes", "engravings"])
+@pytest.mark.parametrize("selected", [None, True, False])
+@pytest.mark.parametrize("media", ["movie", ALL_MEDIA])
+def test_indexed_selection_filters_pages_and_facets(writable, monkeypatch, kind, selected, media):
+    from collections import Counter
+
+    project, *_ = writable
+    records_by_media = {
+        "movie": [
+            {"filename_stem": "Alpha", "field": "animals", "label": "bird", "human_best": True},
+            {"filename_stem": "Beta", "field": "objects", "label": "hat", "human_best": True},
+            {"filename_stem": "Alpha", "field": "animals", "label": "bird"},
+            {"filename_stem": "Alpha", "field": "objects", "label": "hat", "human_best": False},
+        ],
+        "gameplay": [
+            {"filename_stem": "Gamma", "field": "animals", "label": "bird", "human_best": True},
+        ],
+    }
+    for mt, records in records_by_media.items():
+        rebuild_index(project, kind, mt)
+        for index, record in enumerate(records):
+            record.update(
+                path=project / f"{mt}-{index}.json", media_type=mt,
+                object_id=f"{mt}-{index}", confidence=index / 10,
+                assignment={"state": "active"},
+            )
+        with sqlite3.connect(index_path(project, kind, mt)) as connection:
+            illustration_index_mod._insert_records(connection, project, records)
+
+    # These are SQL fixtures: resource consumption is separate from index filtering.
+    deserialize = Mock(side_effect=lambda project, payload: json.loads(payload))
+    monkeypatch.setattr(illustration_index_mod, "_deserialize_record", deserialize)
+    monkeypatch.setattr(illustration_index_mod, "rebuild_index",
+                        Mock(side_effect=AssertionError("Browsing rebuilt an index")))
+    scope = records_by_media["movie"] if media == "movie" else sum(records_by_media.values(), [])
+    expected = [r for r in scope if selected is None or bool(r.get("human_best")) == selected]
+    from visualizers.components.illustration_browser import _CatalogLoader
+    from visualizers.components.illustration_source import EngravingSource, SilhouetteSource
+
+    source = (SilhouetteSource if kind == "silhouettes" else EngravingSource)(str(project))
+    source.set_selection_filter(selected)
+    loader = _CatalogLoader(source, media)
+    loader.run()
+    assert loader.result_cache["films"] == sorted({r["filename_stem"] for r in scope})
+    facets = query_facets(project, kind, media, human_best=selected)
+    deserialize.assert_not_called()
+    assert facets["titles"] == sorted({r["filename_stem"] for r in expected})
+    assert facets["fields"] == sorted({r["field"] for r in expected})
+    assert facets["labels"] == [
+        {"label": label, "count": count}
+        for label, count in sorted(Counter(r["label"] for r in expected).items())
+    ]
+    page = query_page(project, kind, media, human_best=selected, offset=1, limit=1)
+    assert page["total"] == len(expected)
+    assert len(page["records"]) == min(1, max(0, len(expected) - 1))
+    matching = query_page(
+        project, kind, media, human_best=selected,
+        title="Alpha", field="animals", letter="B", label="bird", limit=1,
+    )
+    assert matching["total"] == (2 if selected is None else 1)
+    assert matching["records"][0]["label"] == "bird"
 
 
 def test_engraving_rebuild_reads_only_registered_engravings_and_related_annotations(writable, monkeypatch):

@@ -435,10 +435,12 @@ class IllustrationPane(QWidget):
         _browser_kwargs = dict(thumb_size=_THUMB_SIZE, detach_controls=True)
         self._browser_sil = IllustrationBrowser(
             source=self._sil_source, media_type=media_type,
+            zoom_pref_key="illustration_browser_zoom_silhouettes",
             timing_start=self._illustration_timing_start, **_browser_kwargs
         )
         self._browser_eng = IllustrationBrowser(
             source=self._eng_source, media_type=media_type, light_bg=True,
+            zoom_pref_key="illustration_browser_zoom_engravings",
             auto_load=False, **_browser_kwargs
         )
         # Active browser alias — updated on tab switch.
@@ -635,6 +637,7 @@ class IllustrationPane(QWidget):
         panel.add_widget(section)
         self._sil_annotation_section = section
         self._sil_annotation_table = table
+        section.expandedChanged.connect(self._on_annotation_expanded)
         self._clear_sil_annotation()
 
     def _build_source_panel(
@@ -654,6 +657,45 @@ class IllustrationPane(QWidget):
         Returns (TabPanel, sort_combo, meta_rows). sort_combo is None without sorting.
         """
         panel = self._make_source_tab_panel()
+
+        selection_sec = CollapsibleSection("Selection")
+        selection = QComboBox()
+        from visualizers.components.combo_popup import style_canonical_combo
+        style_canonical_combo(selection)
+        selection.setFixedHeight(24)
+        selection.setMinimumContentsLength(8)
+        selection.setMaxVisibleItems(6)
+        engraving = browser is self._browser_eng
+        selection.addItem("<All Engravings>" if engraving else "<All Silhouettes>", None)
+        selection.addItem("Selected" if engraving else "Marked", True)
+        selection.addItem("Unselected" if engraving else "Unmarked", False)
+        selection.currentIndexChanged.connect(
+            lambda _index: browser.set_selection_filter(selection.currentData())
+        )
+        browser.selectionFilterChanged.connect(
+            lambda value: selection.setCurrentIndex(selection.findData(value))
+        )
+        selection_sec.add_widget(selection)
+        panel.add_widget(selection_sec)
+        if not engraving:
+            state_sec = CollapsibleSection("Engraving")
+            state = QComboBox()
+            style_canonical_combo(state)
+            state.setFixedHeight(24)
+            state.setMinimumContentsLength(8)
+            state.setMaxVisibleItems(6)
+            state.addItem("<All States>", None)
+            state.addItem("Engraved", True)
+            state.addItem("Not Engraved", False)
+            state.setToolTip("Linked engravings in frame mode, matching Generate Marked")
+            state.currentIndexChanged.connect(
+                lambda _index: browser.set_engraving_filter(state.currentData())
+            )
+            browser.engravingFilterChanged.connect(
+                lambda value: state.setCurrentIndex(state.findData(value))
+            )
+            state_sec.add_widget(state)
+            panel.add_widget(state_sec)
 
         # ── Filter ────────────────────────────────────────────────────────
         filter_sec = CollapsibleSection("Filter",
@@ -717,6 +759,7 @@ class IllustrationPane(QWidget):
     def _build_tools_section(self, panel: TabPanel) -> None:
         """Add the Tools collapsible section to *panel*."""
         tools_sec = CollapsibleSection("Tools", pref_key="ill_section_tools")
+        self._add_zoom_controls(tools_sec, self._browser_sil)
         _icon_sz = QSize(14, 14)
         _open_icon, _open_icon_hover = self._make_btn_icon("open-in-window", 14)
 
@@ -726,7 +769,7 @@ class IllustrationPane(QWidget):
         _rl.setContentsMargins(0, 0, 0, 0)
         _rl.setSpacing(theme.SECTION_GAP)
 
-        self._best_btn = QPushButton("Best")
+        self._best_btn = QPushButton("Mark")
         self._best_btn.setCheckable(True)
         self._best_btn.setFocusPolicy(Qt.NoFocus)
         self._best_btn.setEnabled(False)
@@ -777,7 +820,7 @@ class IllustrationPane(QWidget):
         self._eng_viz_btn.clicked.connect(self._visualize_engraving)
         _eng_rl.addWidget(self._eng_viz_btn, 1)
         tools_sec.add_widget(_eng_row)
-        self._eng_batch_btn = HoverIconButton("Generate All Marked", _b_icon, _b_icon_hover)
+        self._eng_batch_btn = HoverIconButton("Generate Marked", _b_icon, _b_icon_hover)
         self._eng_batch_btn.setIconSize(_icon_sz)
         self._eng_batch_btn.setFocusPolicy(Qt.NoFocus)
         self._eng_batch_btn.setCheckable(True)   # stays highlighted while running
@@ -807,7 +850,7 @@ class IllustrationPane(QWidget):
             "a\u2013z / # \u2014 letter\n"
             "Shift+\u2191\u2193 \u2014 keyword\n"
             "Shift+\u2190\u2192 \u2014 page\n"
-            "Enter \u2014 toggle best\n"
+            "Enter \u2014 mark / unmark\n"
             "Shift+Enter \u2014 shotlist"
         )
         panel.add_widget(tools_sec)
@@ -903,6 +946,7 @@ class IllustrationPane(QWidget):
     def _build_engraving_tools_section(self, panel: TabPanel) -> None:
         """Add the Engravings Tools section (Viewer + Best buttons)."""
         tools_sec = CollapsibleSection("Tools", pref_key="ill_eng_section_tools")
+        self._add_zoom_controls(tools_sec, self._browser_eng)
         _icon_sz = QSize(14, 14)
         _abtn = self._btn_style()
         _v_icon, _v_icon_hover = self._make_btn_icon("media-image", 14)
@@ -912,7 +956,7 @@ class IllustrationPane(QWidget):
         _rl.setContentsMargins(0, 0, 0, 0)
         _rl.setSpacing(theme.SECTION_GAP)
 
-        self._eng_best_btn = QPushButton("Selected")
+        self._eng_best_btn = QPushButton("Select")
         self._eng_best_btn.setCheckable(True)
         self._eng_best_btn.setFocusPolicy(Qt.NoFocus)
         self._eng_best_btn.setEnabled(False)
@@ -1038,6 +1082,9 @@ class IllustrationPane(QWidget):
 
     def _on_selection_changed(self, rec: dict) -> None:
         """Update the inspector panel when the browser selection changes."""
+        sender = self.sender()
+        if sender in (self._browser_sil, self._browser_eng) and sender is not self._browser:
+            return
         self._show_object_meta(rec)
         self._update_best_btn()
 
@@ -1083,16 +1130,17 @@ class IllustrationPane(QWidget):
         shot_id = str(rec.get("shot_id") or "")
         if not all((filename, media_type, shot_id)):
             return None, "Unavailable"
-        annotation_path = get_annotation_json_path(
-            self._project_path, filename, media_type, registry=rec.get("resource_registry")
-        )
-        if rec.get("resource_registry"):
-            from data.resource_locations import resolve_annotation
-            annotation_path = resolve_annotation(self._project_path, filename, media_type, registry=rec["resource_registry"])
         try:
+            if rec.get("resource_registry"):
+                from data.resource_locations import resolve_annotation
+                annotation_path = resolve_annotation(self._project_path, filename, media_type, registry=rec["resource_registry"])
+            else:
+                annotation_path = get_annotation_json_path(self._project_path, filename, media_type)
             entries = json.loads(annotation_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError:
             return None, "Unavailable"
+        except ValueError as exc:
+            return None, str(exc)
         if not isinstance(entries, list):
             return None, "Unavailable"
         for entry in entries:
@@ -1103,6 +1151,10 @@ class IllustrationPane(QWidget):
                     return annotation, ""
                 break
         return None, "No annotation"
+
+    def _on_annotation_expanded(self, expanded: bool) -> None:
+        if expanded and self._browser is self._browser_sil and self._current_rec:
+            self._show_sil_annotation(self._current_rec)
 
     def _show_sil_annotation(self, rec: dict) -> None:
         table = self._sil_annotation_table
@@ -1159,6 +1211,9 @@ class IllustrationPane(QWidget):
     # Object inspector
 
     def _clear_meta(self) -> None:
+        sender = self.sender()
+        if sender in (self._browser_sil, self._browser_eng) and sender is not self._browser:
+            return
         self._cancel_relationship_lookup()
         self._relationship_identity = None
         self._engraving_choices = []
@@ -1175,6 +1230,7 @@ class IllustrationPane(QWidget):
             self._eng_delete_btn.setText("Delete")
         btn = self._active_best_btn
         if btn is not None:
+            btn.setText("Select" if self._browser is self._browser_eng else "Mark")
             btn.setEnabled(False)
             btn.blockSignals(True)
             btn.setChecked(False)
@@ -1184,7 +1240,7 @@ class IllustrationPane(QWidget):
             self._sam_btn.setEnabled(False)
         if hasattr(self, "_eng_viz_btn"):
             self._eng_viz_btn.setEnabled(False)
-        self._update_eng_buttons()
+        self._update_eng_buttons(refresh_batch=False)
 
     def _activate_primary_action(self) -> None:
         """Shift+Enter / double-click primary action for the active source."""
@@ -1255,7 +1311,7 @@ class IllustrationPane(QWidget):
         _set("semantic_field", _fmt(_stored("semantic_field")))
         assignment = rec.get("assignment") if isinstance(rec.get("assignment"), dict) else {}
         _set("assignment_state", str(assignment.get("state") or "active"))
-        if self._browser is self._browser_sil:
+        if self._browser is self._browser_sil and self._sil_annotation_section.is_expanded():
             self._show_sil_annotation(rec)
         else:
             self._clear_sil_annotation()
@@ -1282,7 +1338,7 @@ class IllustrationPane(QWidget):
         if hasattr(self, "_shotlist_btn"):
             self._shotlist_btn.setEnabled(_can_open)
             self._sam_btn.setEnabled(_can_open)
-        self._update_eng_buttons()
+        self._update_eng_buttons(refresh_batch=False)
 
     # ------------------------------------------------------------------
     # Best-selection workflow
@@ -1292,6 +1348,9 @@ class IllustrationPane(QWidget):
         if btn is None:
             return
         rec = self._browser.currentItem()
+        marked = bool(rec and rec.get("human_best"))
+        engraving = self._browser is self._browser_eng
+        btn.setText(("Deselect" if marked else "Select") if engraving else ("Unmark" if marked else "Mark"))
         if rec is None:
             btn.setEnabled(False)
             btn.blockSignals(True)
@@ -1332,9 +1391,10 @@ class IllustrationPane(QWidget):
             kind = "silhouettes" if self._browser is self._browser_sil else "engravings"
             self._browser._index_status = load_index(self._project_path, kind, self._browser._media_type)
             self._update_rebuild_index_buttons()
+            self._browser.refresh_selection()
         self._browser.refresh_highlights()
         self._update_best_btn()
-        self._update_eng_buttons()
+        self._update_eng_buttons(refresh_batch=self._browser is self._browser_sil)
 
     def _unmark_best(self) -> None:
         from services.silhouette_curation import unmark_best
@@ -1350,39 +1410,34 @@ class IllustrationPane(QWidget):
             kind = "silhouettes" if self._browser is self._browser_sil else "engravings"
             self._browser._index_status = load_index(self._project_path, kind, self._browser._media_type)
             self._update_rebuild_index_buttons()
+            self._browser.refresh_selection()
         self._browser.refresh_highlights()
         self._update_best_btn()
-        self._update_eng_buttons()
+        self._update_eng_buttons(refresh_batch=self._browser is self._browser_sil)
 
     # ------------------------------------------------------------------
     # Action buttons
 
     def _count_pending_engravings(self) -> int | None:
-        """Return the indexed count, or unknown after canonical selection edits."""
-        from services.illustration_index import load_index
-        media = self._browser_sil._media_type
+        """Count pending relationships without materializing marked silhouettes."""
+        from services.engraving_batch import query_pending_silhouettes
+        from services.illustration_index import ALL_MEDIA
+        media = self._eng_batch_media if self._eng_batch_running else self._browser_sil._media_type
         if not media:
             return 0
-        state = load_index(self._project_path, "silhouettes", media)
-        if state["status"] != "ready":
-            self._eng_batch_btn.setToolTip(
-                "Best count unavailable: rebuild the silhouette index to refresh it. "
-                "Generation uses current canonical Best selections."
-            )
-            return None
-        self._eng_batch_btn.setToolTip("")
         try:
-            from services.engraving_paths import engraving_status as _eng_status
-            return sum(
-                1 for r in (self._sil_source.records(human_best=True) if hasattr(self, "_sil_source") else [])
-                if r.get("path") and
-                _eng_status(self._project_path, r["path"], r, mode="frame") != "generated"
-            )
+            result = query_pending_silhouettes(self._project_path, media, mode="frame", count_only=True)
         except (ValueError, OSError) as exc:
             self._eng_batch_btn.setToolTip(str(exc))
             return None
+        scope = "all media" if media == ALL_MEDIA else media
+        self._eng_batch_btn.setToolTip(
+            "Marked silhouettes without linked frame engravings across all titles and categories "
+            f"in the {scope} scope; independent of browse filters."
+        )
+        return result["total"]
 
-    def _update_eng_buttons(self) -> None:
+    def _update_eng_buttons(self, *, refresh_batch: bool = True) -> None:
         """Enable/disable and label the Engraving and Marked generation buttons."""
         if not hasattr(self, "_eng_gen_btn"):
             return
@@ -1390,33 +1445,33 @@ class IllustrationPane(QWidget):
             return  # keep running state intact
 
         rec = self._current_rec
-        if rec and rec.get("path"):
-            status = None
-            try:
-                from services.engraving_paths import engraving_status as _eng_status
-                status = _eng_status(self._project_path, rec["path"], rec, mode="frame")
-                done = status in ("generated", "generating")
-            except Exception:
-                done = False
-            self._eng_gen_btn.setEnabled(not done)
+        if self._browser is self._browser_sil and rec and rec.get("path"):
+            self._lookup_engravings(rec)
+            checking = self._relationship_loader is not None
+            done = any(choice.get("mode") == "frame" for choice in self._engraving_choices)
+            self._eng_gen_btn.setEnabled(not checking and not done)
             self._eng_gen_btn.setChecked(False)
-            self._eng_gen_btn.setText("Linked" if status == "generated" else "Engrave")
+            self._eng_gen_btn.setText("Linked" if done else "Engrave")
             self._eng_gen_btn.setToolTip(
-                "A derived engraving is linked to this silhouette" if status == "generated" else ""
+                "Checking linked engravings" if checking else
+                ("A derived engraving is linked to this silhouette" if done else self._eng_viz_btn.toolTip())
             )
             self._eng_viz_btn.setEnabled(bool(self._engraving_choices))
-            if self._browser is self._browser_sil:
-                self._lookup_engravings(rec)
         else:
+            self._cancel_relationship_lookup()
+            self._relationship_identity = None
+            self._engraving_choices = []
             self._eng_gen_btn.setEnabled(False)
             self._eng_gen_btn.setChecked(False)
             self._eng_gen_btn.setText("Engrave")
+            self._eng_gen_btn.setToolTip("")
             self._eng_viz_btn.setEnabled(False)
 
-        n = self._count_pending_engravings()
-        self._eng_batch_btn.setEnabled(n is None or n > 0)
-        self._eng_batch_btn.setChecked(False)
-        self._eng_batch_btn.setText(f"Generate Marked ({n})" if n else "Generate Marked")
+        if refresh_batch:
+            n = self._count_pending_engravings()
+            self._eng_batch_btn.setEnabled(n is None or n > 0)
+            self._eng_batch_btn.setChecked(False)
+            self._eng_batch_btn.setText(f"Generate Marked ({n})" if n else "Generate Marked")
 
 
 
@@ -1494,6 +1549,8 @@ class IllustrationPane(QWidget):
             ))
         self._relationship_identity = None
         self._browser_eng.reload()
+        if self._sil_source._engraving_filter is not None:
+            self._browser_sil.refresh_selection(force=True)
         self._update_eng_buttons()
 
     def _toggle_batch_generation(self) -> None:
@@ -1508,6 +1565,7 @@ class IllustrationPane(QWidget):
         n = self._count_pending_engravings()
         if n == 0:
             return
+        self._eng_batch_media = self._browser_sil._media_type or "movie"
         self._eng_batch_running = True
         self._eng_batch_progress = ""
         self._eng_gen_btn.setEnabled(False)
@@ -1515,7 +1573,8 @@ class IllustrationPane(QWidget):
         self._eng_batch_btn.setChecked(True)   # ACCENT highlight
         self._eng_batch_btn.setText(f"Cancel  ({n} left)" if n is not None else "Cancel")
         self._eng_count_timer.start()
-        media = self._browser_sil._media_type or "movie"
+        from services.illustration_index import ALL_MEDIA
+        media = "both" if self._eng_batch_media == ALL_MEDIA else self._eng_batch_media
         cmd = [
             sys.executable,
             str(Path(__file__).parent.parent / "cli.py"),
@@ -1539,6 +1598,7 @@ class IllustrationPane(QWidget):
         self._eng_batch_worker  = None
         self._eng_count_timer.stop()
         self._eng_batch_btn.setChecked(False)
+        self._relationship_identity = None
         if not ok and err and err != "Cancelled":
             self._eng_batch_btn.setText("Failed")
             if err:
@@ -1549,8 +1609,9 @@ class IllustrationPane(QWidget):
             ))
         else:
             self._update_eng_buttons()
-        self._relationship_identity = None
         self._browser_eng.reload()
+        if self._sil_source._engraving_filter is not None:
+            self._browser_sil.refresh_selection(force=True)
 
     def _open_engraving_in_viewer(self) -> None:
         """Open the selected engraving's output PNG in the OS default image viewer."""
@@ -1638,6 +1699,7 @@ class IllustrationPane(QWidget):
         self._relationship_identity = identity
         self._engraving_choices = []
         self._eng_viz_btn.setEnabled(False)
+        self._eng_viz_btn.setToolTip("")
         loader = _CatalogLoader(self._eng_source, identity["media_type"], parent=self)
         loader.destination_identity = identity
         loader.loaded.connect(self._on_relationships_loaded)
@@ -1653,6 +1715,7 @@ class IllustrationPane(QWidget):
         self._engraving_choices = (loader.result_destination or {}).get("choices", [])
         self._eng_viz_btn.setEnabled(bool(self._engraving_choices))
         self._eng_viz_btn.setToolTip(loader.result_error)
+        self._update_eng_buttons(refresh_batch=False)
 
     def _choose_engraving(self, records: list) -> None:
         from PyQt5.QtWidgets import QMenu
@@ -1694,6 +1757,9 @@ class IllustrationPane(QWidget):
         self._relationship_identity = None
         self._clear_meta()
         self._browser_eng.reload()
+        if self._sil_source._engraving_filter is not None:
+            self._browser_sil.refresh_selection(force=True)
+        self._update_eng_buttons()
 
     def _open_in_shotlist(self) -> None:
         rec = self._current_rec
@@ -1742,7 +1808,33 @@ class IllustrationPane(QWidget):
     # ------------------------------------------------------------------
     # Keyboard handling
 
+    def _add_zoom_controls(self, section: CollapsibleSection, browser: IllustrationBrowser) -> None:
+        manager = browser._zoom_manager
+        if manager is None:
+            return
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(theme.INSPECTOR_GAP)
+        for text, direction in (("Zoom +", 1), ("Zoom -", -1)):
+            button = QPushButton(text)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.setStyleSheet(self._btn_style())
+            button.clicked.connect(
+                lambda checked=False, delta=direction * manager._step:
+                manager.change_zoom(delta) if browser is self._browser else None
+            )
+            def update_enabled(value, btn=button, sign=direction):
+                btn.setEnabled(value < manager._max - 1e-6 if sign > 0
+                               else value > manager._min + 1e-6)
+            manager.zoomChanged.connect(update_enabled)
+            update_enabled(manager.zoom())
+            layout.addWidget(button, 1)
+        section.add_widget(row)
+
     def keyPressEvent(self, event) -> None:
+        if self._browser.handle_zoom_key(event):
+            return
         key = event.key()
         mod = event.modifiers()
         if not (mod & (Qt.ControlModifier | Qt.MetaModifier | Qt.AltModifier)):
@@ -2068,6 +2160,8 @@ class IllustrationWindow(WindowVisualizer):
         super().closeEvent(event)
 
     def keyPressEvent(self, event) -> None:
+        if self._catalog._browser.handle_zoom_key(event):
+            return
         key = event.key()
         mod = event.modifiers()
         # Delegate global window shortcuts to WindowVisualizer

@@ -36,6 +36,13 @@ keys are not intercepted.
 resets the active tab's zoom. `Ctrl+wheel` and the Inspector Zoom buttons use
 the same zoom state.
 
+## Illustration thumbnail zoom
+
+In both Silhouettes and Engravings, `Ctrl+Plus` / `Ctrl+Equals` zoom in,
+`Ctrl+Minus` zooms out, and `Ctrl+0` resets zoom. `Ctrl+wheel` over the grid
+and the Inspector's **Zoom +** / **Zoom -** buttons use the same state.
+Only the active tab responds; each tab remembers its own zoom.
+
 ## Shotlist Visualizer
 
 | Key | Action |

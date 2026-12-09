@@ -253,6 +253,128 @@ shared verbose/JSON/tooltip diagnostics. Syntax and whitespace checks passed.
 Temporary canonical fixtures only; no production inspection, index rebuilding,
 statistics refresh, inference or commit.
 
+### E4.1 — Fluid Illustration item navigation
+
+Item selection previously called the full Generate Marked count path: one
+Best-set query/materialization, canonical resolution of every matching silhouette,
+and one engraving-status sidecar read per Best item plus another for the selected
+record. This happened on both source tabs. Annotation loaded even when collapsed;
+double-click repeated the preceding selection callback.
+
+Selection now consumes existing page records/cells. The existing bounded,
+cancellable relationship worker supplies both Derived and Engrave/Linked controls;
+no separate selected-item status read remains. Batch totals refresh only at
+relevant reload/edit/generation/removal boundaries, not selection or engraving
+Selected edits. Collapsed Annotation is lazy through the existing section signal;
+expanded Annotation retains one authenticated source read/parse. Its redundant
+preliminary path resolution is removed. Double-click activates without re-emitting
+an unchanged selection. No new cache, worker, debounce or loading framework.
+
+Temporary three-Best instrumentation measured per-selection Best materializations
+**1 -> 0**, engraving-status reads **4 -> 0**, and bounded relationship requests
+**1 -> 1**. Annotation loads remain **1 -> 1** while expanded, **1 -> 0** collapsed.
+For N Best items, the eliminated materialization previously resolved N canonical
+silhouettes; these counts describe the source path, not production profiling.
+
+Verification: **23 focused tests passed**, including 43 successive mouse/auto-repeat
+selection events on each tab, unchanged bounded page loading, lazy/current and
+authenticated annotations, superseded relationship results, canonical Best/Selected,
+Shotlist/Segmentation targets, local-generation dispatch and count-refresh events.
+Syntax and whitespace checks passed. Implementation **+42/-32** lines; no production
+access, index rebuild, generation, new infrastructure or commit. Operator GUI
+confirmation remains outstanding.
+
+### E4.2 — Illustration Marked and Selected filtering
+
+The existing indexed `human_best` page predicate now drives a Selection dropdown
+at the top of each Illustration inspector: All / Marked / Unmarked for silhouettes,
+All / Selected / Unselected for engravings. Ordinary launch is unrestricted.
+The same predicate extends existing facet queries, including all-media queries;
+scope, title, field, letter, vocabulary, mode and sorting remain composable.
+Browsing does not enumerate resource JSON to discover markers. Explicit batch
+action queries keep their own scope rather than inheriting the browse filter.
+
+Canonical marker publication and incremental per-instance index maintenance are
+unchanged. An item leaving the active filter triggers bounded current-page
+queries, not catalog reload or index reconstruction. Unchanged cells/thumbnails
+are retained; the next item fills the vacant place. Selection follows the next
+item, falls back to the preceding item at the end, and clears honestly for an
+empty collection. Negative filters behave symmetrically. Exact navigation clears
+Selection so an explicitly requested record is not hidden.
+
+Keyword counts reuse the existing cancellable facet worker and bounded combo
+population without rebuilding the page. Active zero-match vocabulary filters
+remain explicit. No new cache, worker, selection storage, index family or
+generation path is introduced. E4.1's arrow/mouse selection path is unchanged.
+
+Verification: **62 focused tests passed** using temporary SQL and canonical
+publication fixtures. Coverage includes both source tabs, positive/negative/all
+selection, combined filters and media scopes, counts, pagination, incremental
+mark/unmark, retained cells, page refill, end/empty continuity, failed edits,
+exact destinations and E4.1 navigation regressions. Syntax and whitespace checks
+passed. Task-only implementation **+140/-5** lines, excluding the existing E4.1
+worktree changes. No production access, production index rebuild, generation or commit;
+operator GUI confirmation remains outstanding.
+
+#### Additional terminology and pending-generation filtering
+
+Illustration uses Mark/Unmark for silhouette generation intentions and
+Select/Deselect for engraving curation, without renaming persisted `human_best`
+or migrating data. The independent silhouette All States / Engraved / Not
+Engraved filter uses linked `frame` publications, matching default generation;
+Marked + Not Engraved is the pending collection.
+
+State filtering, facets and pending counts query existing indexed canonical
+resource locations by stable instance and mode. No new index columns, revision
+mechanisms or index rebuilds are required. Counts consume no resource payloads;
+ready-index batch selection uses the same predicate. Explicit generation retains
+its existing canonical discovery when a browse index is unavailable, rather than
+adding an index-readiness gate. Failed attempts and unlinked runs remain pending.
+
+Generate Marked covers all titles/categories within its media scope, not the
+current browse filters; All Media dispatches both media types with one shared model.
+Running countdowns retain their original scope. Individual item navigation does
+not trigger a recount. Existing generation/removal callbacks reconcile an active
+state-filtered page, and hidden-tab refreshes cannot replace the active inspector.
+Explicit single-item regeneration remains unchanged. No production generation,
+automatic marking, production index rebuilding or commit.
+
+Verification: **82 focused tests passed**, covering mode-specific linked states,
+independent marking/state/vocabulary filters, payload-free counts, unlinked and
+failed attempts, actual movie/gameplay batch targets, limits, link removal without
+silhouette-index invalidation, completion refreshes, hidden-tab inspector safety
+and E4.1/E4.2 navigation/curation regressions. Temporary fixtures and model stubs
+only; production GUI confirmation remains outstanding.
+
+### E4.3 — Illustration zoom interaction parity
+
+Both source tabs reuse `ZoomManager`, Catalog's window/browser keyboard
+delegation, zoom increments/limits and preference persistence, plus Mosaic's
+`request_reflow` integration. Existing Tools sections provide Zoom + / Zoom -;
+Ctrl+Plus, Ctrl+Equals, Ctrl+Minus, Ctrl+0 and Ctrl+wheel affect only the active
+browser. The existing browser event filter handles wheel input over the
+viewport, grid and cells; no new dispatcher, filter framework or worker.
+
+Zoom resizes retained `ThumbnailCell` widgets from their loaded image, with
+Catalog's maximum-size decode through the existing `ThumbnailLoader`.
+Page capacity remains based on the unzoomed viewport capacity so zoom cannot
+change record offsets or request another page. Selection stays visible, and
+arrow/Enter curation uses the existing navigation and incremental update paths.
+Other shared-browser callers have not opted into zoom and retain their behavior.
+
+Per zoom operation, fixture assertions establish **zero** page queries,
+resource-path resolutions, thumbnail reloads, cell rebuilds, pending recounts
+or selection/Inspector callbacks. This is operation-count evidence, not a
+production timing measurement. No production operations, rebuilds or commit.
+
+Verification: **101 focused tests passed**, including 11 new zoom cases
+covering both tabs, real keyboard focus/shortcuts, buttons, wheel targets,
+ordinary scrolling, limits, preferences, retained images/selection/filters,
+bounded page queries and Enter-driven filtered curation. Existing E4.1/E4.2
+and Catalog zoom regressions pass. Syntax and whitespace checks pass.
+Task-only implementation delta: **+120 / -8**, excluding tests and documentation.
+Offscreen temporary fixtures only; operator GUI confirmation remains outstanding.
+
 IDs below follow the latest agreed roadmap; earlier conversations grouped navigation/naming together as V1 and used different performance IDs. Use task names as well as IDs.
 
 | ID | Assignment | State |
