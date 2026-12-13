@@ -490,6 +490,197 @@ Discord messages, production operations, corpus traversal or commit.
 Implementation **+52 / -132** lines, excluding tests and documentation and measured
 against the E4.4c starting worktree (not the earlier E4.4b/V10 changes).
 
+### E5 — Engraving-oriented intermediate preparation
+
+Preflight verified 2026-12-12 for the ten artist-specified A01-A05/B01-B05
+identities; none substituted. All have authenticated published local `frame`
+runs with Qwen-Image-Edit-2511/Q8, contextual evidence, 1024-square working
+canvas, seed 42, repair 40 steps/true CFG 7 and engraving 40 steps/true CFG 4.
+Exact original frames, silhouette inputs, working subject/mask pixels and resolved
+engraving prompts reproduce the retained E4 evidence. B03's canonical label is
+rifle but its retained images depict the requested revolver; B05 is labelled
+lantern. These metadata differences do not change the selected identities.
+
+The existing JSON configuration now accepts an optional run-local
+`repair.prompt_template`, resolved through existing templating and retained
+provenance. Omission preserves normal project/default prompt loading. This
+enables E5-A/B/C without editing production prompts or introducing modes or another
+pipeline. Engraving/negative prompts, evidence routing, model settings, alpha
+finishing and canonical writer contracts are unchanged. Six A03/B05 smoke
+conditions must verify the protocol before the remaining twenty-four proceed;
+all runs are explicitly unlinked.
+
+Manifest, exact prompts/configs, immutable E4 evidence copies, execution script
+and report are under `outputs/experiments/e5-20261212/` in the configured project.
+The script uses existing canonical generation and retained-run transactions,
+shared local model and completion notifier. It records attempts and validation,
+checks original E4 resource hashes/revisions/links, and renders ten four-row
+comparison sheets plus pilot intermediate/final white/grey overview sheets.
+No E4 regeneration, linking, curation changes or automatic winner selection.
+
+Focused verification: **16 tests passed**, including run-local template precedence,
+unchanged engraving/evidence/settings and canonical local generation fixtures.
+An initial test invocation aborted natively because offscreen Qt was omitted;
+the corrected offscreen invocation passed. Syntax and whitespace checks passed.
+GPU bake-off completed: **30/30** new unlinked runs, six smoke conditions verified
+before the remaining twenty-four, zero execution failures/retries. All thirty
+retained runs and artifact manifests authenticated; all original E4 publication
+revisions, links, curatorial/resource files and retained evidence hashes remain
+unchanged. Existing automatic gates report 27 `needs_review` and 3 `rejected`:
+A01/A and A01/C disconnected-mark counts (48/23, maximum 12), B04/B silhouette
+IoU 0.151946. These are diagnostics, not artistic acceptance or rankings.
+
+Measured campaign execution: **3 h 28 min 46 s**, excluding later rendering and
+inspection; per-run processing 412.28-426.56 seconds, median 416.88 seconds,
+peak allocated VRAM 21.79 GiB. Sixteen full-resolution sheets are available
+(ten individual, two intermediate overviews, four white/grey final overviews),
+alongside the completed report, exact prompts/configs, results and verification.
+
+Initial visual observations are recorded separately from measurements/hypotheses:
+B03/B-C and B05 show local tonal/monochrome improvements, but source-specific
+material/morphology changes and substantial A03/A04 graphic regressions prevent
+any automatic production recommendation. B04 variants rotate the source pose.
+Recorded kernel differs from E4 (-44 to -48); recorded Python/Torch/CUDA/GPU match.
+No winner selected, production configuration or published resources changed,
+index rebuilding, visualizer changes or E6 work. E5 execution/deliverables are
+complete. The operator's subsequent artistic review found no sufficiently
+consistent improvement over E4; no variant becomes the production default.
+No automatic commit.
+
+### E6 — Non-generative photometric preparation
+
+**Phase 2 complete; stopped for artistic review.**
+Reused authenticated E4 `01-repair.png` for exact A03/A04/B02/B05 identities
+from the verified E5 manifest. Created sixteen fixed-canvas 1024-square RGB
+preparations: byte-identical P0; Pillow continuous-tone grayscale P1; P2 with a
+shared subject-sampled, capped global gamma lift; P3 with one gentle bilateral
+pass blended 50% with P2. No prompt, reconstruction, engraving, production
+configuration or visualizer changes; no new dependencies or permanent framework.
+
+Subject sampling excludes estimated near-white background and is retained for
+inspection, never applied as an image/alpha mask. Target median is 0.45 and
+minimum gamma 0.65; resolved exponents are 0.65/0.65/0.919479/0.890325.
+Median luma changes 29→62, 12→35, 107→115 and 104→115 respectively.
+Bilateral parameters are diameter 5, range sigma 12 and spatial sigma 2 pixels.
+All parameters are shared, independently configurable and recorded; none were
+tuned against individual artistic results.
+
+Results, exact parameters, per-condition provenance/measurements, full-resolution
+four-by-four overview with cinematic/E4 context, preview and report are under
+`outputs/experiments/e6-20261212/`. Visual review finds retained main ornament and
+construction, expected loss of colour-only distinctions and slight softening of
+fine texture; dark objects remain dark under the intervention cap. This does not
+establish improved engraving quality or a winning condition.
+
+Verification: **12 focused tests passed**; all sixteen saved conditions recompute
+pixel-exactly, P0 files are byte-identical, and protected E4/E5 hashes and E4
+links/revisions remain unchanged. CPU preparation/authentication/rendering took
+3.44 seconds, excluding later verification/inspection. No GPU/model
+initialization, generation, canonical publication, index rebuild, E7/E8 work or
+commit during Phase 1. The operator approved all sixteen preparations without
+stronger attenuation or smoothing on 2026-12-12.
+
+Phase 2 freezes their exact bytes, parameters and provenance, and authenticates
+the sixteen existing E4/E5 runs for these four identities. A bounded experimental
+driver calls the existing engraving, alpha and validation stages and canonical
+immutable-run writer directly; it never calls reconstruction or links a result.
+The complete E4 configuration and resolved engraving prompts remain unchanged;
+the explicit execution record distinguishes skipped reconstruction from the
+retained baseline's enabled repair configuration. P0 is regenerated for each
+object as a current-environment control, not replaced by the historical E4 final.
+Preparation/execution fixture verification: **17 focused tests passed**. Phase 2
+outputs are isolated under the experiment's `phase2/`. All **16/16** engraving-only
+runs completed, authenticated and retained unlinked; zero execution failures,
+retries or automatic rejections. All automatic verdicts remain `needs_review`.
+Measured campaign wall time is **42 min 46 s**, excluding later rendering,
+verification and reporting; median engraving time 158.04 seconds, peak allocated
+VRAM 21.35 GiB.
+
+All four regenerated P0 raw engravings and alpha-finished images are
+**byte-identical to retained E4**, despite the recorded kernel difference.
+Prepared inputs/parameters, original selected-object E4/E5 runs, protected
+resource/curatorial files and E4 links/revisions remain unchanged. Four individual
+comparison sheets and white/neutral-grey collection overviews, with all previews,
+are complete alongside the report, exact prompts/configs, validation, timing,
+source/software provenance and independent verification.
+
+Visual observations are separated from measurements and hypotheses: A03 retains
+constructive hatching; A04 P1 changes the head/ear silhouette and tack; B02 still
+shows patterned black areas and soft grey shading rather than consistent
+constructive hatching; B05 loses unwanted blue but not its patterned graphic
+treatment. No winning condition is selected. No reconstruction, production
+default changes, resource linking, index rebuild, E7/E8 work or automatic commit.
+
+### E7 — Constructive engraving and historical visual conditioning
+
+**Phase 1 complete; final E7-S/E7-H references await artistic approval. No GPU execution.**
+The operator's E6 review confirmed successful colour removal without the
+systematic E5 regressions; the decorative lamps still lack convincing
+constructive engraving. E7 investigates graphic autonomy without morphological
+autonomy, not further reconstruction or stronger photometric preparation.
+
+Authenticated only the A03 boot and B02 lantern E6-P2 canonical runs and froze
+their exact prepared inputs and existing engravings as G0. Five proposed
+historical references cover organic, mechanical, animal, textural and optical
+description: Scientific American Supplement (1892), Jardine/Lizars (1843),
+Dillmont (catalogue-dated 1890) and Ganot/Atkinson (1893). Original scans,
+publication/rights evidence, candidate decisions, exact crops, deterministic
+paper normalization, cleaned masters and full-size/preview review sheets are
+retained under `outputs/experiments/e7-20261212/`. The same five masters form a
+captionless shared plate and the independent-image organization. No optional
+mineral reference is proposed. At the first artistic review the operator
+approved the other references but requested removal of the engine's ground
+shadow and stronger preservation of the fish's drawing marks. The revised
+engine removes only a recorded external-ground polygon; all other engine pixels
+remain exact. Fish paper estimation now samples blank border strips rather than
+mistaking dense interior drawing for paper, and bypasses the highlight lift.
+The same central muscle region's median luma changes 217→173 versus the first
+proposal; this is a photometric measurement, not an aesthetic score. The three
+other references remain byte-identical. Earlier revisions are retained; revised
+animal-reference approval and the G3 decision remain pending. The operator later
+rejected all four shortlisted rhinoceros illustrations and relaxed the species
+constraint, not the graphic criteria. The subsequent crayfish/horse shortlist
+is retained under `outputs/experiments/e7-20261212/animal-shortlist-20261213/`;
+the crayfish was rejected for insufficient resolution. The operator selected
+two final Animal alternatives: Figuier's **Ovula oviformis** shell (1868, page
+422, figure 253) and Pettigrew's whole-horse superficial musculature (1874,
+page 30, figure 9). The shell uses an authentic native 500-ppi London-edition
+JP2, not the supplied watermarked stock derivative or enlarged UW extraction.
+The horse's recorded ground exclusion preserves all four hooves; native-pixel
+guards corrected clipping found in a draft mask. Conservative paper cleaning,
+original archival files, exact operations, rights/provenance, two captionless
+plates, independent-image organizations and a native-stroke comparison sheet
+are retained under `outputs/experiments/e7-20261212/reference-preparation-20261213/`.
+E7-S uses Shell and E7-H uses Horse; their four other masters and plate cells
+remain identical. The complete fish-based palette remains immutable. A04-only
+improvements with the horse reference must not be interpreted as general
+stylistic improvement. The reserve shell is omitted per operator clarification;
+neither final prepared palette nor any GPU campaign is yet approved.
+
+Installed-source preflight confirms ordered multi-image support in the existing
+model interface, target-first numbering, independent approximately 384-square
+vision and 1024-square VAE budgets, and the necessity of retaining explicit
+1024-square output dimensions. Fish-based G1/G2/G3 image sequence counts are
+8192/12248/28636, excluding text/VL embeddings, not measured memory or runtime
+multipliers. Six-input G3 is API-supported but GPU feasibility remains
+unqualified; no hard 2511 image-count cap or style-only isolation was found.
+The predecessor's optimal 1–3 guidance is not treated as a hard current limit.
+Approval must distinguish a bounded G3 trial from omission. The final E7-S/H
+static G3 counts are 28600/28556; these do not qualify GPU feasibility.
+
+Original/first-revision verification: syntax checks and **7 focused CPU tests passed**; five masters and
+the plate reproduce pixel-exactly; two E6 runs reauthenticated, 83 protected
+files and 16 existing pilot registry rows unchanged. Revised/conditioned prompts
+and unchanged baseline settings are retained as an **unexecuted** proposal.
+No application source changes, dependencies, inference, reconstruction,
+publication/linking, production defaults, E8 or automatic commit. Stop for
+artistic review before any engraving campaign. Final S/H preparation also
+passes the seven CPU tests; 68 fish-baseline/configuration hashes, eight shared
+master copies and four shared plate cells are unchanged, with 5208 guarded
+lower-leg ink pixels and four hoof interiors preserved. Subsequent campaign
+completion uses the existing CLI `--notification` or Discord helper only after
+generation, comparison rendering and verification; delivery must be checked.
+
 ### E4.5 — Illustration inspector section ordering
 
 Moved the existing Tools section above Info and Annotation in the shared

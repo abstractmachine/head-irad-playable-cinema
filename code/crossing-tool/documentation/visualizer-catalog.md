@@ -36,6 +36,11 @@ The inspector contains one collapsible section, `Info`, using the shared inspect
 
 Use the `Movies` and `Gameplay` tabs to switch between datasets. Arrow keys move selection within the active grid, and the window keeps the canonical `TAB` / `SHIFT+TAB` shortcuts used by the other visualizers.
 
+On launch, Catalog requests foreground activation and focuses the active browser
+after the window is shown; no initial mouse click is needed. It uses the
+[shared window geometry preferences](visualizers.md#window-focus-and-geometry),
+retaining the existing `window_metadata` preference key.
+
 `Ctrl+Plus` or `Ctrl+Equals` enlarges thumbnails; `Ctrl+Minus` reduces them,
 and `Ctrl+0` resets zoom. These shortcuts work with window, browser or thumbnail
 focus and affect only the active tab. Inspector Zoom buttons and `Ctrl+wheel`

@@ -56,7 +56,8 @@ def run_repair(
     for frame in evidence.get("context_frames", []):
         images.append(_load_reference(frame, level))
 
-    prompt = build_prompt(project_path, "repair", evidence)
+    prompt = build_prompt(project_path, "repair", evidence,
+                          template_text=repair_cfg.get("prompt_template"))
     working = int(config["evidence"]["working_size"])
     result = model.edit(
         images=images,

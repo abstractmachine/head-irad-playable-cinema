@@ -1105,6 +1105,20 @@ class JumpScrollBar(QScrollBar):
 # Window geometry persistence helpers
 # ---------------------------------------------------------------------------
 
+def window_screen_geometry(geometry):
+    """Available bounds of the saved/current monitor, or primary if detached."""
+    from PyQt5.QtWidgets import QApplication
+
+    primary = QApplication.primaryScreen()
+    screens = [primary, *(screen for screen in QApplication.screens() if screen is not primary)]
+
+    def overlap(bounds):
+        intersection = geometry.intersected(bounds)
+        return intersection.width() * intersection.height()
+
+    return max((screen.availableGeometry() for screen in screens), key=overlap)
+
+
 def save_window_geometry(
     win, key: str, panel_hidden: bool = False, normal_geometry=None,
 ) -> None:
@@ -1139,13 +1153,10 @@ def save_window_geometry(
     # get written out verbatim, or the window would restore stuck at that
     # unusable size next launch (see restore_window_geometry()'s matching
     # clamp).
-    try:
-        from PyQt5.QtWidgets import QApplication
-        screen = QApplication.primaryScreen().availableGeometry()
-        w = max(200, min(w, screen.width()))
-        h = max(150, min(h, screen.height()))
-    except Exception:
-        pass
+    from PyQt5.QtCore import QRect
+    screen = window_screen_geometry(QRect(x, y, w, h))
+    w = min(screen.width(), max(200, w))
+    h = min(screen.height(), max(150, h))
     _prefs.set(key, [
         x, y, w, h,
         1 if is_fs else 0, 1 if panel_hidden else 0,
@@ -1156,7 +1167,8 @@ def restore_window_geometry(win, key: str):
     """Restore *win*'s windowed geometry from prefs.  No-op if nothing was
     saved yet.
 
-    Clamps the position so the window is never placed fully off-screen.
+    Preserves positions on any attached monitor, including negative coordinates.
+    Clamps to that monitor's available area, or primary if it was detached.
     Always sets the windowed (non-fullscreen) geometry — callers that
     should actually start fullscreen must call `win.showFullScreen()`
     themselves based on the returned flag rather than relying on this
@@ -1177,19 +1189,19 @@ def restore_window_geometry(win, key: str):
     # or the current [x,y,w,h,fullscreen_flag,panel_hidden_flag] format.
     if not (isinstance(geom, (list, tuple)) and len(geom) in (4, 5, 6)):
         return None, False
-    from PyQt5.QtWidgets import QApplication
+    from PyQt5.QtCore import QRect
     x, y, w, h = (int(v) for v in geom[:4])
-    screen = QApplication.primaryScreen().availableGeometry()
+    screen = window_screen_geometry(QRect(x, y, w, h))
     # Clamp width/height to the actual screen size (with a sane floor) before
     # positioning. A saved size larger than the screen — e.g. from a
     # transient window-manager/DPI-scaling glitch that got persisted — would
     # otherwise leave the window effectively stuck: far too large to see its
     # own edges/title bar controls, with no way to drag it back to a
     # reasonable size.
-    w = max(200, min(w, screen.width()))
-    h = max(150, min(h, screen.height()))
-    x = max(screen.left(), min(x, screen.right()  - 100))
-    y = max(screen.top(),  min(y, screen.bottom() - 100))
+    w = min(screen.width(), max(200, w))
+    h = min(screen.height(), max(150, h))
+    x = max(screen.left(), min(x, screen.right() - w + 1))
+    y = max(screen.top(), min(y, screen.bottom() - h + 1))
     win.setGeometry(x, y, w, h)
     is_fullscreen = False
     try:

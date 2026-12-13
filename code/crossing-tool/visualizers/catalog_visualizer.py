@@ -594,6 +594,9 @@ class CatalogVisualizer(WindowVisualizer):
         self._load_records()
         self.select_media_type(self._initial_media_type)
 
+    def focus_target(self) -> QWidget:
+        return self._page_for(self._active_media_type())
+
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if self._page_for(self._active_media_type())._zoom_manager.handle_key_event(event, _ZOOM_DEFAULT):
             return

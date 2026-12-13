@@ -30,8 +30,8 @@ Covers three related fixes:
 
 import pytest
 from PyQt5 import sip
-from PyQt5.QtCore import QCoreApplication, QEvent, Qt
-from PyQt5.QtWidgets import QApplication, QLabel, QMainWindow
+from PyQt5.QtCore import QCoreApplication, QEvent, QRect, Qt
+from PyQt5.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow
 
 from visualizers.window_visualizer import WindowVisualizer
 
@@ -295,6 +295,94 @@ def test_unsaved_subclass_default_geometry_is_preserved_at_first_show(app, fake_
         win.close()
 
 
+def test_initial_activation_is_deferred_and_not_repeated(app, fake_prefs, monkeypatch):
+    win = _DummyVisualizer()
+    calls = []
+    monkeypatch.setattr(win, "raise_", lambda: calls.append(("raise", win.isVisible())))
+    monkeypatch.setattr(win, "activateWindow", lambda: calls.append(("activate", win.isVisible())))
+    editor = QLineEdit(win)
+    try:
+        win.show()
+        assert calls == []
+        _pump(app)
+        assert calls == [("raise", True), ("activate", True)]
+        editor.setFocus()
+        win.resize(win.width() + 10, win.height() + 10)
+        win.update()
+        _pump(app)
+        assert win.focusWidget() is editor
+        assert calls == [("raise", True), ("activate", True)]
+    finally:
+        win.close()
+        win.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+@pytest.mark.parametrize(
+    "saved,screens,expected",
+    [
+        ([50, 60, 700, 500], [(0, 0, 1920, 1080)], [50, 60, 700, 500]),
+        ([-1500, 80, 1200, 700], [(0, 0, 800, 600), (-1600, 0, 1600, 900)],
+         [-1500, 80, 1200, 700]),
+        ([900, 80, 1000, 700], [(0, 0, 800, 600), (800, 0, 1600, 900)],
+         [900, 80, 1000, 700]),
+        ([2500, 100, 1000, 700], [(0, 0, 800, 600)], [0, 0, 800, 600]),
+        ([1850, 1000, 700, 500], [(0, 0, 1920, 1080)], [1220, 580, 700, 500]),
+    ],
+)
+def test_geometry_round_trip_uses_available_monitors(
+    app, fake_prefs, monkeypatch, saved, screens, expected,
+):
+    from styles.theme import restore_window_geometry, save_window_geometry
+
+    class Screen:
+        def __init__(self, geometry):
+            self.geometry = QRect(*geometry)
+
+        def availableGeometry(self):
+            return self.geometry
+
+    displays = [Screen(rectangle) for rectangle in screens]
+    monkeypatch.setattr(QApplication, "primaryScreen", staticmethod(lambda: displays[0]))
+    monkeypatch.setattr(QApplication, "screens", staticmethod(lambda: displays))
+    fake_prefs["window_monitors"] = saved
+    win = _DummyVisualizer()
+    try:
+        assert restore_window_geometry(win, "window_monitors") == (None, False)
+        geometry = win.geometry()
+        assert [geometry.x(), geometry.y(), geometry.width(), geometry.height()] == expected
+        win._capture_normal_geometry()
+        assert win._normal_geometry == geometry
+        save_window_geometry(win, "window_monitors")
+        assert fake_prefs["window_monitors"] == [*expected, 0, 0]
+    finally:
+        win.close()
+        win.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def test_raising_existing_window_does_not_restore_old_geometry(app, fake_prefs, monkeypatch):
+    from visualizers._window_helpers import raise_existing_window
+
+    fake_prefs["window_navigation"] = [50, 60, 700, 500, 0, 0]
+    win = _DummyVisualizer(pref_key="window_navigation")
+    win.setWindowTitle("Catalog")
+    monkeypatch.setattr(QApplication, "topLevelWidgets", staticmethod(lambda: [win]))
+    try:
+        win.show()
+        _pump(app)
+        win.setGeometry(80, 90, 650, 450)
+        before = win.geometry()
+        for _ in range(2):
+            assert raise_existing_window("catalog")
+            _pump(app)
+            assert win.geometry() == before
+    finally:
+        win.close()
+        win.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
 def test_illustration_preserves_saved_windowed_geometry(app, fake_prefs, monkeypatch, tmp_path):
     from PyQt5.QtCore import QRect
     from PyQt5.QtWidgets import QApplication
@@ -311,6 +399,10 @@ def test_illustration_preserves_saved_windowed_geometry(app, fake_prefs, monkeyp
     monkeypatch.setattr(_IllIpcServer, "start", lambda self: None)
     monkeypatch.setattr(_IllIpcServer, "stop", lambda self: None)
     monkeypatch.setattr(_IllIpcServer, "wait", lambda self, timeout=0: True)
+    monkeypatch.setattr(
+        "visualizers.illustration_visualizer.IllustrationPane._count_pending_engravings",
+        lambda self: 0,
+    )
 
     win1 = IllustrationWindow(str(tmp_path), media_type=None)
     win1.show()

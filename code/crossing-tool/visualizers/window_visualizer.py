@@ -46,7 +46,10 @@ from PyQt5.QtWidgets import (
 )
 
 from tool.shortcuts import VisualizerWindow
-from styles.theme import GripSplitter, save_window_geometry, restore_window_geometry
+from styles.theme import (
+    GripSplitter, save_window_geometry, restore_window_geometry, window_screen_geometry,
+)
+from visualizers.components.deferred import defer_callback
 
 
 class WindowVisualizer(VisualizerWindow):
@@ -110,6 +113,7 @@ class WindowVisualizer(VisualizerWindow):
         # follow-up fullscreen request.
         self._pending_fullscreen = False
         self._first_show_pending = True
+        self._initial_activation_pending = True
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -250,6 +254,15 @@ class WindowVisualizer(VisualizerWindow):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         self.focus_target().setFocus()
+        if self._initial_activation_pending:
+            self._initial_activation_pending = False
+            defer_callback(self, self._activate_initial_focus)
+
+    def _activate_initial_focus(self) -> None:
+        if self.isVisible() and not self.isMinimized():
+            self.raise_()
+            self.activateWindow()
+            self.focus_target().setFocus(Qt.ActiveWindowFocusReason)
 
     def show(self) -> None:
         # Base-class restoration happens during WindowVisualizer.__init__,
@@ -299,16 +312,9 @@ class WindowVisualizer(VisualizerWindow):
         if self.isFullScreen():
             return
         geo = self.geometry()
-        try:
-            from PyQt5.QtWidgets import QApplication
-            screen = QApplication.primaryScreen().availableGeometry()
-            w = max(200, min(geo.width(),  screen.width()))
-            h = max(150, min(geo.height(), screen.height()))
-            if w != geo.width() or h != geo.height():
-                geo.setWidth(w)
-                geo.setHeight(h)
-        except Exception:
-            pass
+        screen = window_screen_geometry(geo)
+        geo.setWidth(min(screen.width(), max(200, geo.width())))
+        geo.setHeight(min(screen.height(), max(150, geo.height())))
         self._normal_geometry = geo
 
     # Geometry -------------------------------------------------------

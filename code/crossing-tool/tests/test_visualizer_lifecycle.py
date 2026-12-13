@@ -260,6 +260,48 @@ def test_catalog_zoom_buttons_wheel_and_limits(app, catalog_window, media_type):
 
 
 @pytest.mark.parametrize("media_type", ["movie", "gameplay"])
+def test_catalog_launch_focuses_active_browser_without_click(
+    app, tmp_path, monkeypatch, media_type,
+):
+    from unittest.mock import Mock
+    from visualizers.catalog_visualizer import CatalogVisualizer, _CatalogBrowserPage
+    from visualizers.launcher import run_visualizer_window
+
+    records = [{"filename": f"{index}.mp4", "title": str(index)} for index in range(4)]
+    monkeypatch.setattr("data.metadata.get_metadata", lambda *args, **kwargs: records)
+    monkeypatch.setattr(_CatalogBrowserPage, "_thumbnail_path_for", lambda *_args: None)
+    monkeypatch.setattr(
+        "visualizers.components.singleton_guard.claim_or_ping_and_bind", lambda *_args: True,
+    )
+    window = run_visualizer_window(
+        "catalog", lambda: CatalogVisualizer(str(tmp_path), media_type=media_type),
+        check_existing=False,
+    )
+    app.processEvents()
+    page = window._page_for(media_type)
+    assert app.activeWindow() is window
+    assert app.focusWidget() is page
+    QTest.keyClick(app.focusWidget(), Qt.Key_End)
+    assert page._selected_index == 3
+    QTest.keyClick(app.focusWidget(), Qt.Key_Left)
+    assert page._selected_index == 2
+    geometry = window.geometry()
+    activate = Mock()
+    monkeypatch.setattr(window, "activateWindow", activate)
+    other_type = "gameplay" if media_type == "movie" else "movie"
+    window.select_media_type(other_type)
+    app.processEvents()
+    assert window.geometry() == geometry
+    assert app.focusWidget() is window._page_for(other_type)
+    QTest.keyClick(app.focusWidget(), Qt.Key_End)
+    assert window._page_for(other_type)._selected_index == 3
+    window._request_browser_reflow()
+    app.processEvents()
+    activate.assert_not_called()
+    window.close()
+
+
+@pytest.mark.parametrize("media_type", ["movie", "gameplay"])
 def test_catalog_interrupted_population_resumes_across_close_reopen(
     app, tmp_path, monkeypatch, media_type,
 ):

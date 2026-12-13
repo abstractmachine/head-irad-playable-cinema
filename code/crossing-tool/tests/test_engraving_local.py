@@ -538,6 +538,42 @@ class TestValidation(unittest.TestCase):
         self.assertIn("no_unsupported_additions", verdict["manual_gates"])
 
 
+def test_run_local_preparation_template_preserves_evidence_and_engraving(tmp_path):
+    from unittest.mock import Mock
+    from services.engraving_local_stages import run_repair, run_engrave
+
+    directory = tmp_path / "prompts" / "engravings-local"
+    directory.mkdir(parents=True)
+    (directory / "repair-existing.txt").write_text("Existing repair $label")
+    (directory / "engrave-existing.txt").write_text("Existing engraving $label")
+    frame = tmp_path / "frame.png"
+    Image.new("RGB", (256, 256), "white").save(frame)
+    subject = Image.new("RGB", (256, 256), "white")
+    evidence = {"subject": subject, "source_frame": frame, "context_frames": [],
+                "record": _make_record(), "review": {"ambiguous": False}}
+    config = resolve_config(overrides={"repair": {"prompt_template": "Prepare particular $label"}})
+    model = Mock()
+    model.edit.return_value = {"image": subject, "seconds": 1, "peak_vram_bytes": 0}
+    repair = run_repair(model=model, evidence=evidence, config=config, project_path=tmp_path, seed=42)
+    assert repair["prompt"]["prompt"] == "Prepare particular bird"
+    assert repair["prompt"]["template_source"] == "<config repair.prompt_template>"
+    assert repair["reference_count"] == 2
+    assert model.edit.call_args.kwargs["images"][0] is subject
+    for key in ("negative_prompt", "num_inference_steps", "true_cfg_scale", "guidance_scale"):
+        assert model.edit.call_args.kwargs[key] == DEFAULT_CONFIG["repair"][key]
+    engraving = run_engrave(model=model, evidence=evidence, source_image=subject,
+                           config=config, project_path=tmp_path, seed=42)
+    assert engraving["prompt"]["prompt"] == "Existing engraving bird"
+    assert (directory / "repair-existing.txt").read_text() == "Existing repair $label"
+    assert build_prompt(tmp_path, "repair", evidence)["prompt"] == "Existing repair bird"
+
+
+def test_preparation_template_rejects_invalid_overrides():
+    for template in ("", " ", 12, []):
+        with unittest.TestCase().assertRaises(EngravingConfigError):
+            resolve_config(overrides={"repair": {"prompt_template": template}})
+
+
 def test_model_reports_real_step_callbacks_without_changing_generation_arguments(monkeypatch):
     import sys
     from contextlib import nullcontext

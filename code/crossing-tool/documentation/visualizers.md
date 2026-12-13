@@ -21,6 +21,26 @@ explicit opt-in, for installations with a working Qt Wayland plugin and renderin
 QT_QPA_PLATFORM=wayland crossing visualizer
 ```
 
+## Window Focus and Geometry
+
+New visualizer windows request foreground activation after their first show,
+once their interface is initialized. Catalog focuses its active Movies or
+Gameplay browser so arrow-key selection works immediately. Ordinary content
+updates do not request activation again.
+
+All visualizer CLI entry points use the shared window preferences to remember
+position (`x`, `y`), size (`width`, `height`), fullscreen state and inspector
+visibility. Saved geometry is reapplied only before a new window's first show;
+switching views or raising an existing window does not reload old coordinates.
+Positions on secondary monitors, including negative coordinates, are retained.
+If a monitor is removed, restoration falls back to the primary monitor and
+constrains the window to its available area.
+
+Desktop focus-stealing prevention can refuse activation requests. Native
+Wayland compositors also control top-level window placement and may ignore
+saved positions; exact desktop activation and placement require verification
+with the active window manager.
+
 ## Core
 
 - [Project](visualizer-project.md)

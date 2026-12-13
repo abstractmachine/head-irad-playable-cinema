@@ -859,6 +859,14 @@ Project prompt overrides remain `prompts/engravings-local/repair-*.txt` and
 `engrave-*.txt`; the alphabetically last file per stage wins, otherwise built-ins
 apply. No prompt or algorithm change accompanies the workflow repair.
 
+For a bounded preparation experiment, `--config FILE` may supply
+`{"repair": {"prompt_template": "Prepare the particular $label ..."}}`.
+This run-local template uses the existing variables and is retained in the
+complete config and resolved repair-prompt provenance. It overrides only the
+repair template; the engraving prompt, negative prompts, model settings and
+production prompt files are untouched. Omission preserves normal prompt loading.
+Omit `--link` to retain an experimental run without changing a published engraving.
+
 Local alpha finishing runs in this order: exterior background extraction,
 detached-island cleanup, then single-layer exterior white-matte removal.
 Island cleanup removes detached eight-connected alpha components of

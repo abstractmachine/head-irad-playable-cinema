@@ -149,9 +149,17 @@ def expand(template_text: str, context: dict | None) -> str:
     return string.Template(template_text).safe_substitute(defaults).strip()
 
 
-def build_prompt(project_path: str | Path, stage: str, evidence: dict, extra: dict | None = None) -> dict:
+def build_prompt(project_path: str | Path, stage: str, evidence: dict, extra: dict | None = None,
+                 *, template_text: str | None = None) -> dict:
     """Return the compiled prompt for *stage* plus its provenance."""
-    source_name, template_text = load_template(project_path, stage)
+    if template_text is None:
+        source_name, template_text = load_template(project_path, stage)
+    else:
+        if stage not in PROMPT_STAGES:
+            raise EngravingPromptError(f"Unknown prompt stage {stage!r}")
+        if not isinstance(template_text, str) or not template_text.strip():
+            raise EngravingPromptError("Prompt template override must be a non-empty string")
+        source_name = f"<config {stage}.prompt_template>"
     context = build_context(evidence, extra)
     return {
         "stage": stage,

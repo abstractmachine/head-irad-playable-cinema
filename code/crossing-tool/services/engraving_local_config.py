@@ -219,6 +219,9 @@ def validate_config(config: dict) -> None:
 
     if not (config.get("repair", {}).get("enabled") or config.get("engrave", {}).get("enabled")):
         raise EngravingConfigError("At least one of repair.enabled or engrave.enabled must be true")
+    template = config.get("repair", {}).get("prompt_template")
+    if template is not None and (not isinstance(template, str) or not template.strip()):
+        raise EngravingConfigError("repair.prompt_template must be a non-empty string")
 
 
 def model_dir(project_path: str | Path, config: dict | None = None) -> Path:
