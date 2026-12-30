@@ -42,7 +42,6 @@ from services.engraving_local_evidence import (
     resolve_silhouette_png,
 )
 from services.engraving_local_paths import (
-    is_complete,
     output_filename,
 )
 from services.engraving_local_prompt import (
@@ -566,6 +565,190 @@ def test_run_local_preparation_template_preserves_evidence_and_engraving(tmp_pat
     assert engraving["prompt"]["prompt"] == "Existing engraving bird"
     assert (directory / "repair-existing.txt").read_text() == "Existing repair $label"
     assert build_prompt(tmp_path, "repair", evidence)["prompt"] == "Existing repair bird"
+
+
+def test_recipe_options_are_validated_and_absent_from_defaults():
+    digest = "a" * 64
+    for overrides in (
+        {"engrave": {"output_size": 1000}},
+        {"engrave": {"style_reference": {"path": "/tmp/style.png", "sha256": digest}}},
+        {"engrave": {"style_reference": {"path": "../style.png", "sha256": digest}}},
+        {"engrave": {"style_reference": {"path": "style.png"}}},
+        {"evidence": {"frame_crop_padding": [0.1, 0.1]}},
+        {"evidence": {"canvas_margin_fraction": 0.5}},
+        {"engrave": {"fit_margin_fraction": True}},
+        {"engrave": {"shadow_lift": {"floor": 70}}},
+        {"alpha": {"ink_levels": [225, 20]}},
+        {"alpha": {"clip_to_object": 1}},
+        {"subjects": {"boot": "text"}},
+        {"repair": {"reuse_runs": {"id": 0}}},
+        {"repair": {"enabled": False, "reuse_runs": {"id": 1}}},
+        {"repair": {"preparation_images": {"id": {"path": "/tmp/a.png", "sha256": digest, "origin": "x"}}}},
+        {"repair": {"preparation_images": {"id": {"path": "a.png", "sha256": digest}}}},
+        {"repair": {"reuse_runs": {"id": 1}, "preparation_images": {
+            "id": {"path": "a.png", "sha256": digest, "origin": "x"}}}},
+    ):
+        with unittest.TestCase().assertRaises(EngravingConfigError):
+            resolve_config(overrides=overrides)
+    assert not {"style_reference", "output_size", "prompt_template"} & set(DEFAULT_CONFIG["engrave"])
+
+
+def test_subject_notes_precedence_and_missing_variables(tmp_path):
+    from services.engraving_local_prompt import EngravingPromptError, stage_prompt
+    config = resolve_config(overrides={
+        "engrave": {"prompt_template": "$label: $lines $wear"},
+        "subjects": {"*": {"lines": "any", "wear": "w"}, "Bird": {"lines": "feathers"}, "id-1": {"wear": "own"}},
+    })
+    record = _make_record(instance_id="id-1")
+    assert stage_prompt(tmp_path, "engrave", {"record": record}, config)["prompt"] == "bird: feathers own"
+    record["label"] = "saddle"
+    record["instance_id"] = "id-2"
+    assert stage_prompt(tmp_path, "engrave", {"record": record}, config)["prompt"] == "saddle: any w"
+    del config["subjects"]["*"]
+    with unittest.TestCase().assertRaises(EngravingPromptError):
+        stage_prompt(tmp_path, "engrave", {"record": record}, config)
+
+
+def test_canvas_margin_leaves_room_and_default_is_unchanged(tmp_path):
+    from services.engraving_local_evidence import build_working_images
+    source = tmp_path / "silhouette.png"
+    Image.new("RGBA", (100, 200), (10, 10, 10, 255)).save(source)
+    options = {"working_size": 1000, "background_level": 248, "crop_padding_fraction": 0.12}
+    assert build_working_images(source, **options)["mask"].getbbox() == (250, 0, 750, 1000)
+    working = build_working_images(source, **options, canvas_margin_fraction=0.1)
+    assert working["mask"].getbbox() == (300, 100, 700, 900)
+    assert working["transform"]["paste_offset"] == [300, 100]
+
+
+def test_engraving_input_is_refitted_ignoring_specks():
+    from services.engraving_local_stages import _fit_object
+    image = Image.new("RGB", (1000, 1000), (250, 250, 250))
+    image.paste((0, 0, 0), (300, 100, 500, 500))
+    image.putpixel((990, 990), (0, 0, 0))
+    fitted = _fit_object(image, 0.125)
+    assert fitted.size == image.size
+    assert fitted.convert("L").point(lambda v: 255 if v < 128 else 0).getbbox() == (300, 100, 700, 900)
+
+
+def test_engraving_input_drops_canvas_edge_line_and_lifts_shadows():
+    from services.engraving_local_stages import _fit_object, _lift_shadows
+    image = Image.new("RGB", (1000, 1000), "white")
+    image.paste((0, 0, 0), (300, 100, 500, 500))
+    image.paste((0, 0, 0), (1, 0, 3, 1000))
+    fitted = _fit_object(image, 0.125)
+    assert fitted.convert("L").point(lambda v: 255 if v < 128 else 0).getbbox() == (300, 100, 700, 900)
+    lifted = _lift_shadows(fitted, floor=70, gamma=0.7)
+    assert lifted.getpixel((500, 500)) == (70, 70, 70) and lifted.getpixel((5, 5)) == (255, 255, 255)
+
+
+def test_grey_backdrop_is_cleared_but_white_paper_is_untouched():
+    from services.engraving_local_stages import _clear_backdrop, _fit_object
+    mask = Image.new("L", (400, 400), 0)
+    mask.paste(255, (180, 120, 220, 280))
+    studio = Image.new("RGB", (400, 400), (200, 200, 200))
+    studio.paste((30, 30, 30), (180, 100, 220, 300))
+    cleared = _clear_backdrop(studio, mask)
+    assert cleared.getpixel((20, 20)) == cleared.getpixel((300, 200)) == (255, 255, 255)
+    assert cleared.getpixel((200, 105)) == cleared.getpixel((200, 295)) == (30, 30, 30)
+    assert _fit_object(cleared, 0).convert("L").point(lambda v: 255 if v < 128 else 0).getbbox()[3] >= 390
+    paper = Image.new("RGB", (400, 400), "white")
+    assert _clear_backdrop(paper, mask) is paper
+
+
+def test_pale_outline_survives_ink_levels(tmp_path):
+    from services.engraving_local_alpha import postprocess_file
+    raw = Image.new("RGB", (200, 200), "white")
+    raw.paste((232, 232, 232), (50, 50, 150, 150))
+    raw.paste((0, 0, 0), (90, 90, 110, 110))
+    raw.save(tmp_path / "raw.png")
+    postprocess_file(tmp_path / "raw.png", tmp_path / "out.png", ink_levels=[20, 225], boundary_unmatting=False)
+    with Image.open(tmp_path / "out.png") as result:
+        assert result.getbbox()[2] - result.getbbox()[0] == 100
+
+
+def _shadow_case():
+    from PIL import ImageDraw
+    prepared = Image.new("RGB", (500, 500), "white")
+    draw = ImageDraw.Draw(prepared)
+    draw.rectangle((100, 100, 400, 300), fill="black")
+    draw.rectangle((150, 180, 200, 230), fill="white")
+    draw.rectangle((440, 100, 460, 120), fill="black")
+    return prepared, prepared.resize((1000, 1000), Image.Resampling.NEAREST)
+
+
+def test_clip_removes_cast_shadow_but_keeps_parts_openings_and_drift():
+    from PIL import ImageDraw
+    from services.engraving_local_alpha import clip_extraneous_ink
+    prepared, raw = _shadow_case()
+    unchanged, stats, _ = clip_extraneous_ink(raw, prepared)
+    assert not stats["clipped"] and unchanged.tobytes() == raw.tobytes()
+    shadowed = raw.copy()
+    ImageDraw.Draw(shadowed).rectangle((500, 602, 990, 660), fill=(40, 40, 30))
+    result, stats, interior = clip_extraneous_ink(shadowed, prepared)
+    assert stats["clipped"] and not stats["differs_from_preparation"]
+    assert result.getpixel((700, 640)) == result.getpixel((950, 612)) == (255, 255, 255)
+    for point in ((900, 220), (300, 300), (400, 400), (350, 420)):
+        assert result.getpixel(point) == raw.getpixel(point)
+    taller = raw.copy()
+    ImageDraw.Draw(taller).rectangle((200, 170, 800, 200), fill="black")
+    result, stats, _ = clip_extraneous_ink(taller, prepared)
+    assert not stats["clipped"] and result.tobytes() == taller.tobytes()
+
+
+def test_clip_reports_a_different_object_without_cutting_it():
+    from PIL import ImageDraw
+    from services.engraving_local_alpha import clip_extraneous_ink
+    prepared, raw = _shadow_case()
+    ImageDraw.Draw(raw).rectangle((100, 700, 900, 980), fill="black")
+    result, stats, interior = clip_extraneous_ink(raw, prepared)
+    assert stats["differs_from_preparation"] and not stats["clipped"] and result.tobytes() == raw.tobytes()
+    assert interior is None
+
+
+def test_pale_object_with_open_contour_stays_opaque_but_openings_from_outside_do_not(tmp_path):
+    from PIL import ImageDraw
+    from services.engraving_local_alpha import postprocess_file
+    prepared = Image.new("RGB", (400, 400), "white")
+    draw = ImageDraw.Draw(prepared)
+    draw.rectangle((100, 100, 300, 300), fill=(180, 180, 180))
+    draw.rectangle((180, 200, 220, 300), fill="white")
+    prepared.save(tmp_path / "prepared.png")
+    raw = Image.new("RGB", (400, 400), "white")
+    draw = ImageDraw.Draw(raw)
+    for y in range(100, 300, 20):
+        draw.line((100, y, 300, y), fill="black", width=2)
+    draw.rectangle((180, 200, 220, 300), fill="white")
+    raw.save(tmp_path / "raw.png")
+    options = {"prepared_png": tmp_path / "prepared.png", "max_island_area": 0}
+    for guided, opaque in ((False, 0), (True, 255)):
+        postprocess_file(tmp_path / "raw.png", tmp_path / "out.png", clip_to_object=guided, **options)
+        with Image.open(tmp_path / "out.png") as result:
+            left, top = (result.width - 201) // 2, (result.height - result.getbbox()[3] + result.getbbox()[1]) // 2
+            assert result.getpixel((left + 50, top + 50))[3] == opaque
+            assert result.getpixel((left + 100, top + 180))[3] == 0
+
+
+def test_ink_levels_are_neutral_keep_antialiasing_and_leave_raw_unchanged(tmp_path):
+    from services.engraving_local_alpha import postprocess_file
+    raw = Image.new("RGB", (120, 120), (252, 252, 238))
+    raw.paste((30, 32, 20), (30, 30, 90, 90))
+    raw.paste((130, 135, 110), (30, 30, 90, 31))
+    raw.save(tmp_path / "raw.png")
+    before = (tmp_path / "raw.png").read_bytes()
+    report = postprocess_file(tmp_path / "raw.png", tmp_path / "out.png", ink_levels=[20, 225])
+    with Image.open(tmp_path / "out.png") as result:
+        pixels = {pixel[:3] for _, pixel in result.getcolors(1 << 16) if pixel[3]}
+    assert all(red == green == blue for red, green, blue in pixels)
+    assert report["ink_levels"] == [20, 225] and (tmp_path / "raw.png").read_bytes() == before
+
+
+def test_frame_crop_follows_bbox_and_clamps_to_frame(tmp_path):
+    from services.engraving_local_evidence import crop_frame
+    frame = tmp_path / "frame.png"
+    Image.new("RGB", (1920, 800), "white").save(frame)
+    crop = crop_frame(frame, [511, 249, 246, 293], [0.3072, 0.3754, 0.3072, 0.2048], tmp_path / "crop.png")
+    assert crop["box"] == [421, 139, 847, 602]
+    assert crop_frame(frame, [0, 700, 100, 100], [1, 0, 0, 1], tmp_path / "edge.png")["box"] == [0, 700, 100, 800]
 
 
 def test_preparation_template_rejects_invalid_overrides():

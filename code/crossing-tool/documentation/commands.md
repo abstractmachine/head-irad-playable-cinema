@@ -76,6 +76,30 @@ captions update annotation JSON descriptions, not duplicate captions in the CSV.
 does not regenerate frame embeddings. Single-member legacy `index serialize/embed`
 commands do not accept registered context; use `index process` instead.
 
+`index process` (also `index annotation-embeddings`) uses the configured canonical
+registry by default. `--state` reads publication metadata only and needs no write
+approval. `--dirty` processes committed films whose text/embedding bundle is
+missing or predates the latest annotation change. Changing the embedding model
+or text mapping is not an annotation edit; reconcile an explicit title or use
+`--all` for those changes. A failed or interrupted update is not marked current.
+Recover any pending publication explicitly before retrying. These commands do
+not refresh canonical or derived vocabulary, description candidates or corpus
+statistics.
+
+If Crossing reports an **interrupted SQLite transaction** in the canonical
+registry, close the visualizers and confirm that the configured project is the
+one affected. Then run `crossing tool recover-registry --approved-resource-edit`.
+This lets SQLite roll back the interrupted transaction under the exclusive
+registry lock. It does not complete or discard a Crossing publication; if the
+command reports that publication recovery is still required, do not retry the
+edit or delete journal files.
+For a production archive, first stop writers and take a quiescent filesystem
+snapshot (or equivalent offline copy) that retains the registry, its SQLite
+journal, Crossing publication staging and affected artifacts together. A normal
+SQLite backup that cannot read a hot journal is not a substitute. After rollback,
+check index freshness before rebuilding anything; only rebuild the affected
+source and media type.
+
 Registered annotation generation preserves the committed BEST selection and does
 not run legacy BEST, motif or index-generation follow-ups. Explicit `--with-frame`,
 append-style `--log`, and annotation exports are refused before mutation. Existing
@@ -685,12 +709,15 @@ crossing index embed --tmdb 391
   --verbose
   --media {movies,gameplay}
 
-# Reconcile .txt, .npy, and manifest (re-serializes/re-embeds only when source changed)
-crossing index process <filename_substring>
-crossing index process --tmdb 391
-crossing index process --all
+# Inspect annotation-driven freshness (current, dirty, or missing)
+crossing index process --state --media movie
+crossing index process --state --title "The Searchers"
+
+# Reconcile one film, all dirty/missing films, or the complete media type
+crossing index process --title "The Searchers" --approved-resource-edit
+crossing index process --dirty --media movie --approved-resource-edit
+crossing index process --all --force --media movie --approved-resource-edit
   --model <model-name>
-  --force                           # rebuild even if up to date
   --verbose
   --media {movie,gameplay}
 
@@ -772,7 +799,7 @@ that owns the feature you want to refresh:
 | Derived data | Rebuild command |
 |---|---|
 | Project browser counts and Shots-by-type DATAVIS | `crossing index stats --force` |
-| Semantic search text and embeddings | `crossing index process --all --media movie` or `--media gameplay` |
+| Semantic search text and embeddings | `crossing index process --dirty --media movie --approved-resource-edit` (or `--media gameplay`; use `--all --force` for a full rebuild) |
 | Structured and derived vocabulary | `crossing index vocabulary --all --force` |
 | Project Silhouettes/Engravings field distributions | `crossing index illustration --media both` |
 
@@ -944,14 +971,282 @@ Marking is separate from generation: Illustration's Mark/Unmark button or Enter
 toggles only `human_best`, and permits multiple marked silhouettes per category.
 Marked means intended for generation, not objectively best. Failed generations
 and retained but unlinked experimental runs remain pending. Explicit single-item
-regeneration is unchanged. After interruption, rerun the same linked batch command
-to select the remaining pending objects. Default/contextual CLI batches match
+regeneration is unchanged. Default/contextual CLI batches match
 Illustration's frame-scoped Engraved/Not Engraved filter and pending counts;
 silhouette-only batches use the separate `isolated` relationship.
+
+#### Bounded local pilots and restart
+
+Local batches now retain an atomic execution manifest and a companion review
+JSON under `outputs/engravings/batches/<id>/` by default. An explicit path is
+recommended for a limited, unlinked pilot:
+
+```bash
+crossing engraving batch --preflight
+crossing engraving batch --limit 4 --manifest outputs/engravings/pilot/manifest.json --verbose --notify
+crossing engraving batch --resume outputs/engravings/pilot/manifest.json --verbose --notify
+```
+
+Omit `--link` to preserve current publications. `--notification` aliases `--notify`.
+Resume reads the same ordered canonical identities, mode and resolved configuration;
+it never reruns marker discovery or reapplies `--limit`. Do not pass discovery
+filters or `--force` when resuming. Configuration overrides, if supplied on resume,
+must exactly match the frozen configuration. Linking policy/revision must also
+match; unlinked runs do not become linked during resume.
+
+Preflight reports CUDA availability in the actual process, model/config layout
+availability and project free bytes without loading weights or downloading anything.
+It is a readiness report, not a driver diagnosis or a storage-capacity guarantee.
+Execution then hashes selected local model components once per invocation (including
+resume), freezes implementation hashes and authenticates canonical source pairs,
+resolved prompts and configuration. This may read tens of GB of local weights;
+it is separate from the cheap preflight. Source-video path/size/mtime and frame
+number are recorded; the exact decoded frame is hash-committed in the immutable
+run. The whole source movie is not hashed on every object.
+
+Each item has incremental attempt, stage, error, timing and registry-owned run
+identity evidence. Completed artifacts are authenticated by the canonical reader
+before reuse. Rejected/needs-review results are completed generation, not failures
+to retry or artistic approval. Failed/incomplete items get new nonrecycled
+ordinals. Explicit resume can finish a prepared immutable retention through the
+existing recovery API; it abandons an owned interrupted reserved attempt before
+retry. Integrity/config/input changes stop reuse rather than silently regenerating.
+SIGINT is recorded; after an abrupt process loss, the last saved stage may still
+say running until explicit resume reconciles it with the registry. A manifest
+sidecar lock prevents concurrent execution of that manifest; it is not a resource
+registry. Canonical resource locking/publication contracts remain unchanged.
+
+Starting a new batch, even with the same `--limit`, is a **new selection**:
+unlinked results remain pending in Illustration. To restart the pilot, use
+`--resume`, not a repeated discovery command. The former existence-only
+`is_complete` check was unreachable as a valid cache after fresh reservation and
+has been removed; single-item conversion always retains a new immutable run.
+
+The companion `manifest-review.json` connects silhouette/frame, canonical result,
+run identity, automatic findings and stage timings; human decisions begin pending.
+Use existing explicit `link-run` and review APIs only after human review. Semantic
+or artistic quality is not certified by geometric/ink gates. No selections or
+Book references are edited by unlinked generation.
+
+Requested Discord notification occurs after normal completion/review-record
+persistence or reports early startup failure/interruption. Delivery success/failure
+is saved separately in `manifest-notification.json`; failed delivery is printed
+and gives a nonzero CLI exit after an otherwise completed batch. HTTP/transport
+errors do not print the webhook URL or response body. A hard process kill cannot
+send a notification; resume is explicit. Total elapsed time means the sum of
+active invocations, excluding downtime between resumes.
 
 Future automated proposals may feed this same marking mechanism, followed by
 operator unmarking and explicit generation. No automatic selection campaign or
 separate candidate database is implemented by this workflow repair.
+
+#### Recipe workflow: film evidence to flowing-line engraving
+
+A recipe is an ordinary `--config` JSON overlay. Defaults are unchanged; without
+these keys, generation behaves exactly as before.
+
+| Key | Effect |
+|---|---|
+| `evidence.frame_crop_padding` | Four fractions (left, top, right, bottom) of the bbox's longest side. Repair receives this unscaled frame crop instead of the full frame |
+| `repair.prompt_template`, `engrave.prompt_template` | Run-local templates; project prompt files are untouched |
+| `engrave.output_size` | Engraving canvas, a multiple of 16 |
+| `engrave.fit_margin_fraction` | Crops the preparation to the object plus this margin before engraving, retained as `engraving-input.png`. Line scale follows object scale |
+| `engrave.shadow_lift` | `{"floor": 70, "gamma": 0.7}` raises dark tones of the engraving input so shade is drawn as spaced lines. White stays white |
+| `alpha.ink_levels` | `[20, 225]` makes the finished image neutral and stretches it to black and white, keeping anti-aliased edges. Raw is unchanged |
+| `alpha.clip_to_object` | Compares the engraving with its input: trims ground shadow outside the object and keeps pale areas inside it opaque. A drawing whose shape departs too far is left whole and flagged for review |
+| `evidence.canvas_margin_fraction` | Empty border (0–0.4) around the silhouette on the preparation canvas. The silhouette PNG is tight, so without it there is no room to complete hidden or cut-off parts |
+| `engrave.style_reference` | Project-relative `path` and required `sha256`. Always Picture 2, after the prepared object |
+| `subjects` | Named text for template variables: `*`, then a label, then an exact instance ID; later entries win |
+| `repair.reuse_runs` | `{instance_id: N}`: engrave the retained preparation of local run N, with no repair pass |
+| `repair.preparation_images` | `{instance_id: {path, sha256, origin}}`: engrave a reviewed preparation file instead of running repair. A PNG on the working canvas; `origin` says how it was made and is kept in the run |
+
+The style image is authenticated before a run is reserved and copied into the
+immutable run. A changed file is an error. A template variable without text is an
+error, never sent to the model. Each stage records `ordered_inputs`: picture
+number, role, artifact name, size and pixel hash of the images actually passed.
+
+```bash
+RECIPE=outputs/engravings/recipes/flowing-line.json   # relative to the project directory
+crossing engraving batch --preflight --config "$RECIPE"
+
+# Exact objects, marked or not; repeat --instance-id. Always unlinked without --link
+crossing engraving batch --instance-id "$ID" --config "$RECIPE" \
+  --manifest outputs/engravings/batches/NAME/manifest.json --verbose --notify
+
+# After an interruption or failure; the frozen recipe is read from the manifest
+crossing engraving batch --resume outputs/engravings/batches/NAME/manifest.json --verbose --notify
+```
+
+`--config` and `--instance-file` accept absolute or project-relative paths;
+`--manifest` and `--resume` are project-relative. For a longer fixed set use
+`--instance-file FILE`: one instance ID per line, in order, followed by optional
+free text. Exact selections cannot be combined with `--label` or `--limit`, and
+skip marked-silhouette discovery. Adding `--preflight` resolves every selected
+source and prompt and counts eligible and already linked objects, writing nothing.
+
+A batch writes one `manifest-review-NN.png` per finished item: frame, silhouette,
+preparation, style reference, raw, the finished result on white, grey and dark,
+gate failures and uncertain-evidence reasons. An orange panel marks preparation
+pixels outside the film silhouette: completed structure, or drift of the outline.
+Contact pages and `manifest-index.html` collect all items.
+
+**Long unattended batches.** `--max-hours H` and `--min-free-gib G` start no new
+item after H hours of that invocation or below G GiB of free project storage; the
+current item always finishes. A batch also stops after three consecutive item
+failures, or when CUDA or the model is unavailable after a failure. The manifest
+state is then `stopped`, untouched items stay `pending`, and `--resume` continues
+them. Limits are not frozen, so pass them again when resuming. Implementation
+files are frozen: do not edit the local engraving services before a resume. Run
+it as a user service, which survives the terminal but not a logout:
+
+```bash
+TOOL=/absolute/path/to/crossing-tool
+LOG=/absolute/path/to/batch-folder/execution.log
+systemd-run --user --collect --unit=crossing-engraving --property=KillMode=mixed \
+  --property=KillSignal=SIGINT --property=TimeoutStopSec=600 \
+  --property=StandardOutput=append:$LOG --property=StandardError=append:$LOG --working-directory=$TOOL \
+  $TOOL/.venv/bin/python -u cli.py engraving batch --instance-file "$SELECTION" --config "$RECIPE" \
+  --manifest "$MANIFEST" --max-hours 8 --min-free-gib 10 --verbose --notify
+systemctl --user stop crossing-engraving      # stop now; the current item is retried on resume
+```
+
+**Rerunning finished objects.** Unlinked results do not block a new run. Use a new
+manifest with an exact selection; `--resume` would skip finished items, and
+`--force` is not needed. New immutable runs are added beside the old ones.
+
+**Wrong labels.** The label goes into the prompt. A `label` note for an exact
+instance ID under `subjects` replaces it for that recipe only.
+
+**Reviewing a preparation first.** Add `--no-engrave` to stop after repair and
+retain the preparation. Its run also passes through alpha and validation, so
+ignore its engraving gates and never link it. When the film cannot separate wear
+from noise, that is the operator's decision: state it as text for that instance
+under `subjects`. Then engrave the reviewed preparation without repeating repair:
+
+```bash
+crossing engraving generate --source "$SILHOUETTE_JSON" --config "$RECIPE" --preparation-run N --verbose
+```
+
+**Alpha only.** Reprocess any retained local run, linked or not, without a model:
+
+```bash
+crossing engraving reprocess --instance-id "$ID" --run-number N --config "$RECIPE" --verbose
+```
+
+The result is a new unlinked run. After review, use `link-run`.
+
+Openings enclosed by the object stay opaque white: alpha removes only background
+connected to the canvas edge and cannot tell an opening from white material.
+
+#### Staged workflow: inspect and rerun each stage
+
+Extract retains a labeled frame-evidence packet: same-shot first, recorded best,
+last and quarter views, plus the first, recorded best and last of each adjacent
+shot when available. Missing best frames and decode failures are recorded, not
+invented. Adjacent shots are review evidence only. Same-shot context crops reuse
+the source object's bounding box; they do not track motion, so review them before
+using them. Same-shot crops are review-only by default: `max_context_frames`
+sets the maximum, but never selects a crop on its own. After inspecting Extract,
+use `reconstruct --from-run N --context-frame FRAME`, repeating the option at
+most twice, to select exact retained same-shot crops. A missing crop is an error;
+neighboring shots and uncropped older frames cannot be selected. The reconstruction
+record lists the images actually supplied to the model.
+
+Segment additionally retains `07-foreground-proposal.png` when a reference can
+provide a coarse shape guide. It is a review-only alternative, not the mask used
+for transparency. It can remove valid features or retain shadows; inspect it
+before explicitly supplying an edited mask. The normal mask remains unchanged.
+
+The same recipe can run as nine named stages. Every stage command keeps a **new,
+unlinked** local run holding its result plus copies of the earlier stages. Nothing is
+overwritten and no intermediate is deleted.
+
+| Stage | Command | Output | What it does |
+|---|---|---|---|
+| 1 Extract | `extract` | `01-cutout.png`, `01-frame.png` | Gathers the film cut-out and frame, and the working images (`subject.png`, `mask.png`, `frame-crop.png`) |
+| 2 Reconstruct | `reconstruct` | `02-reconstruction.png` | Completes the object (local model) |
+| 3 Clean Reconstruction | `clean-reconstruction` | `03-reconstruction-clean.png` | Removes a grey backdrop and canvas-edge lines only |
+| 4 Reference | `reference` | `04-reference.png` | Fits the object to the canvas and lightens dark tones (`fit_margin_fraction`, `shadow_lift`) |
+| 5 Engrave | `engrave` | `05-engraving-raw.png` | Draws the Reference (local model). The separate **Style Reference** shows line technique only |
+| 6 Clean Engraving | `clean-engraving` | `06-engraving-clean.png` | Applies `clip_to_object` and `ink_levels` |
+| 7 Segment | `segment` | `07-foreground-mask.png` | White is the object, black is the exterior background |
+| 8 Create Transparency | `transparency` | `08-engraving.png` | Applies the mask, crops, and softens the outer edge |
+| 9 Review | `review` | review page | Shows every stage; records your decision |
+
+```bash
+# One object through every stage
+crossing engraving extract --instance-id "$ID" --config "$RECIPE" --through transparency --verbose
+
+# See the stages of run N, then record a decision (this never links anything)
+crossing engraving review --instance-id "$ID" --run-number N
+crossing engraving review --instance-id "$ID" --run-number N --state accepted --note "good lines"
+
+# Try a lighter Reference without the model, look at it, then engrave it
+crossing engraving reference --instance-id "$ID" --from-run N --shadow-lift 110 0.6
+crossing engraving engrave --instance-id "$ID" --from-run M --through transparency --verbose
+
+# Continue from an image you edited by hand, of the same pixel size
+crossing engraving reference --instance-id "$ID" --from-run N --image edited.png --note "removed shadow"
+crossing engraving segment --instance-id "$ID" --from-run N --through transparency \
+  --image mask.png --note "opened the handle"
+```
+
+- `--from-run N` starts from run N and continues with its recorded recipe, unless
+  `--config` gives another one. `--through STAGE` continues past the named stage. Each
+  command prints its new run number and the next command.
+- `extract` needs `--config`; without it the built-in defaults apply, which include no
+  Style Reference, tone lift or cleanup.
+- `--image` with `--note` works for stages 2, 3, 4, 6 and 7. The run marks that stage as
+  supplied, not generated.
+- If a stage fails, the finished ones are kept. Continue with `--from-run` and the
+  printed attempt number.
+- A run that stops before stage 8 has status `partial` and cannot be linked. Link a
+  finished run with `link-run`, after review.
+- Each stage records its input and output hashes, settings, time and, for model stages,
+  seed, prompt and model. `made_in_run` names the run that produced a copied stage.
+
+**Older runs** can be reviewed and continued. Their files are shown under the stage they
+match, and stages they never saved are shown as not kept. They have no stage 3, 6 or 7
+result, so start at `clean-reconstruction`, `engrave` or `clean-engraving`.
+
+**Staged batch.** Add `--staged` to an ordinary local batch. Limits, notification,
+manifest and review index work as above. `--resume` continues an unfinished object after
+its last finished stage, so a failed engraving does not repeat its reconstruction. A
+kept file that has changed is not reused. The time limit is checked between objects,
+not between stages.
+
+```bash
+crossing engraving batch --staged --instance-file "$SELECTION" --config "$RECIPE" \
+  --manifest "$MANIFEST" --max-hours 8 --min-free-gib 10 --verbose --notify
+crossing engraving batch --resume "$MANIFEST" --max-hours 8 --min-free-gib 10 --verbose --notify
+crossing engraving review --manifest "$MANIFEST"    # rebuild the pages, including your decisions
+```
+
+**Reading the review.** Run pages are kept under
+`outputs/engravings/reviews/INSTANCE/run-NNN/`, with every decision in `decisions.json`.
+
+| Colour | Meaning | Check |
+|---|---|---|
+| Orange, stage 2 | Drawn outside the film cut-out | A completed part, a drifted outline or a shadow? |
+| Red, stages 3 and 6 | Removed by the cleanup | Was a real part lost? |
+| Orange, stage 6 | Ink kept although it lies outside the Reference | A shadow or an invented part? |
+| Violet, stage 7 | Will be transparent | Is part of the object missing? |
+| Blue, stage 7 | Large blank areas kept opaque | A highlight, or a real opening? |
+
+Limits, unchanged by this workflow:
+
+- Stage 3 does not detect a shadow on white paper. Edit the image if you see one.
+- Stage 6 removes only larger marks low in the image and clear of the object. A shadow
+  that touches the object, or is already in the Reference, stays. If too much ink lies
+  outside, nothing is removed and the run is flagged.
+- Stage 7 cannot tell an opening from white material: enclosed white stays opaque. To
+  open one, paint it black in the mask and supply the mask.
+- Stage 4 lightens everything evenly. It does not remove reflections, and a lighter
+  Reference does not guarantee a lighter engraving.
+
+The single-pass `generate`, `batch` and `reprocess` commands are unchanged. Stages give
+the same visible image as a single pass; the empty border can be tighter because specks
+are removed before cropping.
 
 ### Explicit alternative provider
 

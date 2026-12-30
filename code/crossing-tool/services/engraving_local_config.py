@@ -66,6 +66,8 @@ DEFAULT_CONFIG: dict = {
         # Maximum number of auxiliary context frames (0-2).  These may clarify
         # topology and construction; they may not donate ornament or damage.
         "max_context_frames": 1,
+        # Optional exact frame numbers, selected after inspecting Extract.
+        "context_frame_numbers": None,
         # Near-white value used for the working background.
         "background_level": 248,
         # Pad the silhouette crop by this fraction so the model has room to
@@ -205,6 +207,13 @@ def validate_config(config: dict) -> None:
     context_frames = config.get("evidence", {}).get("max_context_frames")
     if not isinstance(context_frames, int) or not 0 <= context_frames <= 2:
         raise EngravingConfigError("evidence.max_context_frames must be 0, 1 or 2")
+    selected = config.get('evidence', {}).get('context_frame_numbers')
+    if selected is not None and (
+        not isinstance(selected, list) or len(selected) > context_frames
+        or any(type(frame) is not int or frame < 0 for frame in selected)
+        or len(set(selected)) != len(selected)
+    ):
+        raise EngravingConfigError('evidence.context_frame_numbers must be unique non-negative frame numbers within max_context_frames')
 
     alpha = config.get("alpha", {})
     if not 1 <= int(alpha.get("white_point", 0)) <= 255:
@@ -219,9 +228,89 @@ def validate_config(config: dict) -> None:
 
     if not (config.get("repair", {}).get("enabled") or config.get("engrave", {}).get("enabled")):
         raise EngravingConfigError("At least one of repair.enabled or engrave.enabled must be true")
-    template = config.get("repair", {}).get("prompt_template")
-    if template is not None and (not isinstance(template, str) or not template.strip()):
-        raise EngravingConfigError("repair.prompt_template must be a non-empty string")
+    for stage in ("repair", "engrave"):
+        template = config.get(stage, {}).get("prompt_template")
+        if template is not None and (not isinstance(template, str) or not template.strip()):
+            raise EngravingConfigError(f"{stage}.prompt_template must be a non-empty string")
+    _validate_recipe_options(config)
+
+
+def _validate_recipe_options(config: dict) -> None:
+    """Validate optional recipe keys; none is present in :data:`DEFAULT_CONFIG`."""
+    size = config.get("engrave", {}).get("output_size")
+    if size is not None and (type(size) is not int or size < 256 or size % 16):
+        raise EngravingConfigError("engrave.output_size must be an integer >= 256 and a multiple of 16")
+
+    fit = config.get("engrave", {}).get("fit_margin_fraction")
+    if fit is not None and (isinstance(fit, bool) or not isinstance(fit, (int, float)) or not 0 <= fit <= 0.4):
+        raise EngravingConfigError("engrave.fit_margin_fraction must be between 0 and 0.4")
+
+    lift = config.get("engrave", {}).get("shadow_lift")
+    if lift is not None and (not isinstance(lift, dict) or set(lift) != {"floor", "gamma"}
+                             or type(lift["floor"]) is not int or not 0 <= lift["floor"] <= 200
+                             or isinstance(lift["gamma"], bool) or not isinstance(lift["gamma"], (int, float))
+                             or not 0.3 <= lift["gamma"] <= 1):
+        raise EngravingConfigError("engrave.shadow_lift needs an integer floor (0-200) and a gamma (0.3-1)")
+
+    alpha = config.get("alpha", {})
+    levels = alpha.get("ink_levels")
+    if levels is not None and (not isinstance(levels, (list, tuple)) or len(levels) != 2
+                               or any(type(v) is not int for v in levels) or not 0 <= levels[0] < levels[1] <= 255):
+        raise EngravingConfigError("alpha.ink_levels must be two increasing integers between 0 and 255")
+    if type(alpha.get("clip_to_object", False)) is not bool:
+        raise EngravingConfigError("alpha.clip_to_object must be a boolean")
+
+    style = config.get("engrave", {}).get("style_reference")
+    if style is not None:
+        path = style.get("path") if isinstance(style, dict) else None
+        sha = style.get("sha256") if isinstance(style, dict) else None
+        if (not isinstance(path, str) or not path.strip() or Path(path).is_absolute()
+                or ".." in Path(path).parts):
+            raise EngravingConfigError("engrave.style_reference.path must be a project-relative path")
+        if not isinstance(sha, str) or len(sha) != 64 or set(sha) - set("0123456789abcdef"):
+            raise EngravingConfigError("engrave.style_reference.sha256 must be a lowercase SHA-256 digest")
+
+    padding = config.get("evidence", {}).get("frame_crop_padding")
+    if padding is not None and (
+        not isinstance(padding, (list, tuple)) or len(padding) != 4
+        or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 10 for v in padding)
+    ):
+        raise EngravingConfigError("evidence.frame_crop_padding must be four fractions: left, top, right, bottom")
+
+    margin = config.get("evidence", {}).get("canvas_margin_fraction")
+    if margin is not None and (isinstance(margin, bool) or not isinstance(margin, (int, float))
+                               or not 0 <= margin <= 0.4):
+        raise EngravingConfigError("evidence.canvas_margin_fraction must be between 0 and 0.4")
+
+    subjects = config.get("subjects")
+    if subjects is not None and (not isinstance(subjects, dict) or any(
+        not isinstance(notes, dict) or any(not key.isidentifier() or not isinstance(text, str)
+                                           for key, text in notes.items())
+        for notes in subjects.values()
+    )):
+        raise EngravingConfigError("subjects must map '*', a label or an instance ID to named text notes")
+
+    reuse = config.get("repair", {}).get("reuse_runs")
+    if reuse is not None:
+        if not isinstance(reuse, dict) or any(type(n) is not int or n < 1 for n in reuse.values()):
+            raise EngravingConfigError("repair.reuse_runs must map instance IDs to local run numbers")
+        if reuse and not config.get("repair", {}).get("enabled"):
+            raise EngravingConfigError("repair.reuse_runs requires repair.enabled")
+
+    supplied = config.get("repair", {}).get("preparation_images")
+    if supplied is not None:
+        if not isinstance(supplied, dict) or not config.get("repair", {}).get("enabled"):
+            raise EngravingConfigError("repair.preparation_images must map instance IDs to images, with repair enabled")
+        for identity, image in supplied.items():
+            path = image.get("path") if isinstance(image, dict) else None
+            sha = image.get("sha256") if isinstance(image, dict) else None
+            if (not isinstance(path, str) or not path.strip() or Path(path).is_absolute() or ".." in Path(path).parts
+                    or not isinstance(sha, str) or len(sha) != 64 or set(sha) - set("0123456789abcdef")
+                    or not isinstance(image.get("origin"), str) or not image["origin"].strip()):
+                raise EngravingConfigError(
+                    "repair.preparation_images entries need a project-relative path, sha256 and origin text")
+            if identity in (reuse or {}):
+                raise EngravingConfigError("Use either reuse_runs or preparation_images for one instance, not both")
 
 
 def model_dir(project_path: str | Path, config: dict | None = None) -> Path:

@@ -54,22 +54,3 @@ def _paths_for_dir(base: Path, source_json: str | Path, record: dict) -> dict:
         "named_png": base / output_filename(source_json, record),
         "run_json": base / "run.json",
     }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def is_complete(paths: dict) -> bool:
-    """Return True when a finished run already exists at *paths*."""
-    return paths["run_json"].is_file() and paths["final_png"].is_file()

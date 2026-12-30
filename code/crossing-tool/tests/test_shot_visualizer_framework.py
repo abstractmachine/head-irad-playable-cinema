@@ -13,9 +13,9 @@ from unittest.mock import MagicMock
 
 import pytest
 from PyQt5.QtCore import QEvent, QPoint, Qt
-from PyQt5.QtGui import QKeyEvent, QPixmap
+from PyQt5.QtGui import QColor, QKeyEvent, QPixmap
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QTextEdit
 
 from styles import theme
 from visualizers.shot_visualizer import ShotlistVisualizer
@@ -82,6 +82,194 @@ def _make_window(app, tmp_path):
     win = ShotlistVisualizer(str(tmp_path), ["movie.mp4"], 0, "movie", verbose=False)
     app.processEvents()
     return win
+
+
+@pytest.fixture
+def annotation_table(app, fake_prefs, fake_movie, tmp_path, monkeypatch):
+    theme._register_fonts()
+    win = _make_window(app, tmp_path)
+    monkeypatch.setattr("data.index.load_fields", lambda _path: ["wearing"])
+    table = win.ann_fields_table
+    table.setParent(None)
+    original_style = app.styleSheet()
+    app.setStyleSheet(theme._STYLESHEET)
+    table.resize(340, table.height())
+    table.show()
+    try:
+        yield win, table
+    finally:
+        table.close()
+        win.close()
+        app.setStyleSheet(original_style)
+
+
+@pytest.mark.parametrize("text", [
+    "",
+    "hat",
+    "cowboy hat, vest, shirt, boots, bandana, hat, overalls, plaid shirt",
+    "cowboy hat\nplaid shirt\nboots",
+])
+def test_annotation_editor_preserves_cell_layout(app, annotation_table, text):
+    win, table = annotation_table
+    win._populate_fields_table({"wearing": text}, {})
+    item = table.item(0, 1)
+    table.setCurrentItem(item)
+    app.processEvents()
+
+    def cell_image():
+        return table.viewport().grab(table.visualItemRect(item)).toImage()
+
+    wide_display = cell_image()
+    table.editItem(item)
+    app.processEvents()
+    editor = table.findChild(QTextEdit)
+    assert editor.isVisible() and editor.toPlainText() == text
+    cursor = editor.textCursor()
+    cursor.clearSelection()
+    editor.setTextCursor(cursor)
+    editor.setCursorWidth(0)
+    app.processEvents()
+
+    assert editor.geometry() == table.visualItemRect(item)
+    assert cell_image().pixelColor(editor.width() - 2, 1) == QColor(theme.ACCENT)
+    def ink(image):
+        return {(x, y) for y in range(image.height()) for x in range(image.width())
+                if image.pixelColor(x, y).value() < 225}
+
+    def lines(image):
+        dots = ink(image)
+        bands = []
+        for y in sorted({y for _, y in dots}):
+            xs = [x for x, yy in dots if yy == y]
+            if not bands or y > bands[-1][1] + 1:
+                bands.append([y, y, min(xs), max(xs)])
+            else:
+                bands[-1][1] = y
+                bands[-1][2] = min(bands[-1][2], min(xs))
+                bands[-1][3] = max(bands[-1][3], max(xs))
+        return bands
+
+    def assert_same_layout(display, editing):
+        display_lines, edit_lines = lines(display), lines(editing)
+        assert len(display_lines) == len(edit_lines)
+        for expected, actual in zip(display_lines, edit_lines):
+            # The two paint devices can antialias the outer glyph pixels differently.
+            assert all(abs(a - b) <= 1 for a, b in zip(expected, actual))
+
+    assert_same_layout(wide_display, cell_image())
+
+    table.resize(210, table.height())
+    app.processEvents()
+    app.processEvents()
+    assert editor.geometry() == table.visualItemRect(item)
+    assert editor.verticalScrollBar().maximum() == 0
+    narrow_edit = cell_image()
+    # Exercise table cancellation independently of the global window shortcut.
+    table.itemDelegateForColumn(1).eventFilter(editor, QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+    app.processEvents()
+    assert not any(child.isVisible() for child in table.findChildren(QTextEdit))
+    assert_same_layout(cell_image(), narrow_edit)
+    assert item.text() == text
+
+
+def test_annotation_editor_selects_copies_pastes_and_commits(
+    app, annotation_table, tmp_path, monkeypatch,
+):
+    import json
+    import numpy as np
+    from PyQt5.QtTest import QSignalSpy
+    from data.annotate import write_annotation_aggregate
+    from data.resource_locations import annotation_commitment, resolve_annotation
+    from tool.project_access import canonical_registry, enroll
+
+    win, table = annotation_table
+    tmp_path = tmp_path / "canonical"
+    tmp_path.mkdir()
+    enroll(tmp_path, approved=True)
+    registry = canonical_registry(tmp_path)
+    monkeypatch.setattr(win, "project_path", str(tmp_path))
+    monkeypatch.setattr(win, "_resource_registry", registry)
+    metadata = tmp_path / "data/metadata/movie.json"
+    metadata.parent.mkdir(parents=True, exist_ok=True)
+    metadata.write_text(json.dumps({"media": [{"filename": win.filename, "media_id": "tmdb_1"}]}))
+    shot_id = "tmdb_1@f000000-f000020"
+    win.shots = [{"shot_id": shot_id}]
+    win.current_shot_index = 0
+    ann = {"wearing": ["cowboy hat", "boots"], "description": "Original description"}
+    entries = [{"shot": {"shot_id": shot_id, "annotation": ann}, "annotation": {"model": "fixture"}}]
+    with pytest.raises(ValueError, match="Explicit storage write approval required"):
+        write_annotation_aggregate(tmp_path, win.filename, "movie", entries, registry=registry,
+                                   expected_revision=0, expected_hashes={})
+    write_annotation_aggregate(tmp_path, win.filename, "movie", entries, registry=registry,
+                               approved=True, expected_revision=0, expected_hashes={})
+    commitment = lambda: annotation_commitment(tmp_path, win.filename, "movie", registry)
+    win._annotation_commitment = commitment()
+    win.annotation_index = {shot_id: ann}
+    path = resolve_annotation(tmp_path, win.filename, "movie", registry=registry)
+    failures = []
+    monkeypatch.setattr("visualizers.shot_visualizer.QMessageBox.critical",
+                        lambda _window, title, error: failures.append((title, error)))
+    monkeypatch.setattr(win, "_refresh_shot_row", lambda _index: None)
+    win._populate_fields_table(ann, {})
+    assert commitment()["revision"] == 1
+    item = table.item(0, 1)
+    table.setCurrentItem(item)
+    table.editItem(item)
+    app.processEvents()
+    editor = table.findChild(QTextEdit)
+    clipboard = app.clipboard()
+    original = clipboard.text()
+    try:
+        QTest.mouseClick(editor.viewport(), Qt.LeftButton, pos=editor.cursorRect().center())
+        assert not editor.textCursor().hasSelection()
+        QTest.keyClick(editor, Qt.Key_A, Qt.ControlModifier)
+        QTest.keyClick(editor, Qt.Key_C, Qt.ControlModifier)
+        assert clipboard.text() == "cowboy hat, boots"
+        clipboard.setText("hat,\n bandana, boots")
+        QTest.keyClick(editor, Qt.Key_V, Qt.ControlModifier)
+        QTest.keyClick(editor, Qt.Key_Return)
+        assert not editor.isVisible()
+        assert item.text() == "hat,\n bandana, boots"
+        saved = json.loads(path.read_text())[0]
+        assert saved["shot"]["annotation"]["wearing"] == [
+            "hat", "bandana", "boots",
+        ]
+        assert saved["shot"]["annotation"]["description"] == "Original description"
+        assert saved["annotation"] == {"model": "fixture", "edit_service": "manual", "edited_fields": ["wearing"]}
+        assert commitment()["revision"] == 2
+        win._commit_annotation_cell(table.indexFromItem(item), item.text())
+        assert commitment()["revision"] == 2
+        table.editItem(item)
+        app.processEvents()
+        editor = table.findChild(QTextEdit)
+        QTest.keyClicks(editor, "discard this")
+        table.itemDelegateForColumn(1).eventFilter(editor, QKeyEvent(QEvent.KeyPress, Qt.Key_Escape, Qt.NoModifier))
+        assert item.text() == "hat,\n bandana, boots"
+        assert commitment()["revision"] == 2
+        assert not failures
+        latest = commitment()
+        saved["shot"]["annotation"]["description"] = "Concurrent description"
+        write_annotation_aggregate(tmp_path, win.filename, "movie", [saved], registry=registry,
+                                   approved=True, expected_revision=latest["revision"],
+                                   expected_hashes=latest["artifacts"])
+        win._commit_annotation_cell(table.indexFromItem(item), "should not save")
+        assert failures and "changed since they were loaded" in failures[0][1]
+        assert item.text() == "hat,\n bandana, boots"
+        assert commitment()["revision"] == 3
+
+        mapping = tmp_path / "preferences/data/mapping.yaml"
+        mapping.parent.mkdir(parents=True, exist_ok=True)
+        mapping.write_text("mapping:\n  fields: [description]\n")
+        monkeypatch.setattr("data.index.embed_texts", lambda lines, *_: np.ones((len(lines), 3), dtype=np.float32))
+        assert win.ann_index_film.isEnabled()
+        win.ann_index_film.click()
+        finished = QSignalSpy(win._annotation_index_worker.finished)
+        assert finished.wait(3000)
+        assert "index is current" in win.ann_index_status.text()
+        text = resolve_annotation(tmp_path, win.filename, "movie", ".annotations.txt", registry=registry)
+        assert "Concurrent description" in text.read_text()
+    finally:
+        clipboard.setText(original)
 
 
 def test_window_builds_four_pane_splitter(app, fake_prefs, fake_movie, tmp_path):

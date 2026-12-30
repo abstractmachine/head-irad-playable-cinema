@@ -13,13 +13,14 @@ import re
 import subprocess
 import json
 import threading
+import sqlite3
 import time
 import random
 import traceback
 import math
 import faulthandler
 from pathlib import Path
-from tool.project_access import independent_operations, project_operation
+from tool.project_access import MaintenanceError, independent_operations, project_operation
 
 # Allow imports from the tool root (data/, services/, generators/)
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -35,16 +36,20 @@ except ImportError:
 
 # Fix Qt plugin conflict with OpenCV
 # Import PyQt5 first, then remove OpenCV's Qt plugin path
-from PyQt5.QtCore import Qt, QTimer, QEvent, QThread, QObject, QPointF, pyqtSignal
+from PyQt5.QtCore import Qt, QTimer, QEvent, QThread, QObject, QPointF, QModelIndex, QSignalBlocker, pyqtSignal
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel,
     QMessageBox, QSizePolicy, QComboBox,
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QFrame,
+    QStyle, QStyledItemDelegate, QStyleOptionViewItem,
     QTextEdit, QGridLayout, QStackedLayout,
 )
 from styles.theme import JumpScrollBar
-from PyQt5.QtGui import QFont, QPixmap, QImage, QColor, QPalette, QBrush, QMouseEvent
+from PyQt5.QtGui import (
+    QFont, QFontMetrics, QPixmap, QImage, QColor, QPalette, QBrush, QMouseEvent,
+    QTextBlockFormat, QTextCursor, QTextOption,
+)
 from PyQt5.QtCore import pyqtSignal as _pyqtSignal
 from tool.shortcuts import (
     KEY_PREV_TITLE, KEY_NEXT_TITLE,
@@ -536,6 +541,71 @@ except ImportError:
 _BEST_COLUMN_INDEX = 3
 
 
+class _AnnotationValueDelegate(QStyledItemDelegate):
+    editCommitted = pyqtSignal(QModelIndex, str)
+
+    def createEditor(self, parent, option, index):
+        cell = QStyleOptionViewItem(option)
+        self.initStyleOption(cell, index)
+        editor = QTextEdit(parent)
+        editor.setAcceptRichText(False)
+        editor.setFont(cell.font)
+        editor.document().setDefaultFont(cell.font)
+        editor.document().setDocumentMargin(0)
+        editor.setWordWrapMode(QTextOption.WordWrap)
+        editor.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        editor.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        editor.setStyleSheet(
+            f"QTextEdit {{ background: {theme.ACCENT}; color: {theme.ACCENT_TEXT};"
+            f" selection-background-color: {theme.ACCENT_TEXT}; selection-color: {theme.ACCENT};"
+            " border: none; padding: 0; }"
+        )
+        return editor
+
+    def paint(self, painter, option, index):
+        cell = QStyleOptionViewItem(option)
+        self.initStyleOption(cell, index)
+        if cell.state & QStyle.State_Editing:
+            cell.text = ""
+        cell.widget.style().drawControl(QStyle.CE_ItemViewItem, cell, painter, cell.widget)
+
+    def updateEditorGeometry(self, editor, option, index):
+        cell = QStyleOptionViewItem(option)
+        self.initStyleOption(cell, index)
+        style = cell.widget.style()
+        text_rect = style.subElementRect(QStyle.SE_ItemViewItemText, cell, cell.widget)
+        # Qt's item painter adds the focus-frame margin inside the style's text rect.
+        inset = style.pixelMetric(QStyle.PM_FocusFrameHMargin, cell, cell.widget) + 1
+        editor.setViewportMargins(text_rect.left() - cell.rect.left() + inset,
+                                  text_rect.top() - cell.rect.top(),
+                                  cell.rect.right() - text_rect.right() + inset,
+                                  cell.rect.bottom() - text_rect.bottom())
+        editor.setGeometry(cell.rect)
+
+    def setEditorData(self, editor, index):
+        editor.setPlainText(index.data(Qt.EditRole))
+        cursor = editor.textCursor()
+        cursor.select(QTextCursor.Document)
+        block = QTextBlockFormat()
+        # Match the item painter's rounded line advance without shifting the baseline.
+        block.setLineHeight(QFontMetrics(editor.font()).height(), QTextBlockFormat.MinimumHeight)
+        cursor.mergeBlockFormat(block)
+        editor.document().setModified(False)
+        editor.selectAll()
+
+    def setModelData(self, editor, model, index):
+        if editor.document().isModified():
+            self.editCommitted.emit(index, editor.toPlainText())
+
+    def eventFilter(self, editor, event):
+        if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            # Keep the table's existing Enter-to-commit behavior for a multiline widget.
+            self.commitData.emit(editor)
+            self.closeEditor.emit(editor, QStyledItemDelegate.SubmitModelCache)
+            return True
+        return super().eventFilter(editor, event)
+
+
 def _allow_metadata_wrap(block: MetadataBlock) -> None:
     """Let a MetadataBlock's value labels wrap across lines instead of
     overflowing/clipping when the inspector is narrower than their content.
@@ -747,6 +817,46 @@ class AnnotateWorker(QThread):
             self.finished.emit(f"✗ {exc}")
 
 
+class _AnnotationIndexWorker(QThread):
+    progress = pyqtSignal(str)
+    failed = pyqtSignal(str)
+
+    def __init__(self, project, registry, media, filename, model):
+        super().__init__()
+        self.project, self.registry, self.media = project, registry, media
+        self.filename, self.model = filename, model
+
+    def run(self):
+        from data.index import annotation_index_states, rebuild_annotation_index
+        from data.resource_locations import annotation_commitment
+
+        try:
+            if self.filename is None:
+                states = annotation_index_states(self.project, self.media, registry=self.registry)
+                films = [name for name, state in states.items() if state != "current"]
+            else:
+                films = [self.filename]
+            failures = []
+            for number, name in enumerate(films, 1):
+                if self.isInterruptionRequested():
+                    break
+                self.progress.emit(f"Updating annotation index {number}/{len(films)}: {name}")
+                try:
+                    commitment = annotation_commitment(self.project, name, self.media, self.registry)
+                    if commitment is None:
+                        raise ValueError("No committed annotation collection")
+                    rebuild_annotation_index(self.project, name, self.media, self.model,
+                                             registry=self.registry, approved=True,
+                                             expected_revision=commitment["revision"],
+                                             expected_hashes=commitment["artifacts"])
+                except Exception as exc:
+                    failures.append(f"{name}: {exc}")
+            if failures:
+                self.failed.emit("\n".join(failures))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 # ---------------------------------------------------------------------------
 # Merged visualizer
 # ---------------------------------------------------------------------------
@@ -845,6 +955,8 @@ class ShotlistVisualizer(WindowVisualizer):
         self._mapping_loaded                = False
         self._mapping_error: str            = ""
         self._annotate_worker               = None
+        self._annotation_index_worker = None
+        self._close_after_index = False
         self._edited_shots: set             = set()
         self._ann_dirty                     = False
         self._updating_ann_display          = False
@@ -867,6 +979,7 @@ class ShotlistVisualizer(WindowVisualizer):
 
         self._open_video()
         self._load_data()
+        self._refresh_annotation_index_state()
         self.timeline_slider.setMaximum(max(0, self.total_frames - 1))
 
         self.playback_timer = QTimer()
@@ -1078,6 +1191,7 @@ class ShotlistVisualizer(WindowVisualizer):
             self.cap.release()
         self._open_video(fatal=False)
         self._load_data(fatal_on_missing=False)
+        self._refresh_annotation_index_state()
 
         interval = int(1000 / self.frame_rate) if self.frame_rate > 0 else 42
         self.playback_timer.setInterval(interval)
@@ -1308,6 +1422,7 @@ class ShotlistVisualizer(WindowVisualizer):
                 border: none;
                 border-bottom: 2px solid {theme.TAB_BG};
                 padding: 0px 2px 0px 3px;
+                font-size: {theme.BASE_PT}pt;
             }}
             QHeaderView::section {{
                 background: {theme.TITLE_BG};
@@ -1549,6 +1664,9 @@ class ShotlistVisualizer(WindowVisualizer):
         )
         self.ann_fields_table.setWordWrap(True)
         self.ann_fields_table.setTextElideMode(Qt.ElideNone)
+        delegate = _AnnotationValueDelegate(self.ann_fields_table)
+        delegate.editCommitted.connect(self._commit_annotation_cell)
+        self.ann_fields_table.setItemDelegateForColumn(1, delegate)
         self.ann_fields_table.setFont(theme.font_ui())
         self.ann_fields_table.setStyleSheet(f"""
             QTableWidget {{
@@ -1563,7 +1681,6 @@ class ShotlistVisualizer(WindowVisualizer):
                 background: {theme.CELL_BG};
                 border: none;
                 padding: 0px 2px 0px 3px;
-                font-size: {theme.BASE_PT}pt;
             }}
             QTableWidget::item:selected {{
                 background: {theme.ACCENT};
@@ -1571,7 +1688,6 @@ class ShotlistVisualizer(WindowVisualizer):
             }}
         """)
         self.ann_fields_table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self.ann_fields_table.itemChanged.connect(self._on_fields_cell_changed)
         # Re-fit row heights + the table's own height whenever the column is
         # resized (e.g. inspector width change) — no internal scrollbar; the
         # table always shows every row and pushes the sections below it,
@@ -1588,6 +1704,20 @@ class ShotlistVisualizer(WindowVisualizer):
         self.ann_dirty_label.hide()
         sec.add_widget(self.ann_dirty_label)
 
+        self.ann_index_status = QLabel()
+        self.ann_index_status.setWordWrap(True)
+        sec.add_widget(self.ann_index_status)
+        index_row = QWidget()
+        index_actions = QHBoxLayout(index_row)
+        index_actions.setContentsMargins(0, 0, 0, 0)
+        index_actions.setSpacing(theme.SECTION_GAP)
+        self.ann_index_film = QPushButton("Index Film")
+        self.ann_index_dirty = QPushButton("Index Dirty Films")
+        for button, all_dirty in ((self.ann_index_film, False), (self.ann_index_dirty, True)):
+            button.setStyleSheet(theme.action_button_stylesheet())
+            button.clicked.connect(lambda checked=False, dirty=all_dirty: self._start_annotation_index(dirty))
+            index_actions.addWidget(button)
+        sec.add_widget(index_row)
         return sec
 
     def _build_playback_section(self) -> CollapsibleSection:
@@ -2711,6 +2841,12 @@ class ShotlistVisualizer(WindowVisualizer):
     
     def closeEvent(self, event):
         """Handle window close."""
+        if self._annotation_index_worker is not None:
+            self._close_after_index = True
+            self._annotation_index_worker.requestInterruption()
+            self.ann_index_status.setText("Closing after the active film index finishes…")
+            event.ignore()
+            return
         if self._annotate_worker is not None:
             self._annotate_worker.requestInterruption()
 
@@ -2861,6 +2997,7 @@ class ShotlistVisualizer(WindowVisualizer):
             v = ann[k]
             v_str = ", ".join(str(x) for x in v) if isinstance(v, list) else str(v)
             value_item = QTableWidgetItem(v_str)
+            value_item.setData(Qt.UserRole, k)
             value_item.setFont(theme.font_mono())
             value_item.setBackground(cell_bg)
             value_item.setForeground(val_fg)
@@ -2871,57 +3008,138 @@ class ShotlistVisualizer(WindowVisualizer):
         tbl.blockSignals(False)
         self._schedule_ann_fields_table_refit()
 
-    def _on_fields_cell_changed(self, item: "QTableWidgetItem"):
-        """Called when a content cell in the fields table is edited."""
-        if item.column() != 1:
-            return   # only the value column is editable
-        row = item.row()
-
-        key_item = self.ann_fields_table.item(row, 0)
-        if key_item is None:
+    def _commit_annotation_cell(self, index, raw):
+        item = self.ann_fields_table.item(index.row(), index.column())
+        if raw == item.text():
             return
-        key = key_item.text()
-
-        raw = item.text()
-        # Commas → list; otherwise plain string
+        key = item.data(Qt.UserRole)
         value = [v.strip() for v in raw.split(",")] if "," in raw else raw
+        try:
+            annotation = self._save_manual_annotation_fields({key: value})
+        except (ValueError, OSError, MaintenanceError, sqlite3.Error) as exc:
+            QMessageBox.critical(self, "Save failed", str(exc))
+            return
+        if annotation is not None:
+            item.setText(raw)
+            self.ann_fields_table.resizeRowToContents(index.row())
+            self._resize_ann_fields_table()
+
+    def _save_manual_annotation_fields(self, fields):
+        """Publish only changed fields of the selected shot using the loaded CAS."""
+        from data.annotate import write_annotation_aggregate
+        from data.resource_locations import annotation_commitment, resolve_annotation
+        from data.resource_storage import registry_lock
 
         idx = self.current_shot_index
-        shot_id = self.shots[idx].get("shot_id", "") if 0 <= idx < len(self.shots) else ""
-        ann = self.annotation_index.get(shot_id)
-        if ann is None:
-            return
-        ann[key] = value
-        self.annotation_index[shot_id] = ann
+        if not 0 <= idx < len(self.shots) or not self.shots[idx].get("shot_id"):
+            raise ValueError("No registered shot selected")
+        shot_id = self.shots[idx]["shot_id"]
+        loaded = self.annotation_index.get(shot_id, {})
+        changes = {key: value for key, value in fields.items() if key not in loaded or loaded[key] != value}
+        if not changes:
+            return None
+        project, filename, media, registry = self.project_path, self.filename, self.media_type, self._resource_registry
+        if registry is None:
+            raise ValueError("Manual annotation edits require a canonical registry")
+        with registry_lock(project, registry, exclusive=True):
+            commitment = annotation_commitment(project, filename, media, registry)
+            if commitment != self._annotation_commitment:
+                raise ValueError("Annotations changed since they were loaded. Reopen the film before editing.")
+            if commitment:
+                path = resolve_annotation(project, filename, media, registry=registry)
+                entries = json.loads(path.read_text(encoding="utf-8"))
+            else:
+                entries = []
+            entry = next((entry for entry in entries if entry["shot"]["shot_id"] == shot_id), None)
+            if entry is None:
+                entry = {"shot": {"shot_id": shot_id}}
+                entries.append(entry)
+            annotation = {**(entry["shot"].get("annotation") or {}), **changes}
+            entry["shot"]["annotation"] = annotation
+            entry["annotation"] = {**(entry.get("annotation") or {}), "edit_service": "manual",
+                                   "edited_fields": sorted(changes)}
+            # The editor's explicit commit authorizes this exact CAS publication only.
+            write_annotation_aggregate(project, filename, media, entries, registry=registry, approved=True,
+                                       expected_revision=commitment["revision"] if commitment else 0,
+                                       expected_hashes=commitment["artifacts"] if commitment else {})
+            self._annotation_commitment = annotation_commitment(project, filename, media, registry)
+        self._has_ann_file = True
+        self._ann_entries = entries
+        self._annotation_entry_index = _build_entry_index(entries)
+        self._embedding_row_index = _build_embedding_row_index(entries)
+        self._embeddings = None
+        self._cached_mapping = None
+        self.annotation_index[shot_id] = annotation
+        self._edited_shots.add(idx)
+        self._refresh_shot_row(idx)
+        self._refresh_annotation_index_state()
+        return annotation
 
-        import json as _json
-        path = _get_annotation_json_path(self.project_path, self.filename, self.media_type, registry=self._resource_registry)
-        if path is None:
+    def _refresh_annotation_index_state(self):
+        if self._annotation_index_worker is not None:
+            return
+        registry = self._resource_registry
+        self.ann_index_dirty.setEnabled(registry is not None)
+        self.ann_index_film.setEnabled(False)
+        if registry is None:
+            self.ann_index_status.hide()
+            return
+        from data.index import annotation_index_states
+
+        try:
+            state = annotation_index_states(self.project_path, self.media_type, registry=registry,
+                                            filename=self.filename).get(self.filename)
+        except (ValueError, OSError, MaintenanceError, sqlite3.Error) as exc:
+            self.ann_index_status.setText(f"Annotation index status unavailable: {exc}")
+            return
+        self.ann_index_status.setText({
+            "current": "Film text/embedding index is current for these annotations.",
+            "dirty": "Annotations saved. Film text/embedding index needs updating.",
+            "missing": "Annotations saved. Film text/embedding index has not been built.",
+            None: "No committed annotations for this film.",
+        }[state])
+        self.ann_index_film.setEnabled(state in ("dirty", "missing"))
+
+    def _start_annotation_index(self, all_dirty):
+        from tool import prefs
+
+        if self._annotation_index_worker is not None or self._resource_registry is None:
+            return
+        worker = _AnnotationIndexWorker(
+            self.project_path, self._resource_registry, self.media_type, None if all_dirty else self.filename,
+            prefs.get("model_embed", "BAAI/bge-small-en-v1.5"),
+        )
+        self._annotation_index_worker = worker
+        self.ann_index_film.setEnabled(False)
+        self.ann_index_dirty.setEnabled(False)
+        self.ann_index_status.setText("Checking annotation index…")
+        worker.progress.connect(self.ann_index_status.setText)
+        worker.failed.connect(self._report_annotation_index_failure)
+        worker.finished.connect(self._finish_annotation_index)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _report_annotation_index_failure(self, error):
+        QMessageBox.warning(self, "Annotation index update failed", error)
+
+    def _finish_annotation_index(self):
+        from data.resource_locations import annotation_commitment
+
+        self._annotation_index_worker = None
+        if self._close_after_index:
+            self.close()
             return
         try:
-            if path.exists():
-                with open(path, encoding="utf-8") as fh:
-                    existing = _json.load(fh)
-            else:
-                existing = []
-            entry_idx = self._annotation_entry_index.get(shot_id)
-            if entry_idx is not None and 0 <= entry_idx < len(existing):
-                existing[entry_idx]["shot"]["annotation"].update(ann)
-            else:
-                existing.append(ann)
-                self._annotation_entry_index[shot_id] = len(existing) - 1
-            if self._resource_registry is not None:
-                self._commit_registered_annotations(existing)
-            else:
-                atomic_write_text(path, _json.dumps(existing, indent=2, ensure_ascii=False))
-            self._edited_shots.add(idx)
-            self._refresh_shot_row(idx)
-        except Exception as exc:
-            QMessageBox.critical(self, "Save failed", str(exc))
-
-        # Resize the edited row in case text wrapped
-        self.ann_fields_table.resizeRowToContents(row)
-        self._resize_ann_fields_table()
+            latest = annotation_commitment(self.project_path, self.filename, self.media_type, self._resource_registry)
+            loaded = self._annotation_commitment
+            if latest and loaded and latest["artifacts"][".annotations.json"] == loaded["artifacts"][".annotations.json"]:
+                self._annotation_commitment = latest
+                self._embeddings = None
+                self._embeddings_loaded = False
+        except (ValueError, OSError, MaintenanceError, sqlite3.Error) as exc:
+            self.ann_index_status.setText(f"Cannot refresh annotation commitment: {exc}")
+            return
+        self._refresh_annotation_index_state()
 
     def _render_annotation_json(self, ann: dict | None) -> str:
         if ann is None:
@@ -2990,8 +3208,10 @@ class ShotlistVisualizer(WindowVisualizer):
         if self._embeddings is not None:
             return self._embeddings
         try:
-            self._embeddings = load_embeddings(self.project_path, self.filename, self.media_type)
-        except Exception:
+            self._embeddings = load_embeddings(self.project_path, self.filename, self.media_type,
+                                               registry=self._resource_registry)
+        except (ValueError, OSError, MaintenanceError, sqlite3.Error) as exc:
+            print(f"Warning: could not load annotation embeddings: {exc}", flush=True)
             self._embeddings = None
         return self._embeddings
 
@@ -3033,43 +3253,23 @@ class ShotlistVisualizer(WindowVisualizer):
             QMessageBox.warning(self, "Invalid JSON", str(exc))
             return
 
-        path = _get_annotation_json_path(self.project_path, self.filename, self.media_type, registry=self._resource_registry)
-        if path is None:
-            QMessageBox.warning(self, "No annotation file", "Cannot determine annotation file path.")
+        if not isinstance(data, dict):
+            QMessageBox.warning(self, "Invalid JSON", "An annotation must be a JSON object.")
             return
 
         try:
-            if path.exists():
-                with open(path, encoding="utf-8") as fh:
-                    existing = _json.load(fh)
-            else:
-                existing = []
-            idx = self.current_shot_index
-            shot_id = self.shots[idx].get("shot_id", "") if 0 <= idx < len(self.shots) else ""
-            entry_idx = self._annotation_entry_index.get(shot_id)
-            if entry_idx is not None and 0 <= entry_idx < len(existing):
-                existing[entry_idx]["shot"]["annotation"].update(data)
-            else:
-                data["shot_index"] = idx
-                existing.append(data)
-                entry_idx = len(existing) - 1
-                self._annotation_entry_index[shot_id] = entry_idx
-
-            # Serialise with json_repair-safe format
-            out_text = _json.dumps(existing, indent=2, ensure_ascii=False)
-            if self._resource_registry is not None:
-                self._commit_registered_annotations(existing)
-            else:
-                atomic_write_text(path, out_text)
-
-            self.annotation_index[shot_id] = data
-            self._edited_shots.add(idx)
-            self._refresh_shot_row(idx)
-            self._ann_dirty = False
-            self.ann_dirty_label.hide()
-            self.ann_display.setReadOnly(True)
-        except Exception as exc:
+            annotation = self._save_manual_annotation_fields(data)
+        except (ValueError, OSError, MaintenanceError, sqlite3.Error) as exc:
             QMessageBox.critical(self, "Save failed", str(exc))
+            return
+        if annotation is None:
+            annotation = self.annotation_index.get(self.shots[self.current_shot_index]["shot_id"])
+        self._ann_dirty = False
+        self.ann_display.setReadOnly(True)
+        with QSignalBlocker(self.ann_display):
+            self.ann_display.setPlainText(self._render_annotation_json(annotation))
+        self._resize_ann_display()
+        self.ann_dirty_label.hide()
 
     # ------------------------------------------------------------------ #
     #  Auto-annotation                                                     #

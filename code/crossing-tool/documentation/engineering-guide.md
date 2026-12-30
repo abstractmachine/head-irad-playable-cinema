@@ -244,6 +244,31 @@ Asset-only counters (shotlists, subtitles, palettes and flipbooks) retain their
 existing explicit statistics-refresh contract; R2b adds no asset-directory scan
 or parallel revision system.
 
+Film text/embedding freshness compares annotation-json publication revisions
+with complete text/array/manifest publications in the same journal. Dirty-only
+updates select by committed film identity and publish each bundle by revision/hash
+CAS. Shotlist keeps the stable shot ID and the explicitly edited field names in
+the annotation entry. Illustration reads its persisted index revision under
+canonical registry read admission, so an annotation publication awaiting
+recovery cannot advertise an old index as ready.
+
+New annotation publications record whether ordered shot IDs or selected BEST
+frames changed. A text-only edit leaves the existing frame embedding rows
+usable; earlier journal entries without that evidence still use conservative
+freshness checks. Neither manual edits nor text-index updates recalculate frame
+extractions or segmentation masks.
+
+Canonical vocabulary and derived vocabulary (including description candidates)
+are currently corpus snapshots, not incrementally replaceable film
+contributions. A possible next step is to bootstrap contributions in one
+explicit rebuild, using stable media IDs and the existing normalization and
+dependency evidence. Canonical contributions need token counts and reverse
+associations. Derived contributions need pre-threshold document frequencies,
+aliases and source-field counts so removing a term in one film can change
+whether it qualifies corpus-wide. An aggregate should use those contributions
+and recheck exact source commitments at atomic publication. This proposal does
+not change the persisted formats or existing rebuild commands.
+
 Project gates cached Shots and shot types on committed annotation JSON, including
 annotated-media membership, not embedding inventory or Illustration revisions.
 Vocabulary reads its own independently validated canonical index, including its

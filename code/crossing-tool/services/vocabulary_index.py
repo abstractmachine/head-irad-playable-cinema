@@ -386,6 +386,17 @@ def load_vocabulary_index(project_path: str, media_type: str = "movie", *, regis
     file's (path, mtime_ns, size).  Switching between annotation fields in a
     running visualizer will therefore hit memory after the first load.
     """
+    data = _read_vocabulary_snapshot(project_path, media_type)
+    if registry is not None:
+        source_hash = _source_hash if _source_hash is not None else _compute_source_hash(project_path, media_type, registry=registry)
+        if data.get("meta", {}).get("source_hash") != source_hash:
+            raise ValueError("Vocabulary cache differs from committed annotation context")
+        if data["meta"].get("canonicalization") != CANONICALIZATION_VERSION:
+            raise ValueError("Vocabulary normalization changed; explicit rebuild required")
+    return data
+
+
+def _read_vocabulary_snapshot(project_path: str, media_type: str) -> dict:
     path = _readable_vocab_path(project_path, media_type)
     if not path.exists():
         raise FileNotFoundError(
@@ -398,12 +409,6 @@ def load_vocabulary_index(project_path: str, media_type: str = "movie", *, regis
     data = cached if cached is not None else json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("meta"), dict) or not isinstance(data.get("fields"), dict):
         raise ValueError("Invalid vocabulary index structure")
-    if registry is not None:
-        source_hash = _source_hash if _source_hash is not None else _compute_source_hash(project_path, media_type, registry=registry)
-        if data.get("meta", {}).get("source_hash") != source_hash:
-            raise ValueError("Vocabulary cache differs from committed annotation context")
-        if data["meta"].get("canonicalization") != CANONICALIZATION_VERSION:
-            raise ValueError("Vocabulary normalization changed; explicit rebuild required")
     _vocab_index_cache[cache_key] = data
     return data
 

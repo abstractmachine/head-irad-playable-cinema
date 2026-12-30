@@ -116,15 +116,20 @@ def build_derived_vocabulary(project_path: str, media_type: str='movie', *, forc
 
 @project_operation
 def load_derived_vocabulary(project_path: str, media_type: str = "movie", *, registry=None, _source_hash=None) -> dict:
-    artifact = json.loads(derived_vocabulary_path(project_path, media_type).read_text(encoding="utf-8"))
-    if not isinstance(artifact, dict) or not isinstance(artifact.get("meta"), dict) or not isinstance(artifact.get("fields"), dict):
-        raise ValueError("Invalid derived vocabulary structure")
+    artifact = _read_derived_snapshot(project_path, media_type)
     if registry is not None:
         source_hash = _source_hash if _source_hash is not None else _compute_source_hash(project_path, media_type, registry=registry)
         if artifact.get("meta", {}).get("source_hash") != source_hash:
             raise ValueError("Derived vocabulary cache does not match committed annotation context")
         if artifact["meta"].get("normalization") != DERIVED_NORMALIZATION_VERSION:
             raise ValueError("Derived vocabulary normalization changed; explicit rebuild required")
+    return artifact
+
+
+def _read_derived_snapshot(project_path: str, media_type: str) -> dict:
+    artifact = json.loads(derived_vocabulary_path(project_path, media_type).read_text(encoding="utf-8"))
+    if not isinstance(artifact, dict) or not isinstance(artifact.get("meta"), dict) or not isinstance(artifact.get("fields"), dict):
+        raise ValueError("Invalid derived vocabulary structure")
     return artifact
 
 

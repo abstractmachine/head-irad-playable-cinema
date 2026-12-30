@@ -84,10 +84,8 @@ def _illustration_stats_for_media_type(project_path: str, media_type: str) -> di
     }
 
 
-# Worst-status-wins precedence when combining movie + gameplay: a missing
-# index is treated as more severe than a stale one, which is more severe
-# than a read error — any of the three means "not ready", never "ready".
-_ILLUSTRATION_STATUS_PRIORITY = {"missing": 0, "stale": 1, "error": 2, "ready": 3}
+# An access error takes precedence over a missing or stale index.
+_ILLUSTRATION_STATUS_PRIORITY = {"error": 0, "missing": 1, "stale": 2, "ready": 3}
 
 
 def get_illustration_stats(project_path: Optional[str]) -> dict[str, Any]:
@@ -169,6 +167,7 @@ def get_indexed_field_stats(
         return {
             "state": state,
             "reason": f"{reason_stems[source]}_index_{status}",
+            **({"message": worst["error"]} if worst.get("error") else {}),
         }
 
     counts: Counter[tuple[str, bool]] = Counter()
@@ -670,7 +669,7 @@ def refresh_corpus_stats_cache(project_path: str, *, registry=None) -> dict[str,
 
 
 @project_operation
-def get_corpus_stats_state(project_path: Optional[str], *, registry=None, shots_only: bool = False) -> dict[str, Any]:
+def get_corpus_stats_state(project_path: Optional[str], *, registry=None, shots_only: bool = False, strict: bool = False) -> dict[str, Any]:
     """Return the corpus-stats cache's current read-only state.
 
     Never recomputes anything. ``shots_only`` checks committed annotation JSON
@@ -688,12 +687,24 @@ def get_corpus_stats_state(project_path: Optional[str], *, registry=None, shots_
     path = corpus_stats_cache_path(project_path)
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         return {"state": "missing"}
-    if not isinstance(payload, dict) or payload.get("schema_version") != CORPUS_STATS_SCHEMA_VERSION:
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return {"state": "missing"}
+    if not isinstance(payload, dict):
+        if strict:
+            raise ValueError("Invalid corpus statistics cache")
+        return {"state": "missing"}
+    if payload.get("schema_version") != CORPUS_STATS_SCHEMA_VERSION:
+        if strict:
+            raise ValueError("Incompatible corpus statistics cache schema")
         return {"state": "missing"}
     stats = payload.get("stats")
     if not isinstance(stats, dict):
+        if strict:
+            raise ValueError("Invalid corpus statistics data")
         return {"state": "missing"}
     from data.resource_locations import annotation_context_token
     if shots_only:
@@ -714,7 +725,7 @@ def get_corpus_stats_state(project_path: Optional[str], *, registry=None, shots_
         dependencies = _stats_dependencies(project_path, registry=registry, _context_token=token)
         fingerprint = _annotations_fingerprint(project_path, _dependencies=dependencies)
     except (ValueError, OSError) as exc:
-        if registry is None:
+        if strict or registry is None:
             raise
         return {"state": "stale", "stats": stats, "reason": str(exc), "message": str(exc)}
     if payload.get("annotation_context") != token or payload.get("annotations_fingerprint") != fingerprint:
@@ -885,10 +896,12 @@ def get_live_project_columns(project_path: Optional[str]) -> list[ProjectColumn]
     def field_column(source: str, title: str) -> ProjectColumn:
         stats = indexed_field_stats[source]
         if stats["state"] not in ("ready", "stale") or "count" not in stats:
-            return _make_column(
+            column = _make_column(
                 source, title, None,
                 state=stats["state"], reason=stats.get("reason"),
             )
+            column.message = stats.get("message")
+            return column
         return _make_column(
             source, title, stats["count"],
             state=stats["state"], reason=stats.get("reason"),

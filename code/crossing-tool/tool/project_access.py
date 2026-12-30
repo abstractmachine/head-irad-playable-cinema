@@ -330,6 +330,27 @@ def project_iterator(function):
 
 def canonical_registry(project):
     """Resolve the permanent canonical binding, never historical migration evidence."""
+    return _canonical_registry(project)
+
+
+def recover_registry(project, *, approved=False):
+    """Allow SQLite to roll back a hot journal without resuming application publications."""
+    from data.resource_storage import RegistryRollbackRequired
+
+    if not approved:
+        raise ValueError("Explicit storage write approval required")
+    try:
+        registry = canonical_registry(project)
+    except RegistryRollbackRequired:
+        _canonical_registry(project, recover_sqlite=True)
+        canonical_registry(project)
+        return True
+    if registry is None:
+        raise ValueError("No canonical registry to recover")
+    return False
+
+
+def _canonical_registry(project, *, recover_sqlite=False):
     with operation(project), _root(project) as (path, root):
         if not _exists(root, CONTROL):
             return None
@@ -346,11 +367,12 @@ def canonical_registry(project):
         from data.resource_locations import project_file
         from data.resource_storage import registry_lock, _registry_metadata
         registry = project_file(path, context["registry"])
-        with registry_lock(path, registry):
+        with registry_lock(path, registry, exclusive=recover_sqlite):
             info = registry.stat()
             if (info.st_dev, info.st_ino) != (context.get("registry_device"), context.get("registry_inode")):
                 raise MaintenanceError("Canonical registry identity differs")
-            metadata = _registry_metadata(path, registry)
+            metadata = (_registry_metadata(path, registry, recover_sqlite=True)
+                        if recover_sqlite else _registry_metadata(path, registry))
             if any(metadata.get(key) != "1" for key in ("storage_schema_version", "location_schema_version")):
                 raise MaintenanceError("Canonical registry storage schema differs")
             after = registry.stat()

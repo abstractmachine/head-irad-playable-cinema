@@ -133,6 +133,18 @@ def load_index(
     if media_type == ALL_MEDIA:
         return _load_index_all_media(project_path, source)
     project = Path(project_path)
+    from data.resource_storage import registry_lock
+    from tool.project_access import MaintenanceError, canonical_registry
+
+    try:
+        registry = canonical_registry(project)
+        with registry_lock(project, registry) if registry is not None else nullcontext():
+            return _load_index(project, source, media_type)
+    except (ValueError, OSError, MaintenanceError, sqlite3.Error) as exc:
+        return {"status": "error", "error": str(exc)}
+
+
+def _load_index(project: Path, source: str, media_type: str, *, strict: bool = False) -> dict:
     path = index_path(project, source, media_type)
     if not path.exists():
         if any(candidate.exists() for candidate in _obsolete_index_paths(
@@ -145,23 +157,26 @@ def load_index(
         with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as connection:
             meta = dict(connection.execute("SELECT key, value FROM meta"))
         if int(meta.get("schema_version", -1)) != INDEX_SCHEMA_VERSION:
-            return {"status": "stale", "count": 0, "usable": False}
+            return {"status": "stale", "usable": False,
+                    "error": f"Illustration index schema {meta.get('schema_version')} is incompatible with version {INDEX_SCHEMA_VERSION}."}
         details = {
             "count": int(meta.get("record_count", 0)),
             "generated_at": meta.get("generated_at"),
             "usable": True,
         }
         if meta.get("revision") != _read_revision(project, source, media_type):
-            return {"status": "stale", **details}
+            return {"status": "stale", "error": f"{media_type} {source} index revision is stale.", **details}
         return {
             "status": "ready",
             **details,
         }
-    except Exception as exc:
-        return {"status": "error", "count": 0, "error": str(exc)}
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        if strict:
+            raise
+        return {"status": "error", "error": str(exc)}
 
 
-def _load_index_all_media(project_path: str | Path, source: str) -> dict:
+def _load_index_all_media(project_path: str | Path, source: str, *, require_ready=False) -> dict:
     """Merge per-media-type status into one ALL_MEDIA status.
 
     Usable whenever at least one media type's index is usable \u2014 a genuinely
@@ -169,6 +184,13 @@ def _load_index_all_media(project_path: str | Path, source: str) -> dict:
     under <All Media>, and vice versa.
     """
     statuses = {mt: load_index(project_path, source, mt) for mt in MEDIA_TYPES}
+    error = next((s for s in statuses.values() if s["status"] == "error"), None)
+    if error is not None:
+        return error
+    if require_ready:
+        unavailable = next((s for s in statuses.values() if s["status"] != "ready"), None)
+        if unavailable is not None:
+            return unavailable
     usable = {mt: s for mt, s in statuses.items() if s.get("usable")}
     if usable:
         return {
@@ -176,7 +198,7 @@ def _load_index_all_media(project_path: str | Path, source: str) -> dict:
             "count": sum(int(s.get("count", 0)) for s in usable.values()),
             "usable": True,
         }
-    for candidate in ("error", "stale", "missing"):
+    for candidate in ("stale", "missing"):
         match = next((s for s in statuses.values() if s.get("status") == candidate), None)
         if match is not None:
             return {**match, "count": 0}
@@ -423,14 +445,7 @@ def query_field_counts(
     """Return a validated field distribution from one usable browse index."""
     status = load_index(project_path, source, media_type)
     if not status.get("usable"):
-        result = {
-            "status": status.get("status") or "error",
-            "count": 0,
-            "fields": [],
-        }
-        if status.get("status") == "stale":
-            result["usable"] = False
-        return result
+        return {**status, "fields": []}
 
     try:
         where, params = _where(
@@ -457,15 +472,15 @@ def query_field_counts(
                     })
                 else:
                     fields.append({"field": name, "count": int(count)})
-    except Exception:
-        return {"status": "error", "count": 0, "fields": []}
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        return {"status": "error", "error": str(exc), "fields": []}
 
     if any(not item["field"] or item["field"] == ALL for item in fields):
-        return {"status": "error", "count": 0, "fields": []}
+        return {"status": "error", "error": "Invalid field in Illustration index", "fields": []}
     fields.sort(key=lambda item: (-item["count"], item["field"], item.get("synthetic", False)))
     count = sum(item["count"] for item in fields)
     if count != expected_count:
-        return {"status": "error", "count": 0, "fields": []}
+        return {"status": "error", "error": "Illustration field counts do not match index rows", "fields": []}
     return {"status": status["status"], "count": count, "fields": fields}
 
 
@@ -580,6 +595,7 @@ def query_page(
     offset: int = 0,
     limit: int = 50,
     include_records: bool = True,
+    require_ready: bool = False,
 ) -> dict:
     """Return one materialized browse page and its matching total count.
 
@@ -603,8 +619,11 @@ def query_page(
             sort_keys=sort_keys, descending=descending,
             offset=offset, limit=limit,
             include_records=include_records,
+            require_ready=require_ready,
         )
     status = load_index(project_path, source, media_type)
+    if require_ready and status["status"] != "ready":
+        return status
     if not status.get("usable"):
         return {**status, "total": 0, "records": []}
     where, params = _where(
@@ -645,6 +664,7 @@ def _query_page_all_media(
     descending: bool | None = None,
     offset: int = 0,
     limit: int = 50,
+    require_ready: bool = False,
     **filters,
 ) -> dict:
     """Merge, re-sort, and paginate across every entry in ``MEDIA_TYPES``.
@@ -656,7 +676,9 @@ def _query_page_all_media(
     each individual sorted source, so the query never materializes an entire
     large archive merely to display one page.
     """
-    status = _load_index_all_media(project_path, source)
+    status = _load_index_all_media(project_path, source, require_ready=require_ready)
+    if require_ready and status["status"] != "ready":
+        return status
     if not status.get("usable"):
         return {**status, "total": 0, "records": []}
     start = max(0, int(offset))
@@ -666,12 +688,17 @@ def _query_page_all_media(
     total = 0
     for mt in MEDIA_TYPES:
         sub_status = load_index(project_path, source, mt)
+        if sub_status["status"] == "error" or (require_ready and sub_status["status"] == "stale"):
+            return sub_status
         if not sub_status.get("usable"):
             continue
         sub = query_page(
             project_path, source, mt, sort_keys=sort_keys, descending=descending,
             offset=0, limit=prefix_size, **filters,
+            require_ready=require_ready,
         )
+        if sub["status"] == "error" or (require_ready and sub["status"] != "ready"):
+            return sub
         total += int(sub.get("total", 0))
         merged.extend(sub.get("records", []))
     merged = _sort_merged_records(merged, sort_keys, descending)

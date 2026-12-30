@@ -179,7 +179,7 @@ Set the default **Type** (`movie` or `gameplay`) and click **Import** to run the
 
 ### Tools
 
-The five Tools actions run through the canonical CLI and show a loading indicator
+The six Tools actions use canonical indexing services and show a loading indicator
 on the section header while they work:
 
 | Button | Action |
@@ -188,15 +188,30 @@ on the section header while they work:
 | Index Vocabulary | Rebuilds movie and gameplay vocabulary data with `crossing index vocabulary --all --force`, then refreshes the Project browser. |
 | Index Illustrations | Rebuilds the Silhouette and Engraving browse indexes with `crossing index illustration --media both`, then refreshes the Project browser. |
 | Index Statistics | Runs only `crossing index stats --force`, then refreshes the Project browser. Use this for `STATS STALE`. |
+| Index Stale | Updates only existing, explicitly stale caches, without confirmation. The orange button's tooltip lists stale and blocked scopes. It stays disabled when there is no eligible work. |
 | Index All | Explicitly runs Thumbnails (movie, gameplay), Vocabulary, Illustrations, then Statistics, and refreshes the Project browser once. This is not a statistics-only refresh. |
 
 The scoped buttons remain paired: Thumbnails/Vocabulary, then
-Illustrations/Statistics. Index All spans the final row. Only one Tools action
+Illustrations/Statistics, then Index Stale/Index All. Only one Tools action
 runs at a time. While it runs, the pressed button reads
 **indexing** and the section header animates. CLI failures are written to
 `outputs/logs/log-YYYY-MM-DD-HH-MM-SS.txt` and opened with the operating
 system's default text viewer, without silently falling back to a GUI-side
 annotation traversal.
+
+Index Stale checks freshness in the background on Project open, reactivation
+and refresh. It updates stale thumbnail palettes for individual media items,
+then canonical and derived vocabulary by media type, then silhouettes and
+engravings by media type and family. It rechecks dependencies after each
+operation. The shared Shots and corpus-statistics snapshot is refreshed last,
+only when stale and its index dependencies are ready. Progress totals can grow
+if an operation makes a downstream cache stale.
+
+Missing caches, unreadable indexes, and registries requiring recovery are
+reported separately, not rebuilt. Use the existing explicit Tools actions
+to initialize missing indexes after resolving any access or recovery issues.
+Index Stale never generates thumbnails or source illustrations, runs models,
+or updates annotations or human selections.
 
 The full statistics summary depends on Illustration revisions as well as
 annotation/index state. Project does not apply that aggregate gate to unrelated

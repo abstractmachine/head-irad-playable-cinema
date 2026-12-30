@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import heapq
 import math
+import sqlite3
 from pathlib import Path
 from typing import Any, Iterator
 
-from services.illustration_index import ALL, ALL_MEDIA, MEDIA_TYPES, load_index, query_page
+from services.illustration_index import ALL, ALL_MEDIA, MEDIA_TYPES, query_page
 from services.silhouette_catalog import ASSIGNMENT_ACTIVE, catalog_base_dir
 
 
@@ -64,17 +65,18 @@ def _require_media_type(media_type: str) -> str:
     )
 
 
-def _require_ready_index(project_path: str | Path, media_type: str) -> dict[str, Any]:
-    status = load_index(project_path, "silhouettes", media_type)
+def _require_ready_index(status: dict, media_type: str) -> None:
     if status.get("status") == "ready":
-        return status
+        return
+    diagnostic = status.get("error")
     raise ActiveSilhouetteIndexError(
         "ILLUSTRATION_INDEX_NOT_READY",
-        "Normal silhouette MCP operations require a ready Illustration index.",
+        diagnostic or "Normal silhouette MCP operations require a ready Illustration index.",
         {
             "media_type": media_type,
             "index_status": status.get("status") or "unknown",
             "physical_record_count": status.get("count"),
+            **({"diagnostic": diagnostic} if diagnostic else {}),
         },
     )
 
@@ -233,7 +235,6 @@ def active_candidate_page(
 ) -> dict[str, Any]:
     """Return one bounded page from the canonical active silhouette population."""
     resolved_media_type = _require_media_type(media_type)
-    status = _require_ready_index(project_path, resolved_media_type)
     if sort_by not in _SORT_KEYS:
         raise ActiveSilhouetteIndexError(
             "INVALID_SORT",
@@ -243,31 +244,37 @@ def active_candidate_page(
     offset = _parse_cursor(cursor)
     page_limit = _parse_limit(limit)
     scope_media_id = _scope_media_id(scope)
-    result = query_page(
-        project_path,
-        "silhouettes",
-        resolved_media_type,
-        label=word or None,
-        field=field or None,
-        media_id=scope_media_id,
-        shot_id=shot_id,
-        frame_index=frame_index,
-        record_path=candidate_id,
-        assignment_state=ASSIGNMENT_ACTIVE,
-        min_mask_area=_parse_threshold(min_pixel_area, "min_pixel_area"),
-        min_confidence=_parse_threshold(min_score, "min_score"),
-        sort_keys=_SORT_KEYS[sort_by],
-        descending=bool(descending),
-        offset=offset,
-        limit=page_limit,
-    )
-    if result.get("status") == "error":
+    try:
+        result = query_page(
+            project_path,
+            "silhouettes",
+            resolved_media_type,
+            label=word or None,
+            field=field or None,
+            media_id=scope_media_id,
+            shot_id=shot_id,
+            frame_index=frame_index,
+            record_path=candidate_id,
+            assignment_state=ASSIGNMENT_ACTIVE,
+            min_mask_area=_parse_threshold(min_pixel_area, "min_pixel_area"),
+            min_confidence=_parse_threshold(min_score, "min_score"),
+            sort_keys=_SORT_KEYS[sort_by],
+            descending=bool(descending),
+            offset=offset,
+            limit=page_limit,
+            require_ready=True,
+        )
+    except (sqlite3.Error, OSError) as exc:
+        result = {"status": "error", "error": str(exc)}
+    if result.get("status") == "error" and "total" in result:
         raise ActiveSilhouetteIndexError("STALE_RESOURCE", result.get("error", "Stale registered resource"), {})
+    _require_ready_index(result, resolved_media_type)
     total = int(result.get("total", 0))
     records = list(result.get("records", []))
     next_offset = offset + len(records)
     return {
-        "status": status.get("status"),
+        "status": result["status"],
+        "physical_record_count": result.get("count"),
         "media_type": resolved_media_type,
         "word": word or None,
         "field": field or None,

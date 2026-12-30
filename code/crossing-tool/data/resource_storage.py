@@ -56,13 +56,14 @@ def create_storage_directory(project, path, *, exclusive=False):
 
 
 @project_operation
-def _registry_metadata(project, path, *, check_integrity=False):
+def _registry_metadata(project, path, *, check_integrity=False, recover_sqlite=False):
     path = locations.project_file(project, path)
     with path.open("rb") as stream:
         header = stream.read(100)
     if header[:16] != b"SQLite format 3\x00" or header[18:20] != b"\x01\x01":
         raise ValueError("Registry requires a committed rollback-journal SQLite snapshot")
-    with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as database:
+    mode = "rw" if recover_sqlite else "ro"
+    with closing(sqlite3.connect(path.as_uri() + f"?mode={mode}", uri=True)) as database, database:
         meta = dict(database.execute("SELECT key,value FROM meta"))
         if meta.get("schema_version") != "1" or meta.get("project") != str(Path(project).resolve()):
             raise ValueError("Registry schema/project mismatch")
@@ -95,6 +96,14 @@ _registry_lock_state = threading.local()
 _READ_RECOVERY_QUERY = "SELECT 1 FROM publication_operations WHERE state NOT IN ('finished','rolled_back') AND (state IN ('installing','files_published') OR (kind IN ('annotation-collection','silhouettes','resource-removal') AND state='committed')) LIMIT 1"
 
 
+class RegistryRollbackRequired(ValueError):
+    """SQLite could not roll back an interrupted transaction on a read connection."""
+
+
+class PublicationRecoveryRequired(ValueError):
+    """A Crossing publication must be explicitly recovered before reading."""
+
+
 @contextmanager
 def registry_lock(project, registry, *, exclusive=False):
     with operation(project):
@@ -112,20 +121,27 @@ def _registry_lock(project, registry, *, exclusive=False):
             raise ValueError("Shared registry lock cannot be implicitly upgraded")
         yield
         return
-    with path.open("rb") as stream:
-        header = stream.read(100)
-    if header[:16] != b"SQLite format 3\x00" or header[18:20] != b"\x01\x01":
-        raise ValueError("Registry requires a committed rollback-journal SQLite snapshot")
     descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        header = os.pread(descriptor, 100, 0)
+        if header[:16] != b"SQLite format 3\x00" or header[18:20] != b"\x01\x01":
+            raise ValueError("Registry requires a committed rollback-journal SQLite snapshot")
         held[key] = exclusive
         _registry_lock_state.held = held
         if not exclusive:
-            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as database, database:
-                if database.execute("SELECT 1 FROM sqlite_master WHERE name='publication_operations'").fetchone():
-                    if database.execute(_READ_RECOVERY_QUERY).fetchone():
-                        raise ValueError("Explicit publication recovery required before lookup")
+            try:
+                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as database, database:
+                    if database.execute("SELECT 1 FROM sqlite_master WHERE name='publication_operations'").fetchone():
+                        if database.execute(_READ_RECOVERY_QUERY).fetchone():
+                            raise PublicationRecoveryRequired("Explicit publication recovery required before lookup")
+            except sqlite3.OperationalError as exc:
+                if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_READONLY_ROLLBACK:
+                    raise RegistryRollbackRequired(
+                        "The registry has an interrupted SQLite transaction. "
+                        "Run crossing tool recover-registry --approved-resource-edit for this project."
+                    ) from exc
+                raise
         yield
     finally:
         held.pop(key, None)

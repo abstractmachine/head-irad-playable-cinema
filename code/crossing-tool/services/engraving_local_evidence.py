@@ -139,8 +139,13 @@ def build_working_images(
     working_size: int,
     background_level: int,
     crop_padding_fraction: float,
+    canvas_margin_fraction: float = 0.0,
 ) -> dict:
     """Composite the silhouette onto a square near-white canvas.
+
+    The crop cannot extend past the silhouette PNG, which is itself tight, so
+    *canvas_margin_fraction* is what leaves empty room on every side for
+    structure that the source hides or cuts off.
 
     Returns a dict with the working images and the single coordinate transform
     shared by every derived raster, so any later stage can map model output
@@ -162,7 +167,7 @@ def build_working_images(
     cropped_mask = mask.crop(crop_box)
 
     crop_w, crop_h = cropped.size
-    scale = working_size / max(crop_w, crop_h)
+    scale = working_size * (1 - 2 * canvas_margin_fraction) / max(crop_w, crop_h)
     scaled_w = max(1, int(round(crop_w * scale)))
     scaled_h = max(1, int(round(crop_h * scale)))
 
@@ -187,6 +192,7 @@ def build_working_images(
             "mask_bbox": list(bbox),
             "crop_box": list(crop_box),
             "crop_padding_fraction": float(crop_padding_fraction),
+            **({"canvas_margin_fraction": float(canvas_margin_fraction)} if canvas_margin_fraction else {}),
             "scale": float(scale),
             "scaled_size": [scaled_w, scaled_h],
             "paste_offset": [offset_x, offset_y],
@@ -196,6 +202,25 @@ def build_working_images(
             "resample_mask": "NEAREST",
         },
     }
+
+
+def crop_frame(frame_png: str | Path, bbox, padding, output: str | Path) -> dict:
+    """Save an unscaled crop of the source frame around the registered bbox.
+
+    *padding* is left, top, right, bottom, as fractions of the bbox's longest side.
+    """
+    from PIL import Image
+
+    x, y, width, height = bbox
+    left, top, right, bottom = (round(value * max(width, height)) for value in padding)
+    with Image.open(frame_png) as opened:
+        frame = opened.convert("RGB")
+    box = (max(0, x - left), max(0, y - top),
+           min(frame.width, x + width + right), min(frame.height, y + height + bottom))
+    if box[0] >= box[2] or box[1] >= box[3]:
+        raise EvidenceError("Registered bbox does not intersect the source frame")
+    frame.crop(box).save(output)
+    return {"path": str(output), "box": list(box), "padding": list(padding)}
 
 
 def assess_evidence(record: dict, config: dict) -> dict:
@@ -268,6 +293,7 @@ def assemble_evidence(source_json: str | Path, config: dict, *, resolved_source=
         working_size=evidence_cfg["working_size"],
         background_level=evidence_cfg["background_level"],
         crop_padding_fraction=evidence_cfg["crop_padding_fraction"],
+        canvas_margin_fraction=evidence_cfg.get("canvas_margin_fraction") or 0.0,
     )
 
     if resolved_source is None:
@@ -278,11 +304,19 @@ def assemble_evidence(source_json: str | Path, config: dict, *, resolved_source=
         source_frame = prepare_registered_frame(project, resolved_source, Path(workdir) / "frame.png") if evidence_cfg.get("use_source_frame") else None
         context_frames = []
 
+    frame_crop = None
+    padding = evidence_cfg.get("frame_crop_padding")
+    if padding and source_frame:
+        if workdir is None or not record.get("bbox"):
+            raise EvidenceError("frame_crop_padding requires a registered bbox and run workspace")
+        frame_crop = crop_frame(source_frame, record["bbox"], padding, Path(workdir) / "frame-crop.png")
+
     return {
         "record": record,
         "source_json": str(source_json),
         "silhouette_png": str(silhouette_png),
         "source_frame": str(source_frame) if source_frame else None,
+        "frame_crop": frame_crop,
         "context_frames": [str(p) for p in context_frames],
         "subject": working["subject"],
         "mask": working["mask"],

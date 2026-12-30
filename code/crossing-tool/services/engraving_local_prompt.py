@@ -161,9 +161,33 @@ def build_prompt(project_path: str | Path, stage: str, evidence: dict, extra: di
             raise EngravingPromptError("Prompt template override must be a non-empty string")
         source_name = f"<config {stage}.prompt_template>"
     context = build_context(evidence, extra)
+    if extra is not None:
+        names = {m["named"] or m["braced"] for m in string.Template.pattern.finditer(template_text)} - {None}
+        missing = sorted(names - set(context))
+        if missing:
+            raise EngravingPromptError(f"No text supplied for {stage} prompt variables: {', '.join(missing)}")
     return {
         "stage": stage,
         "template_source": source_name,
         "context": context,
         "prompt": expand(template_text, context),
     }
+
+
+def subject_notes(config: dict, record: dict) -> dict:
+    """Merge configured notes: ``*``, then the label, then the exact instance."""
+    subjects = config.get("subjects") or {}
+    label = str(record.get("label") or "").casefold()
+    notes = dict(subjects.get("*") or {})
+    for key, values in subjects.items():
+        if key != "*" and key.casefold() == label:
+            notes.update(values)
+    notes.update(subjects.get(record.get("instance_id")) or {})
+    return notes
+
+
+def stage_prompt(project_path: str | Path, stage: str, evidence: dict, config: dict) -> dict:
+    """Resolve the exact prompt a configured stage sends to the model."""
+    extra = subject_notes(config, evidence.get("record", {})) if "subjects" in config else None
+    return build_prompt(project_path, stage, evidence, extra,
+                        template_text=config[stage].get("prompt_template"))

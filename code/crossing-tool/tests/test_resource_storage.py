@@ -1,5 +1,7 @@
+import hashlib
 import json
 import sqlite3
+from pathlib import Path
 
 import pytest
 
@@ -681,6 +683,121 @@ def test_actual_grouped_annotation_index_cli(request, monkeypatch, media_type, a
     assert locations.annotation_commitment(project, content["filename"], media_type, registry)["revision"] == 2
 
 
+def test_annotation_index_dirty_updates_match_full_rebuild(request, monkeypatch, capsys):
+    import cli
+    import numpy as np
+    from data.annotate import write_annotation_aggregate
+    from data.index import annotation_index_states
+
+    project, registry, _, content, _ = _annotation_producer_fixture(request, "movie", monkeypatch)
+    names = [content["filename"], "second.mp4", "third.mp4"]
+    metadata = project / "data/metadata/movie.json"
+    metadata.write_text(json.dumps({"media": [
+        {"filename": name, "media_id": f"tmdb_{i}"} for i, name in enumerate(names, 1)
+    ]}))
+
+    def commitment(name):
+        return locations.annotation_commitment(project, name, "movie", registry)
+
+    def edit(i, label):
+        name = names[i - 1]
+        before = commitment(name)
+        write_annotation_aggregate(
+            project, name, "movie",
+            [{"shot": {"shot_id": f"tmdb_{i}@f000010-f000020", "annotation": {"objects": [label]}}}],
+            registry=registry, approved=True, expected_revision=before["revision"] if before else 0,
+            expected_hashes=before["artifacts"] if before else {},
+        )
+
+    calls = []
+
+    def fake_embed(lines, *_):
+        calls.extend(lines)
+        return np.array([[len(line), sum(line.encode())] for line in lines], dtype=np.float32)
+
+    def run(*args, approved=True):
+        flags = ["--approved-resource-edit"] if approved else []
+        parsed = cli.build_parser().parse_args(["index", "annotation-embeddings", *args, *flags])
+        parsed.func(parsed)
+
+    def artifacts():
+        return {name: tuple(locations.resolve_annotation(project, name, "movie", suffix, registry=registry).read_bytes()
+                            for suffix in (".annotations.txt", ".annotations.npy")) for name in names}
+
+    monkeypatch.setattr("data.index.embed_texts", fake_embed)
+    edit(2, "obsolete")
+    edit(3, "unchanged")
+    run("--dirty")
+    assert len(calls) == 3
+    clean_third = commitment(names[2])
+    edit(1, "new\nlabel")
+    edit(2, "replacement")
+    state = {names[0]: "dirty", names[1]: "dirty", names[2]: "current"}
+    assert annotation_index_states(project, "movie", registry=registry) == state
+    capsys.readouterr()
+    run("--state", approved=False)
+    assert json.loads(capsys.readouterr().out) == state
+    calls.clear()
+    run("--title", names[0])
+    assert calls == ["objects: new label"]
+    edit(1, "latest")
+    calls.clear()
+    run("--dirty")
+    assert calls == ["objects: latest", "objects: replacement"]
+    assert commitment(names[2]) == clean_third
+    incremental = artifacts()
+    assert b"obsolete" not in incremental[names[1]][0]
+    calls.clear()
+    run("--dirty")
+    assert not calls
+    run("--all", "--force")
+    assert len(calls) == 3 and artifacts() == incremental
+
+    edit(2, "initial concurrent value")
+
+    def concurrent_embed(lines, *args):
+        edit(2, "newer concurrent value")
+        return fake_embed(lines, *args)
+
+    monkeypatch.setattr("data.index.embed_texts", concurrent_embed)
+    with pytest.raises(SystemExit) as failure:
+        run("--dirty")
+    assert failure.value.code == 1
+    assert annotation_index_states(project, "movie", registry=registry)[names[1]] == "dirty"
+    monkeypatch.setattr("data.index.embed_texts", fake_embed)
+    run("--dirty")
+    assert artifacts()[names[1]][0] == b"objects: newer concurrent value\n"
+
+
+def test_illustration_index_refuses_interrupted_annotation_publication(writable):
+    from data.annotate import write_annotation_aggregate
+    from services.illustration_index import load_index, rebuild_index
+    from services.resource_publication import resume_annotation_collection
+
+    project, registry, instance, content, image = writable
+    name = content["filename"]
+    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
+    rebuild_index(project, "silhouettes", "movie", registry=registry)
+    assert load_index(project, "silhouettes", "movie")["status"] == "ready"
+    before = locations.annotation_commitment(project, name, "movie", registry)
+    path = locations.resolve_annotation(project, name, "movie", registry=registry)
+    entries = json.loads(path.read_text())
+    entries[0]["shot"]["annotation"]["type"] = "insert"
+
+    def interrupt(step):
+        if step == "committed":
+            raise RuntimeError("interrupted before dependent invalidation")
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        write_annotation_aggregate(project, name, "movie", entries, registry=registry, approved=True,
+                                   expected_revision=before["revision"], expected_hashes=before["artifacts"],
+                                   operation_id="manualedit", interrupt=interrupt)
+    status = load_index(project, "silhouettes", "movie")
+    assert status["status"] == "error" and "recovery required" in status["error"]
+    resume_annotation_collection(project, registry, "manualedit", approved=True)
+    assert load_index(project, "silhouettes", "movie")["status"] == "stale"
+
+
 @pytest.mark.parametrize("boundary", [".annotations.txt-installed", ".annotations.npy-installed", ".annotations.manifest.json-installed", "committed"])
 def test_grouped_annotation_producer_recovery(request, monkeypatch, boundary):
     import numpy as np
@@ -1075,7 +1192,8 @@ def test_frame_contract_rejection(writable, fault):
     assert locations.annotation_commitment(project, "film.mp4", "movie", registry)["revision"] == 1
 
 
-def test_source_edit_invalidates_frame_readback(writable):
+@pytest.mark.parametrize("change_best_frame", [False, True])
+def test_source_edit_invalidates_frame_readback_only_when_frame_rows_change(writable, change_best_frame):
     import numpy as np
     from data.annotate import write_annotation_aggregate
     from services.frame_embeddings import commit_frame_artifacts
@@ -1088,13 +1206,19 @@ def test_source_edit_invalidates_frame_readback(writable):
     token = locations.annotation_context_token(project, registry)
     frame_path = locations.annotation_path(project, "film.mp4", "movie", ".frames.npy", registry=registry)
     before = frame_path.read_bytes()
-    entries = [{"shot": {"shot_id": content["shot_id"], "annotation": {"objects": ["field"], "description": "edited"}}}]
+    entries = json.loads(locations.resolve_annotation(project, "film.mp4", "movie", registry=registry).read_text())
+    entries[0]["shot"]["annotation"]["description"] = "edited"
+    if change_best_frame:
+        entries[0]["shot"]["best_frame"]["frame"] += 1
     write_annotation_aggregate(project, "film.mp4", "movie", entries, registry=registry, approved=True,
                                expected_revision=2, expected_hashes=commitment["artifacts"])
     assert token != locations.annotation_context_token(project, registry)
     assert frame_path.read_bytes() == before
-    with pytest.raises(ValueError, match="Stale"):
-        locations.resolve_annotation(project, "film.mp4", "movie", ".frames.npy", registry=registry)
+    if change_best_frame:
+        with pytest.raises(ValueError, match="Stale"):
+            locations.resolve_annotation(project, "film.mp4", "movie", ".frames.npy", registry=registry)
+    else:
+        assert locations.resolve_annotation(project, "film.mp4", "movie", ".frames.npy", registry=registry) == frame_path
 
 
 @pytest.mark.parametrize("layout", ["media-first-v1"])
@@ -1962,6 +2086,8 @@ def test_actual_registered_local_batch_reuses_one_model(writable, monkeypatch):
     monkeypatch.setattr(model_module, "LocalEngravingModel", factory)
     monkeypatch.setattr(provider, "_environment", lambda: {"python": "fixture-python"})
     monkeypatch.setattr(validation, "validate_result", lambda *args: {"status": "needs_review"})
+    monkeypatch.setattr("services.engraving_local_batch.preflight", lambda *args, **kwargs: {"ok": True})
+    monkeypatch.setattr("services.engraving_local_batch.model_commitment", lambda *args: {"fixture": "weights"})
     import cli
     monkeypatch.setattr(cli, "_require_path", lambda: None)
     monkeypatch.setattr(cli.prefs, "get", lambda key, default=None: str(project) if key == "path" else default)
@@ -2009,6 +2135,728 @@ def test_registered_local_failure_retains_attempt(registered_gameplay, monkeypat
     with sqlite3.connect(registry) as database:
         assert database.execute("SELECT number,state FROM generation_runs").fetchall() == [(1, "failed")]
     assert ResourceStore(project, registry, approved=True).reserve_generation_run(instance, "objects", "wagon", "local", "isolated")["number"] == 2
+
+
+@pytest.fixture
+def local_pilot(writable, monkeypatch):
+    from unittest.mock import Mock
+    from PIL import Image, ImageDraw
+    import services.engraving_local_pipeline as pipeline
+    from services.engraving_local_config import resolve_config
+
+    project, registry, instance, content, image = writable
+    store = ResourceStore(project, registry, approved=True)
+    second = store.register_extractions([{**content, "registration_key": "d" * 64}])[0][1]
+    for identity in (instance, second):
+        publish_resource(project, registry, identity, "silhouettes",
+                         {**content, "instance_id": identity, "human_best": True}, image, approved=True)
+    sources = [resolve_silhouette(project, identity, registry=registry)["metadata"]
+               for identity in (instance, second)]
+    config = resolve_config(overrides={"evidence": {"use_source_frame": False, "max_context_frames": 0}})
+    model = Mock()
+
+    def edit(**kwargs):
+        output = Image.new("RGB", (256, 256), "white")
+        ImageDraw.Draw(output).rectangle((32, 32, 223, 223), outline="black", width=5)
+        return {"image": output, "seconds": 0.01, "peak_vram_bytes": 0}
+
+    model.edit.side_effect = edit
+    model.provenance.return_value = {"pipeline_repo": "fixture/local", "model_version": "fixture"}
+    factory = Mock(return_value=model)
+    monkeypatch.setattr("services.engraving_local_model.LocalEngravingModel", factory)
+    monkeypatch.setattr(pipeline, "_environment", lambda: {"python": "fixture-python"})
+    monkeypatch.setattr("services.engraving_local_validate.validate_result",
+                        lambda *args: {"status": "needs_review", "automatic_failures": []})
+    monkeypatch.setattr("services.engraving_local_batch.preflight", lambda *args, **kwargs: {"ok": True})
+    monkeypatch.setattr("services.engraving_local_batch.model_commitment", lambda *args: {"fixture": "weights"})
+    return project, registry, sources, config, model, factory
+
+
+def _pilot_call(pilot, **kwargs):
+    from services.engraving_local_pipeline import convert_batch
+    project, registry, sources, config, model, factory = pilot
+    return convert_batch(project, sources, config=config, registry=registry, approved=True,
+                         manifest_path=project / "outputs/pilot/manifest.json", **kwargs)
+
+
+def test_local_pilot_resume_authenticates_without_discovery_or_model(local_pilot):
+    project, registry, sources, config, model, factory = local_pilot
+    first = _pilot_call(local_pilot)
+    second = _pilot_call(local_pilot, resume=True)
+    assert first["converted"] == second["reused"] == 2
+    assert second["converted"] == 0 and factory.call_count == 1
+    assert len(second["runs"][0]["attempts"]) == 1
+    review = json.loads((project / "outputs/pilot/manifest-review.json").read_text())
+    assert all(item["result"] and item["silhouette"] and item["human_decision"] == "pending"
+               for item in review["items"])
+    assert all(item["stage_seconds"]["repair"] == 0.01 for item in review["items"])
+    with sqlite3.connect(registry) as db:
+        assert db.execute("SELECT COUNT(*) FROM resource_locations WHERE kind='engravings'").fetchone()[0] == 0
+
+
+@pytest.fixture
+def recipe_pilot(local_pilot, monkeypatch):
+    """The local pilot with a style reference, frame crop, own canvas and subject notes."""
+    from PIL import Image
+    from services.engraving_local_config import resolve_config
+    project, registry, sources, _, model, factory = local_pilot
+    style = project / "outputs/styles/reference.png"
+    style.parent.mkdir(parents=True)
+    Image.new("RGB", (40, 24), (10, 20, 30)).save(style)
+
+    def frame(project, source, output):
+        Image.new("RGB", (400, 300), (90, 80, 70)).save(output)
+        return output
+    monkeypatch.setattr("services.resource_publication.prepare_registered_frame", frame)
+    record = resolve_silhouette(project, json.loads(sources[1].read_text())["instance_id"], registry=registry)["record"]
+    video = project / "media/videos" / record["media_type"] / record["filename"]
+    video.parent.mkdir(parents=True, exist_ok=True)
+    video.touch()
+    config = resolve_config(overrides={
+        "evidence": {"max_context_frames": 0, "frame_crop_padding": [0, 0, 0.5, 0.5]},
+        "repair": {"prompt_template": "Prepare the $label. $note", "true_cfg_scale": 4.0},
+        "engrave": {"prompt_template": "Engrave the $label. $note", "output_size": 512, "negative_prompt": " ",
+                    "fit_margin_fraction": 0.1, "shadow_lift": {"floor": 70, "gamma": 0.7},
+                    "style_reference": {"path": "outputs/styles/reference.png", "sha256": digest(style)}},
+        "alpha": {"ink_levels": [20, 225], "clip_to_object": True},
+        "subjects": {"*": {"note": "generic"}, record["instance_id"]: {"note": "own note"}},
+    })
+    return project, registry, sources, config, model, factory
+
+
+def test_recipe_batch_orders_object_before_style_and_retains_provenance(recipe_pilot):
+    from PIL import Image
+    from services.engraving_local_review import render_review
+    from services.resource_publication import read_generation_run
+    project, registry, sources, config, model, factory = recipe_pilot
+    summary = _pilot_call(recipe_pilot)
+    assert summary["needs_review"] == 2
+    repair, engrave = (call.kwargs for call in model.edit.call_args_list[:2])
+    assert repair["prompt"].endswith("generic") and engrave["prompt"].endswith("generic")
+    assert model.edit.call_args_list[3].kwargs["prompt"].endswith("own note")
+    assert len(repair["images"]) == 2 and repair["height"] == 1024
+    assert [image.size for image in engrave["images"]] == [(256, 256), (40, 24)]
+    assert engrave["images"][1].getpixel((0, 0)) == (10, 20, 30)
+    assert (engrave["height"], engrave["width"], engrave["negative_prompt"]) == (512, 512, " ")
+    with sqlite3.connect(registry) as db:
+        db.row_factory = sqlite3.Row
+        row = dict(db.execute("SELECT * FROM generation_runs ORDER BY rowid").fetchone())
+        assert db.execute("SELECT COUNT(*) FROM resource_locations WHERE kind='engravings'").fetchone()[0] == 0
+    _, _, artifacts = read_generation_run(project, row)
+    run = json.loads(artifacts["provider-run.json"].read_text())
+    ordered = [[(i["picture"], i["artifact"]) for i in stage["ordered_inputs"]] for stage in run["stages"][:2]]
+    assert ordered == [[(1, "subject.png"), (2, "frame-crop.png")], [(1, "engraving-input.png"), (2, "style-reference.png")]]
+    for stage in run["stages"][:2]:
+        for entry in stage["ordered_inputs"]:
+            with Image.open(artifacts[entry["artifact"]]) as image:
+                assert hashlib.sha256(image.convert("RGB").tobytes()).hexdigest() == entry["rgb_sha256"]
+    assert digest(artifacts["style-reference.png"]) == config["engrave"]["style_reference"]["sha256"]
+    sheets = render_review(summary["manifest"])
+    assert [sheet.name for sheet in sheets] == [
+        "manifest-review-01.png", "manifest-review-02.png", "manifest-contact-01.png", "manifest-index.html"]
+    assert "2 of 2 finished" in sheets[-1].read_text()
+    assert _pilot_call(recipe_pilot, resume=True)["reused"] == 2 and factory.call_count == 1
+
+
+def test_recipe_style_change_fails_before_inference_or_reservation(recipe_pilot):
+    from services.engraving_local_pipeline import convert_one
+    project, registry, sources, config, model, factory = recipe_pilot
+    (project / "outputs/styles/reference.png").write_bytes(b"different")
+    with pytest.raises(ValueError, match="not the configured digest"):
+        convert_one(project, sources[0], config=config, model=model, registry=registry, approved=True)
+    assert model.edit.call_count == 0
+    with sqlite3.connect(registry) as db:
+        assert db.execute("SELECT COUNT(*) FROM generation_runs").fetchone()[0] == 0
+
+
+def test_recipe_resume_retries_engraving_failure_and_reuses_reviewed_preparation(recipe_pilot):
+    import copy
+    from services.engraving_local_pipeline import convert_batch
+    project, registry, sources, config, model, factory = recipe_pilot
+    working, calls = model.edit.side_effect, []
+
+    def fail_second_call(**kwargs):
+        calls.append(kwargs)
+        if len(calls) == 2:
+            raise RuntimeError("fixture engraving failure")
+        return working(**kwargs)
+    model.edit.side_effect = fail_second_call
+    first = _pilot_call(recipe_pilot)
+    assert (first["failed"], first["needs_review"]) == (1, 1)
+    assert first["runs"][0]["attempts"][0]["stage"] == "engrave"
+    resumed = _pilot_call(recipe_pilot, resume=True)
+    assert (resumed["converted"], resumed["reused"], resumed["failed"]) == (1, 1, 0)
+
+    item = resumed["runs"][0]
+    number = item["attempts"][-1]["reservation"]["number"]
+    reuse = copy.deepcopy(config)
+    reuse["repair"]["reuse_runs"] = {item["instance_id"]: number}
+    before = model.edit.call_count
+    arguments = {"config": reuse, "registry": registry, "approved": True,
+                 "manifest_path": project / "outputs/reuse/manifest.json"}
+    reused = convert_batch(project, sources[:1], **arguments)
+    assert reused["needs_review"] == 1 and model.edit.call_count == before + 1
+    assert Path(reused["runs"][0]["preparation"]).read_bytes() == Path(item["preparation"]).read_bytes()
+    assert reused["runs"][0]["input"]["preparation"]["number"] == number
+    assert convert_batch(project, sources[:1], resume=True, **arguments)["reused"] == 1
+    reuse["repair"]["reuse_runs"] = {item["instance_id"]: 99}
+    with pytest.raises(ValueError, match="No local run 99"):
+        convert_batch(project, sources[:1], **{**arguments, "manifest_path": project / "outputs/bad/manifest.json"})
+
+
+def test_supplied_preparation_is_authenticated_engraved_unchanged_and_recorded(recipe_pilot):
+    import copy
+    from PIL import Image
+    from services.engraving_local_pipeline import convert_batch
+    project, registry, sources, config, model, factory = recipe_pilot
+    identity = json.loads(sources[0].read_text())["instance_id"]
+    image = project / "outputs/matte.png"
+    Image.new("RGB", (1024, 1024), "white").save(image)
+    with Image.open(image) as opened:
+        opened.paste((90, 90, 90), (200, 200, 800, 800))
+        opened.save(image)
+    supplied = {"path": "outputs/matte.png", "sha256": digest(image), "origin": "tone edit of run 1"}
+    config = copy.deepcopy(config)
+    config["repair"]["preparation_images"] = {identity: supplied}
+    arguments = {"config": config, "registry": registry, "approved": True,
+                 "manifest_path": project / "outputs/matte/manifest.json"}
+    summary = convert_batch(project, sources[:1], **arguments)
+    assert summary["needs_review"] == 1 and model.edit.call_count == 1
+    item = summary["runs"][0]
+    assert Path(item["preparation"]).read_bytes() == image.read_bytes()
+    assert item["input"]["preparation"] == supplied
+    record = json.loads((Path(item["run_path"]).parent / "provider-run.json").read_text())
+    assert record["stages"][0]["reused_from"] == supplied
+    assert convert_batch(project, sources[:1], resume=True, **arguments)["reused"] == 1
+    image.write_bytes(image.read_bytes() + b"changed")
+    with pytest.raises(ValueError, match="configured digest"):
+        convert_batch(project, sources[:1], **{**arguments, "manifest_path": project / "outputs/again/manifest.json"})
+    assert model.edit.call_count == 1
+
+
+def _identity(source):
+    return json.loads(Path(source).read_text())["instance_id"]
+
+
+def _run_row(registry, instance, number):
+    with sqlite3.connect(registry) as db:
+        db.row_factory = sqlite3.Row
+        return dict(db.execute("SELECT * FROM generation_runs WHERE instance_id=? AND number=?", (instance, number)).fetchone())
+
+
+def _staged(pilot, first, last=None, *, source=0, config=None, **kwargs):
+    from services.engraving_local_workflow import run_stages
+    project, registry, sources, recipe, model, factory = pilot
+    return run_stages(project, _identity(sources[source]), first=first, last=last, registry=registry, approved=True,
+                      config=recipe if first == "extract" else config, **kwargs)
+
+
+def test_staged_run_keeps_every_stage_and_reruns_from_a_retained_one(recipe_pilot):
+    from PIL import Image
+    from services.engraving_local_workflow import OUTPUT, load_run
+    from services.resource_publication import publish_registered_engraving_run
+    project, registry, sources, config, model, factory = recipe_pilot
+    instance = _identity(sources[0])
+    first = _staged(recipe_pilot, "extract", "transparency")
+    assert first["status"] == "needs_review" and model.edit.call_count == 2
+    loaded = load_run(project, instance, 1, registry=registry)
+    assert set(OUTPUT.values()) <= set(loaded["files"]) and "01-frame.png" in loaded["files"]
+    engraved = model.edit.call_args_list[1].kwargs["images"]
+    with Image.open(loaded["files"]["04-reference.png"]) as reference:
+        assert engraved[0].tobytes() == reference.convert("RGB").tobytes()
+    assert engraved[1].size == (40, 24)
+    before = _run_row(registry, instance, 1)
+
+    second = _staged(recipe_pilot, "reference", from_run=1,
+                     overrides={"engrave": {"shadow_lift": {"floor": 120, "gamma": 0.5}}})
+    assert second["status"] == "partial" and model.edit.call_count == 2
+    files = load_run(project, instance, 2, registry=registry)["files"]
+    assert "05-engraving-raw.png" not in files
+    assert digest(files["03-reconstruction-clean.png"]) == digest(loaded["files"]["03-reconstruction-clean.png"])
+    assert digest(files["04-reference.png"]) != digest(loaded["files"]["04-reference.png"])
+    with pytest.raises(ValueError, match="stopped before its final engraving"):
+        publish_registered_engraving_run(project, registry, instance, "local", 2, approved=True)
+
+    third = _staged(recipe_pilot, "engrave", "transparency", from_run=2)
+    assert model.edit.call_count == 3
+    stages = {stage["stage"]: stage for stage in third["stages"]}
+    assert stages["reconstruct"]["made_in_run"] == 1 and stages["reconstruct"]["carried_from"]["number"] == 2
+    assert stages["reference"]["made_in_run"] == 2 and stages["engrave"]["made_in_run"] == 3
+    assert stages["engrave"]["inputs"]["04-reference.png"] == digest(files["04-reference.png"])
+    assert stages["engrave"]["settings"]["seed"] == 42 and stages["engrave"]["model"]["pipeline_repo"] == "fixture/local"
+    assert _run_row(registry, instance, 1) == before
+    with sqlite3.connect(registry) as db:
+        assert db.execute("SELECT COUNT(*) FROM resource_locations WHERE kind='engravings'").fetchone()[0] == 0
+    linked = publish_registered_engraving_run(project, registry, instance, "local", 3, approved=True)
+    assert digest(linked["image"]) == stages["transparency"]["outputs"]["08-engraving.png"]
+
+
+def test_staged_stages_from_older_run_and_hand_edited_reference(recipe_pilot, tmp_path):
+    from PIL import Image
+    from services.engraving_local_pipeline import convert_one
+    from services.engraving_local_workflow import load_run
+    project, registry, sources, config, model, factory = recipe_pilot
+    instance = _identity(sources[0])
+    convert_one(project, sources[0], config=config, model=model, registry=registry, approved=True)
+    loaded = load_run(project, instance, 1, registry=registry)
+    status = {stage["stage"]: stage["status"] for stage in loaded["record"]["stages"]}
+    assert [name for name, state in status.items() if state == "not retained"] == [
+        "clean-reconstruction", "clean-engraving", "segment"]
+    with pytest.raises(ValueError, match="start at 'clean-engraving'"):
+        _staged(recipe_pilot, "segment", from_run=1)
+    finished = _staged(recipe_pilot, "clean-engraving", "transparency", from_run=1)
+    assert model.edit.call_count == 2 and finished["status"] == "needs_review"
+
+    edited = tmp_path / "edited.png"
+    with Image.open(loaded["files"]["04-reference.png"]) as reference:
+        reference.convert("RGB").point(lambda value: min(255, value + 40)).save(edited)
+    with pytest.raises(ValueError, match="needs a note"):
+        _staged(recipe_pilot, "reference", from_run=1, image=edited)
+    run = _staged(recipe_pilot, "reference", "engrave", from_run=1, image=edited, note="lightened by hand")
+    stage = next(stage for stage in run["stages"] if stage["stage"] == "reference")
+    assert (stage["status"], stage["supplied"]["note"], stage["supplied"]["sha256"]) == (
+        "supplied", "lightened by hand", digest(edited))
+    with Image.open(edited) as image:
+        assert model.edit.call_args.kwargs["images"][0].tobytes() == image.tobytes()
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("out of memory"), KeyboardInterrupt()])
+def test_staged_batch_resumes_after_last_finished_stage(recipe_pilot, failure):
+    from services.engraving_local_review import render_review
+    project, registry, sources, config, model, factory = recipe_pilot
+    working = model.edit.side_effect
+    calls = []
+
+    def fail_first_engraving(**kwargs):
+        calls.append(kwargs["prompt"].split()[0])
+        if calls == ["Prepare", "Engrave"]:
+            raise failure
+        return working(**kwargs)
+    model.edit.side_effect = fail_first_engraving
+    if isinstance(failure, KeyboardInterrupt):
+        with pytest.raises(KeyboardInterrupt):
+            _pilot_call(recipe_pilot, staged=True)
+        expected = ["Prepare", "Engrave", "Engrave", "Prepare", "Engrave"]
+    else:
+        assert _pilot_call(recipe_pilot, staged=True)["failed"] == 1
+        expected = ["Prepare", "Engrave", "Prepare", "Engrave", "Engrave"]
+    summary = _pilot_call(recipe_pilot, resume=True)
+    assert calls == expected and summary["needs_review"] == 2
+    item = summary["runs"][0]
+    assert [attempt["reservation"]["number"] for attempt in item["attempts"]] == [1, 2]
+    record = json.loads((Path(item["run_path"]).parent / "provider-run.json").read_text())
+    assert record["stages"][3]["carried_from"]["number"] == 1
+    assert Path(item["reference"]).name == "04-reference.png" and Path(item["foreground_mask"]).is_file()
+    assert "2 of 2 finished" in render_review(summary["manifest"])[-1].read_text()
+    assert _pilot_call(recipe_pilot, resume=True)["reused"] == 2 and len(calls) == 5
+
+
+def test_staged_batch_does_not_reuse_a_changed_stage_file(recipe_pilot):
+    project, registry, sources, config, model, factory = recipe_pilot
+    working = model.edit.side_effect
+    model.edit.side_effect = [working(), RuntimeError("stop"), working(), working()]
+    summary = _pilot_call(recipe_pilot, staged=True)
+    attempt = Path(summary["runs"][0]["attempts"][0]["run_path"]).parent
+    (attempt / "02-reconstruction.png").write_bytes(b"changed")
+    model.edit.side_effect = working
+    _pilot_call(recipe_pilot, resume=True)
+    assert [call.kwargs["prompt"].split()[0] for call in model.edit.call_args_list[-2:]] == ["Prepare", "Engrave"]
+
+
+def test_stage_cli_review_page_and_decision_change_no_link(recipe_pilot, monkeypatch, capsys):
+    import cli
+    project, registry, sources, config, model, factory = recipe_pilot
+    instance = _identity(sources[0])
+    recipe = project / "outputs/recipe.json"
+    recipe.write_text(json.dumps(config))
+    monkeypatch.setattr(cli, "_require_path", lambda: None)
+    monkeypatch.setattr(cli.prefs, "get", lambda key, default=None: str(project) if key == "path" else default)
+    monkeypatch.setattr(cli.prefs, "set", lambda *args: None)
+
+    def crossing(*arguments):
+        args = cli.build_parser(read_preferences=False).parse_args(["engraving", *arguments])
+        args.func(args)
+        return capsys.readouterr().out
+    common = ("--instance-id", instance, "--resource-registry", str(registry))
+    out = crossing("extract", *common, "--config", "outputs/recipe.json", "--through", "reconstruct")
+    assert "clean-reconstruction --instance-id" in out and model.edit.call_count == 1
+    crossing("clean-reconstruction", *common, "--from-run", "1", "--through", "transparency")
+    before = _run_row(registry, instance, 2)
+    out = crossing("review", *common, "--run-number", "2", "--state", "rejected", "--note", "sole <lost>")
+    page = Path(out.strip().rsplit(": ", 1)[1])
+    text = page.read_text()
+    assert all(f"{number}. " in text for number in range(1, 10)) and "sole &lt;lost&gt;" in text
+    assert {"03-clean-reconstruction-check.png", "06-clean-engraving-check.png", "07-segment-check.png"} <= {
+        path.name for path in page.parent.iterdir()}
+    crossing("review", *common, "--run-number", "2", "--state", "accepted")
+    decisions = json.loads((page.parent / "decisions.json").read_text())["decisions"]
+    assert [row["state"] for row in decisions] == ["rejected", "accepted"]
+    assert _run_row(registry, instance, 2) == before
+    with sqlite3.connect(registry) as db:
+        assert db.execute("SELECT COUNT(*) FROM resource_locations WHERE kind='engravings'").fetchone()[0] == 0
+    with pytest.raises(SystemExit):
+        crossing("segment", *common, "--from-run", "1")
+    assert "start at 'clean-engraving'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("arguments,message", [
+    (["review", "--source", "x.json", "--state", "accepted"], "require --approved-resource-edit"),
+    (["review", "--instance-id", "x"], "needs --run-number"),
+    (["review", "--manifest", "m.json", "--state", "accepted"], "only renders review pages"),
+    (["reference", "--instance-id", "x", "--from-run", "1", "--image", "a.png"], "must be used together"),
+    (["batch", "--provider", "openai", "--staged"], "--staged"),
+])
+def test_stage_cli_rejects_ambiguous_arguments(arguments, message, capsys):
+    import cli
+    with pytest.raises(SystemExit):
+        cli.build_parser(read_preferences=False).parse_args(["engraving", *arguments])
+    assert message in capsys.readouterr().err
+
+
+def test_review_marks_removed_shadow_kept_outside_ink_and_blank_areas():
+    from PIL import Image, ImageDraw
+    from services.engraving_local_review import _engraving_cleanup, _mask_view
+    reference = Image.new("RGB", (400, 400), "white")
+    ImageDraw.Draw(reference).rectangle((100, 60, 300, 260), fill=(120, 120, 120))
+    raw = Image.new("RGB", (400, 400), "white")
+    draw = ImageDraw.Draw(raw)
+    draw.rectangle((100, 60, 300, 260), outline="black", width=4)
+    draw.line((120, 240, 280, 240), fill="black", width=3)
+    clean = raw.copy()
+    draw.line((150, 320, 260, 320), fill="black", width=5)
+    for image in (draw, ImageDraw.Draw(clean)):
+        image.line((340, 100, 340, 160), fill="black", width=5)
+    marked = _engraving_cleanup(raw, clean, reference).convert("RGB")
+    assert marked.getpixel((200, 320)) == (220, 0, 0) and marked.getpixel((340, 130)) == (255, 140, 0)
+    assert len(set(marked.getpixel((200, 240)))) == 1
+    mask = Image.new("L", (400, 400), 0)
+    ImageDraw.Draw(mask).rectangle((100, 60, 300, 260), fill=255)
+    view, blanks = _mask_view(clean, mask)
+    assert blanks == 1 and view.convert("RGB").getpixel((200, 150)) == (0, 110, 255)
+    assert view.convert("RGB").getpixel((20, 20)) == (150, 60, 200)
+
+
+def test_batch_cli_explicit_instances_are_unlinked_and_reprocessable(recipe_pilot, monkeypatch):
+    import cli
+    project, registry, sources, config, model, factory = recipe_pilot
+    identity = json.loads(sources[1].read_text())["instance_id"]
+    recipe = project / "recipe.json"
+    recipe.write_text(json.dumps(config))
+    monkeypatch.setattr(cli, "_require_path", lambda: None)
+    monkeypatch.setattr(cli.prefs, "get", lambda key, default=None: str(project) if key == "path" else default)
+    monkeypatch.setattr(cli.prefs, "set", lambda *args: None)
+    monkeypatch.setattr("services.engraving_batch.scan_best_silhouettes",
+                        lambda *args, **kwargs: pytest.fail("Exact selection must not run discovery"))
+
+    def run(*arguments):
+        args = cli.build_parser(read_preferences=False).parse_args(
+            ["engraving", *arguments, "--resource-registry", str(registry)])
+        args.func(args)
+    run("batch", "--instance-id", identity, "--config", str(recipe), "--manifest", "outputs/exact/manifest.json")
+    manifest = json.loads((project / "outputs/exact/manifest.json").read_text())
+    assert [item["instance_id"] for item in manifest["items"]] == [identity]
+    assert (project / "outputs/exact/manifest-review-01.png").is_file()
+    calls = model.edit.call_count
+    run("reprocess", "--instance-id", identity, "--run-number", "1")
+    with pytest.raises(SystemExit):
+        run("reprocess", "--instance-id", identity, "--run-number", "1", "--link")
+    run("generate", "--source", str(sources[1]), "--config", str(recipe), "--preparation-run", "1")
+    assert model.edit.call_count == calls + 1
+    with sqlite3.connect(registry) as db:
+        assert db.execute("SELECT number,state FROM generation_runs WHERE instance_id=? ORDER BY number",
+                          (identity,)).fetchall() == [(1, "complete"), (2, "complete"), (3, "complete")]
+        assert db.execute("SELECT COUNT(*) FROM resource_locations WHERE kind='engravings'").fetchone()[0] == 0
+
+
+def test_batch_cli_selection_file_preflight_is_read_only_then_runs_in_order(recipe_pilot, monkeypatch, capsys):
+    import cli
+    project, registry, sources, config, model, factory = recipe_pilot
+    identities = [json.loads(source.read_text())["instance_id"] for source in reversed(sources)]
+    (project / "recipe.json").write_text(json.dumps(config))
+    selection = project / "outputs/selection.txt"
+    selection.write_text("# ordered\n" + "".join(f"{identity}  note\n" for identity in identities))
+    monkeypatch.setattr(cli, "_require_path", lambda: None)
+    monkeypatch.setattr(cli.prefs, "get", lambda key, default=None: str(project) if key == "path" else default)
+    monkeypatch.setattr(cli.prefs, "set", lambda *args: None)
+
+    def run(*arguments):
+        args = cli.build_parser(read_preferences=False).parse_args(
+            ["engraving", "batch", "--config", "recipe.json", "--instance-file", "outputs/selection.txt",
+             "--resource-registry", str(registry), *arguments])
+        args.func(args)
+    run("--preflight")
+    report = json.loads(capsys.readouterr().out)
+    assert report["selection"] == {"requested": 2, "eligible": 2, "already_linked": 0, "errors": []}
+    assert factory.call_count == 0 and not list((project / "outputs").rglob("manifest*"))
+    run("--manifest", "outputs/run/manifest.json", "--max-hours", "8", "--min-free-gib", "0.001")
+    manifest = json.loads((project / "outputs/run/manifest.json").read_text())
+    assert [item["instance_id"] for item in manifest["items"]] == identities
+    assert manifest["sessions"][0]["limits"] == {"max_hours": 8.0, "min_free_gib": 0.001}
+    selection.write_text(identities[0] + "\ntmdb_9@f000001-f000002#0001\n")
+    with pytest.raises(ValueError, match="preflight failed"):
+        run("--preflight")
+
+
+def test_batch_time_limit_finishes_current_item_and_resumes_the_rest(local_pilot, monkeypatch):
+    import services.engraving_local_batch as batch
+    project, registry, sources, config, model, factory = local_pilot
+    clock = [1000.0]
+    monkeypatch.setattr(batch.time, "time", lambda: clock[0])
+    working = model.edit.side_effect
+
+    def slow(**kwargs):
+        clock[0] += 1800
+        return working(**kwargs)
+    model.edit.side_effect = slow
+    first = _pilot_call(local_pilot, max_hours=0.75)
+    assert (first["state"], first["stop_reason"]) == ("stopped", "time limit reached")
+    assert (first["needs_review"], first["pending"], first["failed"]) == (1, 1, 0)
+    assert first["runs"][1]["attempts"] == []
+    second = _pilot_call(local_pilot, resume=True)
+    assert (second["state"], second["converted"], second["reused"]) == ("complete", 1, 1)
+
+
+@pytest.mark.parametrize("cause", ["storage", "readiness", "failures"])
+def test_batch_stops_safely_without_consuming_remaining_items(local_pilot, monkeypatch, cause):
+    from types import SimpleNamespace
+    import services.engraving_local_batch as batch
+    project, registry, sources, config, model, factory = local_pilot
+    limits = {}
+    if cause == "storage":
+        monkeypatch.setattr(batch.shutil, "disk_usage", lambda path: SimpleNamespace(free=1 << 30))
+        limits["min_free_gib"] = 2
+    else:
+        model.edit.side_effect = RuntimeError("fixture device lost")
+        if cause == "failures":
+            monkeypatch.setattr(batch, "MAX_CONSECUTIVE_FAILURES", 1)
+        else:
+            reports = iter([{"ok": True}, {"ok": False, "errors": ["CUDA unavailable"]}])
+            monkeypatch.setattr(batch, "preflight", lambda *args, **kwargs: next(reports))
+    summary = _pilot_call(local_pilot, **limits)
+    expected = {"storage": "free storage below", "readiness": "CUDA unavailable", "failures": "consecutive"}
+    assert summary["state"] == "stopped" and expected[cause] in summary["stop_reason"]
+    assert summary["pending"] == (2 if cause == "storage" else 1)
+    with sqlite3.connect(registry) as db:
+        assert db.execute("SELECT COUNT(*) FROM generation_runs").fetchone()[0] == (0 if cause == "storage" else 1)
+
+
+def test_local_pilot_partial_failure_retries_only_failed_new_ordinal(local_pilot):
+    project, registry, sources, config, model, factory = local_pilot
+    normal = model.edit.side_effect
+    calls = 0
+
+    def edit(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise RuntimeError("fixture inference failure")
+        return normal(**kwargs)
+
+    model.edit.side_effect = edit
+    first = _pilot_call(local_pilot)
+    assert first["failed"] == 1 and first["converted"] == 1
+    failed = first["runs"][1]["attempts"][0]
+    assert failed["stage"] == "repair" and "fixture inference failure" in failed["error"]
+    model.edit.side_effect = normal
+    second = _pilot_call(local_pilot, resume=True)
+    assert second["converted"] == second["reused"] == 1
+    assert second["runs"][1]["attempts"][-1]["reservation"]["number"] == 2
+    assert second["runs"][0]["run_sha256"] == first["runs"][0]["run_sha256"]
+
+
+def test_local_pilot_interrupt_abandons_reserved_attempt_without_recycling(local_pilot):
+    project, registry, sources, config, model, factory = local_pilot
+    normal = model.edit.side_effect
+    model.edit.side_effect = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt):
+        _pilot_call(local_pilot)
+    state = json.loads((project / "outputs/pilot/manifest.json").read_text())
+    assert state["state"] == state["items"][0]["status"] == "interrupted"
+    model.edit.side_effect = normal
+    result = _pilot_call(local_pilot, resume=True)
+    assert result["converted"] == 2
+    with sqlite3.connect(registry) as db:
+        assert db.execute("SELECT state FROM generation_runs WHERE number=1 ORDER BY instance_id").fetchall() == [
+            ("abandoned",), ("complete",)]
+
+
+def test_local_pilot_recovers_prepared_run_without_new_inference(local_pilot, monkeypatch):
+    from services.resource_publication import complete_registered_engraving_run
+    original = complete_registered_engraving_run
+
+    def interrupted(*args, **kwargs):
+        def stop(stage):
+            if stage == "run-installed":
+                raise KeyboardInterrupt()
+        return original(*args, **kwargs, interrupt=stop)
+
+    monkeypatch.setattr("services.resource_publication.complete_registered_engraving_run", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        _pilot_call(local_pilot)
+    count = local_pilot[4].edit.call_count
+    monkeypatch.setattr("services.resource_publication.complete_registered_engraving_run", original)
+    result = _pilot_call(local_pilot, resume=True)
+    assert result["reused"] == 1 and result["converted"] == 1
+    assert local_pilot[4].edit.call_count == count + 2
+
+
+@pytest.mark.parametrize("changed", ["artifact", "prompt", "model", "config"])
+def test_local_pilot_resume_rejects_changed_evidence(local_pilot, monkeypatch, changed):
+    project, registry, sources, config, model, factory = local_pilot
+    first = _pilot_call(local_pilot)
+    count = model.edit.call_count
+    if changed == "artifact":
+        Path(first["runs"][0]["result"]).write_bytes(b"corrupt")
+    elif changed == "prompt":
+        prompt = project / "prompts/engravings-local/engrave-test.txt"
+        prompt.parent.mkdir(parents=True)
+        prompt.write_text("changed prompt")
+    elif changed == "model":
+        monkeypatch.setattr("services.engraving_local_batch.model_commitment", lambda *args: {"fixture": "changed"})
+    else:
+        config["run"]["seed"] = 43
+    with pytest.raises(ValueError):
+        _pilot_call(local_pilot, resume=True)
+    assert model.edit.call_count == count
+
+
+def test_local_pilot_startup_failure_is_durable_and_retryable(local_pilot):
+    project, registry, sources, config, model, factory = local_pilot
+    factory.side_effect = RuntimeError("fixture load failure")
+    with pytest.raises(RuntimeError, match="fixture load failure"):
+        _pilot_call(local_pilot)
+    manifest = json.loads((project / "outputs/pilot/manifest.json").read_text())
+    assert all(item["status"] == "failed" and item["attempts"][-1]["stage"] == "model_initialization"
+               for item in manifest["items"])
+    assert manifest["elapsed_seconds"] > 0
+    factory.side_effect = None
+    assert _pilot_call(local_pilot, resume=True)["converted"] == 2
+
+
+def test_local_pilot_evidence_failure_keeps_run_identity(local_pilot, monkeypatch):
+    from services.engraving_local_evidence import assemble_evidence
+    monkeypatch.setattr("services.engraving_local_evidence.assemble_evidence",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("fixture evidence error")))
+    result = _pilot_call(local_pilot)
+    assert result["failed"] == 2
+    assert all(item["attempts"][-1]["stage"] == "evidence" and
+               item["attempts"][-1]["reservation"]["number"] == 1 for item in result["runs"])
+    monkeypatch.setattr("services.engraving_local_evidence.assemble_evidence", assemble_evidence)
+    assert _pilot_call(local_pilot, resume=True)["converted"] == 2
+
+
+def test_local_pilot_rejected_run_is_reviewed_not_retried(local_pilot, monkeypatch):
+    monkeypatch.setattr("services.engraving_local_validate.validate_result",
+                        lambda *args: {"status": "rejected", "automatic_failures": ["fixture"]})
+    assert _pilot_call(local_pilot)["rejected"] == 2
+    assert _pilot_call(local_pilot, resume=True)["reused"] == 2
+    assert local_pilot[5].call_count == 1
+
+
+def test_batch_notification_failure_and_transport_errors_do_not_leak_secrets(tmp_path, monkeypatch, capsys):
+    import urllib.error
+    from services.notify import _post_chunk
+    from services.engraving_local_batch import notify_batch
+    secret = "https://discord.invalid/secret-token"
+    monkeypatch.setattr("urllib.request.urlopen",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(urllib.error.URLError(secret)))
+    assert not _post_chunk(secret, "test")
+    monkeypatch.setattr("services.notify.discord_notify", lambda *args: False)
+    assert not notify_batch(tmp_path, "test", tmp_path / "outputs/pilot.json")
+    assert not json.loads((tmp_path / "outputs/pilot-notification.json").read_text())["delivered"]
+    assert secret not in capsys.readouterr().out
+
+
+def test_local_pilot_cli_resume_uses_frozen_selection_and_notifies(local_pilot, monkeypatch):
+    import cli
+    project, registry, sources, config, model, factory = local_pilot
+    first = _pilot_call(local_pilot)
+    monkeypatch.setattr(cli, "_require_path", lambda: None)
+    monkeypatch.setattr(cli.prefs, "get", lambda key, default=None: str(project) if key == "path" else default)
+    monkeypatch.setattr(cli.prefs, "set", lambda *args: None)
+    monkeypatch.setattr("services.engraving_batch.scan_best_silhouettes",
+                        lambda *args, **kwargs: pytest.fail("Resume must not rediscover"))
+    delivered = []
+    monkeypatch.setattr("services.notify.discord_notify", lambda message, project: delivered.append(message) or True)
+    args = cli.build_parser(read_preferences=False).parse_args([
+        "engraving", "batch", "--resume", first["manifest"], "--notification",
+    ])
+    args.func(args)
+    assert factory.call_count == 1
+    assert "reused=2" in delivered[0] and "Elapsed active time" in delivered[0]
+    monkeypatch.setattr("services.notify.discord_notify", lambda *args: False)
+    with pytest.raises(SystemExit) as exc:
+        args.func(args)
+    assert exc.value.code == 1
+
+
+def test_local_pilot_cli_notifies_early_initialization_failure(local_pilot, monkeypatch):
+    import cli
+    project, registry, sources, config, model, factory = local_pilot
+    monkeypatch.setattr(cli, "_require_path", lambda: None)
+    monkeypatch.setattr(cli.prefs, "get", lambda key, default=None: str(project) if key == "path" else default)
+    monkeypatch.setattr(cli.prefs, "set", lambda *args: None)
+    monkeypatch.setattr(cli, "_local_engraving_config", lambda args: config)
+    delivered = []
+    monkeypatch.setattr("services.notify.discord_notify", lambda message, project: delivered.append(message) or True)
+    factory.side_effect = RuntimeError("fixture initialization")
+    args = cli.build_parser(read_preferences=False).parse_args([
+        "engraving", "batch", "--manifest", str(project / "outputs/cli/manifest.json"),
+        "--limit", "1", "--notify",
+    ])
+    with pytest.raises(RuntimeError, match="fixture initialization"):
+        args.func(args)
+    assert len(delivered) == 1 and "failed/interrupted" in delivered[0]
+    state = json.loads((project / "outputs/cli/manifest.json").read_text())
+    assert len(state["items"]) == 1 and state["state"] == "failed"
+
+
+def test_local_preflight_reports_cuda_unavailable_without_model_load(tmp_path, monkeypatch):
+    from services.engraving_local_batch import preflight
+    from services.engraving_local_config import resolve_config
+    monkeypatch.setattr("services.engraving_local_model.validate_model", lambda *args: tmp_path)
+    monkeypatch.setattr("services.engraving_local_model.describe_device", lambda: {"cuda_available": False})
+    monkeypatch.setattr("services.engraving_local_model.LocalEngravingModel",
+                        lambda *args: pytest.fail("Preflight must not load weights"))
+    report = preflight(tmp_path, resolve_config())
+    assert report["free_storage_bytes"] > 0 and not report["ok"]
+    assert "permissions may differ" in report["errors"][0]
+    assert preflight(tmp_path, resolve_config(), require_cuda=False)["ok"]
+
+
+def test_local_pilot_preflight_failure_is_recorded_for_every_selected_item(local_pilot, monkeypatch):
+    monkeypatch.setattr("services.engraving_local_batch.preflight",
+                        lambda *args, **kwargs: {"ok": False, "errors": ["fixture unavailable"]})
+    with pytest.raises(ValueError, match="fixture unavailable"):
+        _pilot_call(local_pilot)
+    state = json.loads((local_pilot[0] / "outputs/pilot/manifest.json").read_text())
+    assert len(state["items"]) == 2
+    assert all(item["attempts"][-1]["stage"] == "preflight" for item in state["items"])
+    local_pilot[5].assert_not_called()
+
+
+def test_local_model_commitment_hashes_selected_weights_not_other_backends(tmp_path, monkeypatch):
+    from services.engraving_local_batch import model_commitment
+    from services.engraving_local_config import resolve_config
+    monkeypatch.setattr("services.engraving_local_model.validate_model", lambda *args: tmp_path)
+    weight = tmp_path / "qwen-image-edit-2511-Q8_0.gguf"
+    weight.write_bytes(b"first")
+    (tmp_path / "qwen-image-edit-2511-Q4_K_M.gguf").write_bytes(b"unused")
+    before = model_commitment(tmp_path, resolve_config())
+    assert len(before["files"]) == 1
+    weight.write_bytes(b"other")
+    assert model_commitment(tmp_path, resolve_config()) != before
+
+
+@pytest.mark.parametrize("arguments", [
+    ["--limit", "0"], ["--limit", "-1"],
+    ["--provider", "openai", "--resume", "outputs/batch.json"],
+])
+def test_local_batch_rejects_unbounded_or_unsupported_options(arguments):
+    import cli
+    with pytest.raises(SystemExit) as exc:
+        cli.build_parser(read_preferences=False).parse_args(["engraving", "batch", *arguments])
+    assert exc.value.code == 2
 
 
 
@@ -2563,23 +3411,67 @@ def test_cli_explicit_index_and_committed_search_use_shared_services(writable, m
         search_shots("field", None, "objects", None, None, True, project_path=str(project), registry=registry)
 
 
-def test_mcp_registered_candidates_use_service_and_report_stale_commitment(writable, monkeypatch):
+@pytest.mark.parametrize("media_type", ["movie", "gameplay"])
+def test_mcp_registered_candidates_use_service_and_report_stale_commitment(request, monkeypatch, media_type):
     import asyncio
     from mcp_server import mcp_server as server
     from services.illustration_index import rebuild_index
-    project, registry, instance, content, image = writable
-    publish_resource(project, registry, instance, "silhouettes", content, image, approved=True)
-    rebuild_index(project, "silhouettes", "movie", registry=registry)
-    monkeypatch.setattr(server, "_ctx", lambda: (str(project), "movie"))
+    project, registry, instance, content, path = request.getfixturevalue(
+        "writable" if media_type == "movie" else "registered_gameplay"
+    )
+    if media_type == "movie":
+        publish_resource(project, registry, instance, "silhouettes", content, path, approved=True)
+    rebuild_index(project, "silhouettes", media_type, registry=registry)
+    monkeypatch.setenv("CROSSING_PROJECT", str(project))
+    word = content["label"]
     before = registry.read_bytes()
-    response = json.loads(server.list_silhouette_candidates("field"))
+    response = json.loads(server.list_silhouette_candidates(word, media_type=media_type))
     assert response["entries"][0]["instance_id"] == instance
+    assert json.loads(server.summarize_silhouette_catalog(word, media_type=media_type))["active_candidate_count"] == 1
+    assert json.loads(server.rank_silhouette_candidates(word, media_type=media_type))["candidates"][0]["instance_id"] == instance
+    stats = json.loads(server.get_archive_stats(media_type))
+    assert stats["silhouette_entries"] == stats["silhouette_physical_index_records"] == 1
+    assert stats["annotated_shots"] == 1
     assert registry.read_bytes() == before
+    from PIL import Image
+    from data.shotlist import write_shotlist
+
+    write_shotlist(project, content["filename"], media_type, [{
+        "shot_id": content["shot_id"], "start_frame": 10, "end_frame": 20,
+        "start_time": "00:00:00", "end_time": "00:00:01",
+    }], registry=registry, approved=True)
+    video = project / "media/videos" / media_type / content["filename"]
+    video.parent.mkdir(parents=True)
+    video.touch()
+    other_media = "gameplay" if media_type == "movie" else "movie"
+    wrong_video = project / "media/videos" / other_media / content["filename"]
+    wrong_video.parent.mkdir(parents=True, exist_ok=True)
+    wrong_video.touch()
+    monkeypatch.setattr("services.frame_match._get_video_fps", lambda *_: 24)
+    def extract_frame(path, *_args, **_kwargs):
+        assert path == video
+        return Image.new("RGB", (8, 6))
+
+    monkeypatch.setattr("generators.mosaic.extract_frame_pil", extract_frame)
+    packet = server.get_silhouette_reference_packet(
+        content["media_id"], content["shot_id"], content["frame"], word, content["field"],
+        candidate_id=response["entries"][0]["candidate_id"], media_type=media_type,
+    )
+    assert len(packet) >= 3, packet
+    assert [item.to_image_content().mimeType for item in packet[1:3]] == ["image/png", "image/jpeg"]
+    from services.illustration_index import invalidate_index
+
+    invalidate_index(project, "silhouettes", media_type)
+    stale = json.loads(server.list_silhouette_candidates(word, media_type=media_type))["error"]
+    assert stale["details"]["index_status"] == "stale"
+    assert stale["details"]["physical_record_count"] == 1
+    rebuild_index(project, "silhouettes", media_type, registry=registry)
+    before = registry.read_bytes()
     names = {tool.name for tool in asyncio.run(server.mcp.list_tools())}
     assert "list_silhouette_candidates" in names
     assert not names.intersection({"adopt_registry", "repair_resource", "publish_resource"})
     resolve_silhouette(project, instance, registry=registry)["image"].unlink()
-    response = json.loads(server.list_silhouette_candidates("field"))
+    response = json.loads(server.list_silhouette_candidates(word, media_type=media_type))
     assert not response.get("entries") and "STALE_RESOURCE" in json.dumps(response)
     assert registry.read_bytes() == before
 

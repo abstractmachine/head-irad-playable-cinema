@@ -26,7 +26,6 @@ from tool.project_access import project_operation
 from services.engraving_local_config import CONFIG_SCHEMA_VERSION, canonical_mode, resolve_config
 from services.engraving_local_paths import (
     LOCAL_ENGRAVING_SCHEMA_VERSION,
-    is_complete,
 )
 
 _HASH_CHUNK = 1 << 20
@@ -68,8 +67,70 @@ def _write_json(path: Path, payload: dict) -> None:
     atomic_write_text(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 
+def style_reference(project, config):
+    """Return the configured style image only when its bytes match the config."""
+    from data.resource_locations import project_file
+
+    style = config["engrave"].get("style_reference")
+    if not style or not config["engrave"]["enabled"]:
+        return None
+    path = project_file(project, style["path"])
+    actual = _sha256(path)
+    if actual != style["sha256"]:
+        raise ValueError(f"Style reference {style['path']} has SHA-256 {actual}, not the configured digest")
+    return path
+
+
+def retained_preparation(project, registry, instance_id, config):
+    """Authenticate the reviewed preparation to engrave: a retained run's, or a supplied image."""
+    from data import resource_locations as locations
+    from services.resource_publication import read_generation_run
+
+    supplied = (config["repair"].get("preparation_images") or {}).get(instance_id)
+    if supplied:
+        from PIL import Image
+
+        path = locations.project_file(project, supplied["path"])
+        if _sha256(path) != supplied["sha256"]:
+            raise ValueError(f"Supplied preparation {supplied['path']} does not match its configured digest")
+        with Image.open(path) as opened:
+            if opened.format != "PNG" or opened.size != (config["evidence"]["working_size"],) * 2:
+                raise ValueError("Supplied preparation must be a PNG on the square working canvas")
+        return {"path": path, "source_sha256": None,
+                "provenance": {key: supplied[key] for key in ("path", "sha256", "origin")}}
+    number = (config["repair"].get("reuse_runs") or {}).get(instance_id)
+    if number is None:
+        return None
+    binding = locations.registered_instance(project, registry, instance_id)
+    row = next((run for run in binding.get("runs", [])
+                if run["provider"] == "local" and run["number"] == number), None)
+    if row is None:
+        raise ValueError(f"No local run {number} for {instance_id}")
+    if row["mode"] != canonical_mode(config):
+        raise ValueError("Reused preparation belongs to a different evidence mode")
+    _, payload, artifacts = read_generation_run(project, row)
+    name = next((name for name in ("01-repair.png", "02-reconstruction.png") if name in artifacts), None)
+    if name is None:
+        raise ValueError(f"Local run {number} retains no preparation")
+    record = json.loads(artifacts["provider-run.json"].read_text(encoding="utf-8"))
+    original = next((stage for stage in record.get("stages", []) if stage["stage"] in ("repair", "reconstruct")), {})
+    return {
+        "path": artifacts[name], "source_sha256": payload["source"]["image_sha256"],
+        "provenance": {"number": number, "run_sha256": row["run_sha256"],
+                       "sha256": payload["artifacts"][name],
+                       "prompt": original.get("prompt"), "settings": original.get("settings")},
+    }
+
+
+def _report_departure(verdict, alpha_stats):
+    """Ask for human review when the engraving is not the prepared object."""
+    if (alpha_stats.get("clip_to_object") or {}).get("differs_from_preparation"):
+        verdict.setdefault("evidence_review_reasons", []).append(
+            "the engraving's shape differs from its preparation; compare them before use")
+
+
 @project_operation
-def convert_one(project_path: str | Path, source_json: str | Path, *, config: dict | None=None, model=None, seed: int | None=None, force: bool=False, output_png: str | Path | None=None, registry=None, instance_id=None, approved: bool=False, publish_selected: bool=False, expected_revision: int=0, progress=None) -> dict:
+def convert_one(project_path: str | Path, source_json: str | Path, *, config: dict | None=None, model=None, seed: int | None=None, force: bool=False, output_png: str | Path | None=None, registry=None, instance_id=None, approved: bool=False, publish_selected: bool=False, expected_revision: int=0, progress=None, on_state=None, batch_context=None) -> dict:
     """Convert one silhouette into an isolated engraving and return the run record.
 
     When *model* is ``None`` a pipeline is loaded for this single conversion and
@@ -100,23 +161,29 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
     seed = int(config['run']['seed'] if seed is None else seed)
     record = source['record']
     mode = canonical_mode(config)
+    style = style_reference(project_path, config)
+    preparation = retained_preparation(project_path, store.registry, source['instance_id'], config)
+    if preparation and preparation['source_sha256'] and preparation['source_sha256'] != hashlib.sha256(source['image_bytes']).hexdigest():
+        raise ValueError('Reused preparation was made from a different silhouette')
     reservation = None
     from data.resource_storage import create_storage_directory
     from services.engraving_local_paths import _paths_for_dir
     reservation = store.reserve_generation_run(source['instance_id'], record['field'], record['label'], 'local', mode)
     work = store.registry.parent / '.resource-attempts' / reservation['token']
     paths = _paths_for_dir(work, source_json, record)
-    if is_complete(paths) and (not force):
-        existing = json.loads(paths['run_json'].read_text(encoding='utf-8'))
-        existing['reused_cache'] = True
-        if config['run'].get('publish', True) and (not (existing.get('publication') or {}).get('published')):
-            from services.engraving_local_publish import publish_run
-            existing['publication'] = publish_run(project_path, existing, config, registry=registry)
-            _write_json(paths['run_json'], existing)
-        return existing
+    def checkpoint(stage, run=None):
+        if on_state:
+            on_state(stage, {"generation_run": reservation, "run_json": str(paths["run_json"]),
+                             **(run or {})})
+
     try:
+        checkpoint("evidence")
         create_storage_directory(project_path, work, exclusive=True)
         evidence = assemble_evidence(source_json, config, resolved_source=source, project=project_path, workdir=work)
+        if style:
+            retained_style = work / ('style-reference' + style.suffix.lower())
+            retained_style.write_bytes(style.read_bytes())
+            style = retained_style
     except Exception:
         if reservation is not None:
             store.finish_generation_attempt(reservation, 'failed')
@@ -126,46 +193,69 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
     owns_model = model is None
     if owns_model:
         try:
+            checkpoint("model")
             report("Loading Qwen model")
             model = LocalEngravingModel(project_path, config)
         except Exception:
             if reservation is not None:
                 store.finish_generation_attempt(reservation, 'failed')
             raise
-    run: dict = {'schema_version': LOCAL_ENGRAVING_SCHEMA_VERSION, 'config_schema_version': CONFIG_SCHEMA_VERSION, 'status': 'running', 'created_at': _now(), 'seed': seed, 'generation_run': reservation, 'mode': mode, 'provenance_layout': 'mode-aware', 'provenance': evidence['provenance'], 'source_json': str(source_json), 'run_json': str(paths['run_json']), 'inputs': {'silhouette_png': evidence['silhouette_png'], 'silhouette_sha256': _sha256(evidence['silhouette_png']), 'source_frame': evidence['source_frame'], 'source_frame_sha256': _sha256(evidence['source_frame']) if evidence['source_frame'] else None, 'context_frames': evidence['context_frames']}, 'coordinate_transform': evidence['transform'], 'evidence_review': evidence['review'], 'environment': _environment(), 'config': config, 'stages': []}
+    run: dict = {'schema_version': LOCAL_ENGRAVING_SCHEMA_VERSION, 'config_schema_version': CONFIG_SCHEMA_VERSION, 'status': 'running', 'created_at': _now(), 'seed': seed, 'generation_run': reservation, 'mode': mode, 'provenance_layout': 'mode-aware', 'provenance': evidence['provenance'], 'source_json': str(source_json), 'run_json': str(paths['run_json']), 'inputs': {'silhouette_png': evidence['silhouette_png'], 'silhouette_sha256': _sha256(evidence['silhouette_png']), 'source_frame': evidence['source_frame'], 'source_frame_sha256': _sha256(evidence['source_frame']) if evidence['source_frame'] else None, 'context_frames': evidence['context_frames'], **({'frame_crop': evidence['frame_crop'], 'frame_crop_sha256': _sha256(evidence['frame_crop']['path'])} if evidence['frame_crop'] else {}), **({'style_reference': {**config['engrave']['style_reference'], 'artifact': style.name}} if style else {})}, 'coordinate_transform': evidence['transform'], 'evidence_review': evidence['review'], 'environment': _environment(), 'config': config, 'stages': []}
     started = time.time()
     peak_vram = 0
+    if batch_context is not None:
+        run["batch"] = batch_context
     try:
+        checkpoint("evidence_ready", run)
         evidence['subject'].save(paths['evidence_subject'])
         evidence['mask'].save(paths['evidence_mask'])
         current = evidence['subject']
-        if config['repair']['enabled']:
+        if preparation:
+            checkpoint("repair", run)
+            origin = preparation['provenance']
+            report(f"Repair: using reviewed preparation from {origin.get('path') or 'local run ' + str(origin['number'])}")
+            paths['repair_png'].write_bytes(preparation['path'].read_bytes())
+            from PIL import Image
+            with Image.open(paths['repair_png']) as opened:
+                current = opened.convert('RGB')
+            run['stages'].append({'stage': 'repair', 'output': str(paths['repair_png']), 'output_sha256': _sha256(paths['repair_png']), 'output_size': list(current.size), 'reused_from': preparation['provenance']})
+        elif config['repair']['enabled']:
+            checkpoint("repair", run)
             report("Repair: starting")
             model.progress = (lambda message: report(f"Repair: {message}")) if progress else None
             repair = run_repair(model=model, evidence=evidence, config=config, project_path=project_path, seed=seed)
             repair['image'].save(paths['repair_png'])
             current = repair['image']
             peak_vram = max(peak_vram, repair['peak_vram_bytes'] or 0)
-            run['stages'].append({'stage': 'repair', 'output': str(paths['repair_png']), 'output_sha256': _sha256(paths['repair_png']), 'output_size': list(repair['image'].size), 'seconds': repair['seconds'], 'peak_vram_bytes': repair['peak_vram_bytes'], 'reference_count': repair['reference_count'], 'references': repair['references'], 'settings': repair['settings'], 'prompt': repair['prompt']})
+            run['stages'].append({'stage': 'repair', 'output': str(paths['repair_png']), 'output_sha256': _sha256(paths['repair_png']), 'output_size': list(repair['image'].size), 'seconds': repair['seconds'], 'peak_vram_bytes': repair['peak_vram_bytes'], 'reference_count': repair['reference_count'], 'references': repair['references'], 'ordered_inputs': repair['ordered_inputs'], 'settings': repair['settings'], 'prompt': repair['prompt']})
         if config['engrave']['enabled']:
+            checkpoint("engrave", run)
             report("Engrave: starting")
             model.progress = (lambda message: report(f"Engrave: {message}")) if progress else None
-            engrave = run_engrave(model=model, evidence=evidence, source_image=current, config=config, project_path=project_path, seed=seed)
+            engrave = run_engrave(model=model, evidence=evidence, source_image=current, config=config, project_path=project_path, seed=seed, style_reference=style)
             engrave['image'].save(paths['raw_engraving_png'])
+            if engrave['fitted_input']:
+                engrave['fitted_input'].save(work / 'engraving-input.png')
             current = engrave['image']
             peak_vram = max(peak_vram, engrave['peak_vram_bytes'] or 0)
-            run['stages'].append({'stage': 'engrave', 'output': str(paths['raw_engraving_png']), 'output_sha256': _sha256(paths['raw_engraving_png']), 'output_size': list(engrave['image'].size), 'seconds': engrave['seconds'], 'peak_vram_bytes': engrave['peak_vram_bytes'], 'settings': engrave['settings'], 'prompt': engrave['prompt']})
+            run['stages'].append({'stage': 'engrave', 'output': str(paths['raw_engraving_png']), 'output_sha256': _sha256(paths['raw_engraving_png']), 'output_size': list(engrave['image'].size), 'seconds': engrave['seconds'], 'peak_vram_bytes': engrave['peak_vram_bytes'], 'ordered_inputs': engrave['ordered_inputs'], 'settings': engrave['settings'], 'prompt': engrave['prompt']})
         else:
             current.save(paths['raw_engraving_png'])
         alpha_cfg = config['alpha']
+        checkpoint("postprocess", run)
+        stage_started = time.monotonic()
         report("Alpha: processing exterior background")
-        alpha_stats = postprocess_file(paths['raw_engraving_png'], paths['final_png'], **alpha_cfg)
-        run['stages'].append({'stage': 'postprocess', 'output': str(paths['final_png']), 'output_sha256': _sha256(paths['final_png']), 'output_size': alpha_stats['size'], 'settings': dict(alpha_cfg), 'alpha': {k: v for k, v in alpha_stats.items() if k not in {'path', 'size'}}})
+        alpha_stats = postprocess_file(paths['raw_engraving_png'], paths['final_png'], **alpha_cfg, prepared_png=next((p for p in (work / 'engraving-input.png', paths['repair_png'], paths['evidence_subject']) if p.is_file()), None))
+        run['stages'].append({'stage': 'postprocess', 'seconds': time.monotonic() - stage_started, 'output': str(paths['final_png']), 'output_sha256': _sha256(paths['final_png']), 'output_size': alpha_stats['size'], 'settings': dict(alpha_cfg), 'alpha': {k: v for k, v in alpha_stats.items() if k not in {'path', 'size'}}})
         from PIL import Image
         with Image.open(paths['final_png']) as opened:
+            checkpoint("validate", run)
+            stage_started = time.monotonic()
             report("Validation: checking result")
             final_rgba = opened.convert('RGBA')
             verdict = validate_result(final_rgba, evidence, alpha_stats, config)
+            _report_departure(verdict, alpha_stats)
+        run['stages'].append({'stage': 'validate', 'seconds': time.monotonic() - stage_started})
         run['validation'] = verdict
         run['status'] = verdict['status']
         import shutil
@@ -199,7 +289,7 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
     model.progress = None
     from services.resource_publication import complete_registered_engraving_run
     model_info = run['model']
-    generation = {'service': 'qwen-local', 'model': model_info['pipeline_repo'], 'model_version': model_info.get('model_version') or model_info['pipeline_repo'], 'seed': seed, 'prompt': json.dumps({stage['stage']: stage['prompt'] for stage in run['stages'] if 'prompt' in stage}, sort_keys=True), 'parameters': {'config': config, 'stages': [{key: stage[key] for key in ('stage', 'settings', 'alpha') if key in stage} for stage in run['stages']], 'model': model_info}, 'software': {'python': run['environment']['python']}, 'created': run['created_at']}
+    generation = {'service': 'qwen-local', 'model': model_info['pipeline_repo'], 'model_version': model_info.get('model_version') or model_info['pipeline_repo'], 'seed': seed, 'prompt': json.dumps({stage['stage']: stage['prompt'] for stage in run['stages'] if 'prompt' in stage}, sort_keys=True), 'parameters': {'config': config, 'stages': [{key: stage[key] for key in ('stage', 'settings', 'alpha', 'ordered_inputs', 'reused_from') if key in stage} for stage in run['stages']], 'model': model_info}, 'software': {'python': run['environment']['python']}, 'created': run['created_at']}
     source_info = {'image_sha256': run['inputs']['silhouette_sha256'], 'mask_association': 'silhouette-alpha', 'evidence': []}
     artifacts = {'result.png': paths['final_png'], 'input.png': Path(evidence['silhouette_png']), 'provider-run.json': paths['run_json'], 'subject.png': paths['evidence_subject'], 'mask.png': paths['evidence_mask']}
     for key in ('repair_png', 'raw_engraving_png'):
@@ -209,8 +299,16 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
         frame = Path(evidence['source_frame'])
         source_info['evidence'].append({'media_id': record['media_id'], 'frame': record['frame'], 'image_sha256': _sha256(frame)})
         artifacts['frame.png'] = frame
+    if (work / 'engraving-input.png').is_file():
+        artifacts['engraving-input.png'] = work / 'engraving-input.png'
+    if evidence['frame_crop']:
+        artifacts['frame-crop.png'] = Path(evidence['frame_crop']['path'])
+    if style:
+        artifacts[style.name] = style
     report("Link: committing derived engraving" if publish_selected and run['status'] != 'rejected' else "Retaining unlinked run")
+    checkpoint("retain", run)
     run['registered_run'] = complete_registered_engraving_run(project_path, registry, reservation, generation, source_info, artifacts, approved=approved, publish_selected=publish_selected, expected_revision=expected_revision, review_state='rejected' if run['status'] == 'rejected' else 'needs_review')
+    checkpoint("complete", run)
     report("Complete")
     return run
 
@@ -219,8 +317,13 @@ def convert_one(project_path: str | Path, source_json: str | Path, *, config: di
 def reprocess_one(
     project_path, source_json=None, *, instance_id=None, mode=None, config=None,
     registry=None, approved=False, publish_selected=False, expected_revision=None, progress=None,
+    run_number=None,
 ):
-    """Finish the linked local run's retained raw engraving without model access."""
+    """Finish a retained raw engraving without model access.
+
+    The linked local run is used unless *run_number* names an exact retained run
+    of *instance_id*. An explicit run is never linked here; use link-run after review.
+    """
     import copy
     from PIL import Image
     from data import resource_locations as locations
@@ -237,6 +340,8 @@ def reprocess_one(
     project = Path(project_path).resolve()
     store = ResourceStore(project, registry, approved=approved)
     config = config or resolve_config()
+    if run_number is not None and (source_json is not None or publish_selected or expected_revision is not None):
+        raise ValueError("Reprocessing an explicit run requires --instance-id and never links its result")
     if source_json is not None:
         target = locations.project_file(project, source_json)
         metadata = json.loads(target.read_text(encoding="utf-8"))
@@ -246,23 +351,34 @@ def reprocess_one(
             raise ValueError("Requested mode differs from the source engraving")
         instance_id, mode = metadata["source_instance_id"], metadata["mode"]
     with store.transaction():
-        current = resolve_engraving(project, instance_id, mode or "frame", registry=registry)
+        if run_number is None:
+            current = resolve_engraving(project, instance_id, mode or "frame", registry=registry)
+        else:
+            from services.resource_resolution import resolve_silhouette
+            current = {**resolve_silhouette(project, instance_id, registry=registry), "revision": 0}
         if source_json is not None and target != current["metadata"]:
             raise ValueError("Reprocessing target is not the exact committed engraving")
         if expected_revision is not None and expected_revision != current["revision"]:
             raise ValueError("Reprocessing link revision conflict")
         expected_revision = current["revision"]
-        selected = current["record"].get("published_run") or {}
+        selected = ({"provider": "local", "number": run_number} if run_number is not None
+                    else current["record"].get("published_run") or {})
         if selected.get("provider") != "local":
             raise ValueError("Reprocessing requires a linked local engraving run")
         binding = locations.registered_instance(project, registry, current["instance_id"])
         row = next((run for run in binding.get("runs", [])
                     if run["provider"] == "local" and run["number"] == selected["number"]), None)
-        if row is None or row["run_sha256"] != selected.get("sha256") or row["mode"] != current["record"]["mode"]:
+        if run_number is not None:
+            if row is None or (mode is not None and mode != row["mode"]):
+                raise ValueError(f"No local run {run_number} for {instance_id} in the requested mode")
+            selected["sha256"] = row["run_sha256"]
+        elif row is None or row["run_sha256"] != selected.get("sha256") or row["mode"] != current["record"]["mode"]:
             raise ValueError("Linked local run commitment is missing or inconsistent")
         report("Resolving retained raw engraving")
         run_path, payload, artifacts = read_generation_run(project, row)
         raw = artifacts.get("02-engraving-raw.png")
+        if "05-engraving-raw.png" in artifacts:
+            raise ValueError("This is a staged run; use 'engraving clean-engraving --from-run N --through transparency'")
         if raw is None:
             raise ValueError("Retained raw engraving 02-engraving-raw.png is unavailable; no inference fallback")
         mask = artifacts.get("mask.png") or artifacts.get("evidence-mask.png")
@@ -273,7 +389,7 @@ def reprocess_one(
         provider_run = json.loads(artifacts["provider-run.json"].read_text(encoding="utf-8"))
         reservation = store.reserve_generation_run(
             current["instance_id"], current["record"]["field"], current["record"]["label"],
-            "local", current["record"]["mode"],
+            "local", row["mode"],
         )
     work = store.registry.parent / ".resource-attempts" / reservation["token"]
     started = time.monotonic()
@@ -281,13 +397,15 @@ def reprocess_one(
         create_storage_directory(project, work, exclusive=True)
         final = work / "result.png"
         report("Alpha: reprocessing retained raw engraving")
-        alpha_stats = postprocess_file(raw, final, **config["alpha"])
+        alpha_stats = postprocess_file(raw, final, **config["alpha"], prepared_png=next((
+            artifacts[name] for name in ("engraving-input.png", "01-repair.png", "subject.png") if name in artifacts), None))
         with Image.open(mask) as opened:
             evidence_mask = opened.convert("L")
         evidence = {"mask": evidence_mask, "review": provider_run.get("evidence_review", {})}
         report("Validation: checking result")
         with Image.open(final) as opened:
             verdict = validate_result(opened.convert("RGBA"), evidence, alpha_stats, config)
+        _report_departure(verdict, alpha_stats)
         processing = {
             "operation": "alpha-reprocess", "created_at": _now(),
             "source_run": {**selected, "path": str(run_path.relative_to(project))},
@@ -338,82 +456,19 @@ def convert_batch(
     publish_selected: bool = False,
     expected_revision: int = 0,
     progress=None,
+    manifest_path=None,
+    resume=False,
+    max_hours=None,
+    min_free_gib=None,
+    staged=False,
 ) -> dict:
-    """Convert many silhouettes with one shared model instance.
+    """Execute a fixed, durable selection; resume never discovers new sources."""
+    from services.engraving_local_batch import execute_batch
 
-    *on_result* is called as ``on_result(index, total, source, run, error)``
-    after each item so callers can report progress without this module owning
-    any presentation.
-    """
-    from services.engraving_local_model import LocalEngravingModel
-
-    project_path = Path(project_path)
-    config = config or resolve_config()
-    total = len(sources)
-    from data.resource_storage import ResourceStore
-    ResourceStore(project_path, registry, approved=approved)
-    from services.resource_resolution import resolve_source_silhouette
-    for source_path in sources:
-        resolve_source_silhouette(project_path, source_path, registry=registry)
-
-    summary = {
-        "total": total,
-        "converted": 0,
-        "reused": 0,
-        "rejected": 0,
-        "needs_review": 0,
-        "failed": 0,
-        "runs": [],
-        "started_at": _now(),
-    }
-
-    if progress:
-        progress("Loading Qwen model")
-    model = LocalEngravingModel(project_path, config)
-    try:
-        for index, source in enumerate(sources, start=1):
-            if progress:
-                progress(f"Item {index}/{total}: {Path(source).parent.name}")
-            error = None
-            run = None
-            try:
-                run = convert_one(
-                    project_path,
-                    source,
-                    config=config,
-                    model=model,
-                    force=force,
-                    registry=registry,
-                    approved=approved,
-                    publish_selected=publish_selected,
-                    expected_revision=expected_revision,
-                    progress=progress,
-                )
-                if run.get("reused_cache"):
-                    summary["reused"] += 1
-                else:
-                    summary["converted"] += 1
-                status = run.get("status")
-                if status in summary:
-                    summary[status] += 1
-                summary["runs"].append(
-                    {
-                        "source_json": str(source),
-                        "status": status,
-                        "run_json": run.get("run_json"),
-                        "reused_cache": bool(run.get("reused_cache")),
-                    }
-                )
-            except Exception as exc:
-                error = exc
-                summary["failed"] += 1
-                summary["runs"].append(
-                    {"source_json": str(source), "status": "failed", "error": str(exc)}
-                )
-            if on_result:
-                on_result(index, total, source, run, error)
-    finally:
-        model.release()
-
-    summary["completed_at"] = _now()
-    return summary
+    return execute_batch(
+        project_path, sources, config=config, force=force, on_result=on_result,
+        registry=registry, approved=approved, publish_selected=publish_selected,
+        expected_revision=expected_revision, progress=progress,
+        manifest_path=manifest_path, resume=resume,
+        max_hours=max_hours, min_free_gib=min_free_gib, staged=staged,
+    )

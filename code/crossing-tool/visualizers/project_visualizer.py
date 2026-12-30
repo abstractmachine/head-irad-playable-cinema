@@ -249,6 +249,8 @@ _COLUMN_REASON_LABELS = {
     "engraving_index_missing": "NEEDS INDEX",
     "engraving_index_stale": "INDEX STALE",
     "engraving_index_error": "INDEX ERROR",
+    "cached_tier_error": "ACCESS ERROR",
+    "live_tier_error": "ACCESS ERROR",
     "vocabulary_index_stale": "INDEX STALE",
     "vocabulary_count_mismatch": "COUNT MISMATCH",
     "shot_type_stats_invalid": "STATS STALE",
@@ -1051,8 +1053,8 @@ class _ProjectColumnWidget(QWidget):
                 f"{self._count_background_style} color: {theme.TEXT_DIM}; {self._count_border_style}"
             )
             self._count_label.setText(
-                "NEEDS INDEX"
-                if column.reason == "illustration_index_missing"
+                "NEEDS INDEX" if column.reason == "illustration_index_missing"
+                else _column_status_label(column) if (column.reason or "").endswith("_error")
                 else "→ INDEX"
             )
         else:
@@ -1233,6 +1235,28 @@ class _ProjectColumnsWorker(QThread):
                 self.tier_ready.emit(self.generation, columns)
 
 
+class _ProjectIndexWorker(QThread):
+    progress = pyqtSignal(str, int, int)
+
+    def __init__(self, project_path: str, *, refresh: bool, parent=None) -> None:
+        super().__init__(parent)
+        self.project_path = project_path
+        self.refresh = refresh
+        self.states = ()
+        self.error = None
+
+    def run(self) -> None:
+        from services.stale_indexes import discover_index_states, refresh_stale_indexes
+
+        try:
+            if self.refresh:
+                self.states = refresh_stale_indexes(self.project_path, progress=self.progress.emit)
+            else:
+                self.states = discover_index_states(self.project_path)
+        except Exception as error:
+            self.error = f"{type(error).__name__}: {error}"
+
+
 # ---------------------------------------------------------------------------
 # Launcher button
 # ---------------------------------------------------------------------------
@@ -1296,6 +1320,9 @@ class ProjectVisualizer(WindowVisualizer):
         self._index_all_queue: list[tuple[str, str, str | None]] = []
         self._index_all_errors: list[str] = []
         self._index_all_active_label = ""
+        self._stale_index_worker: _ProjectIndexWorker | None = None
+        self._stale_index_recheck = False
+        self._close_after_index_check = False
 
         # visual sizing hint
         self.setMinimumSize(900, 560)
@@ -1318,7 +1345,19 @@ class ProjectVisualizer(WindowVisualizer):
         self._shown_as_project = True
         self._start_project_columns_load()
 
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if (
+            event.type() == QEvent.ActivationChange and self.isActiveWindow()
+            and getattr(self, "_shown_as_project", False)
+        ):
+            self._check_stale_indexes()
+
     def closeEvent(self, event) -> None:
+        if self._stale_index_worker is not None:
+            self._close_after_index_check = True
+            event.ignore()
+            return
         if self._backup_active:
             if self._backup_worker is not None:
                 self._backup_worker.cancel()
@@ -1838,14 +1877,29 @@ class ProjectVisualizer(WindowVisualizer):
         )
         buttons_layout.addWidget(self.index_statistics_btn, 1, 1)
 
+        self.index_stale_btn = QPushButton("Index Stale")
+        self.index_stale_btn.clicked.connect(self._on_index_stale)
+        self.index_stale_btn.setStyleSheet(theme.action_button_stylesheet())
+        self.index_stale_btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.index_stale_btn.setEnabled(False)
+        buttons_layout.addWidget(self.index_stale_btn, 2, 0)
+
         self.index_all_btn = QPushButton("Index All")
         self.index_all_btn.clicked.connect(self._on_index_all)
         self.index_all_btn.setStyleSheet(theme.action_button_stylesheet())
         self.index_all_btn.setSizePolicy(
             QSizePolicy.Expanding, QSizePolicy.Fixed,
         )
-        buttons_layout.addWidget(self.index_all_btn, 2, 0, 1, 2)
+        buttons_layout.addWidget(self.index_all_btn, 2, 1)
+        minimum = max(button.minimumSizeHint().width() for button in self._tools_buttons_widget.findChildren(QPushButton))
+        buttons_layout.setColumnMinimumWidth(0, minimum)
+        buttons_layout.setColumnMinimumWidth(1, minimum)
         sec.add_widget(self._tools_buttons_widget)
+        self._index_stale_progress = QLabel()
+        self._index_stale_progress.setTextFormat(Qt.PlainText)
+        self._index_stale_progress.setWordWrap(True)
+        sec.add_widget(self._index_stale_progress)
+        self._index_stale_progress.hide()
 
         self._tools_loading_bar = SweepBar(self)
         self._tools_loading_timer = QTimer(self)
@@ -1876,6 +1930,7 @@ class ProjectVisualizer(WindowVisualizer):
             self._illustration_proc is not None,
             self._index_all_proc is not None,
             bool(self._index_all_queue),
+            self._stale_index_worker is not None and self._stale_index_worker.refresh,
         ))
 
     def _begin_tools_indexing(self, active_button: QPushButton) -> None:
@@ -1884,6 +1939,7 @@ class ProjectVisualizer(WindowVisualizer):
             self.rebuild_vocabulary_btn,
             self.index_illustrations_btn,
             self.index_statistics_btn,
+            self.index_stale_btn,
             self.index_all_btn,
         ):
             button.setEnabled(False)
@@ -1899,6 +1955,8 @@ class ProjectVisualizer(WindowVisualizer):
         self.rebuild_vocabulary_btn.setText("Index Vocabulary")
         self.index_illustrations_btn.setText("Index Illustrations")
         self.index_statistics_btn.setText("Index Statistics")
+        self.index_stale_btn.setText("Index Stale")
+        self._index_stale_progress.hide()
         self.index_all_btn.setText("Index All")
         self.thumbnail_palettes_btn.setEnabled(True)
         self.rebuild_vocabulary_btn.setEnabled(True)
@@ -1906,6 +1964,77 @@ class ProjectVisualizer(WindowVisualizer):
         self.index_statistics_btn.setEnabled(True)
         self.index_all_btn.setEnabled(True)
         self.project_browse_btn.setEnabled(True)
+
+    def _check_stale_indexes(self, *, force: bool = False) -> None:
+        if self._tools_indexing():
+            return
+        if self._stale_index_worker is not None:
+            self._stale_index_recheck |= force
+            return
+        self.index_stale_btn.setEnabled(False)
+        self.index_stale_btn.setStyleSheet(theme.action_button_stylesheet())
+        project_path = self.path_edit.text().strip()
+        if not project_path:
+            self.index_stale_btn.setToolTip("No project selected.")
+            return
+        self.index_stale_btn.setToolTip("Checking index freshness...")
+        self._start_stale_index_worker(project_path, refresh=False)
+
+    def _on_index_stale(self) -> None:
+        if self._tools_indexing() or self._stale_index_worker is not None or not self.index_stale_btn.isEnabled():
+            return
+        self._begin_tools_indexing(self.index_stale_btn)
+        self._index_stale_progress.setText("Checking index freshness...")
+        self._index_stale_progress.show()
+        self._start_stale_index_worker(self.path_edit.text().strip(), refresh=True)
+
+    def _start_stale_index_worker(self, project_path: str, *, refresh: bool) -> None:
+        worker = _ProjectIndexWorker(project_path, refresh=refresh, parent=self)
+        self._stale_index_worker = worker
+        worker.progress.connect(self._on_stale_index_progress)
+        worker.finished.connect(self._on_stale_index_finished)
+        worker.start()
+
+    def _on_stale_index_progress(self, label: str, step: int, total: int) -> None:
+        self._index_stale_progress.setText(f"{step}/{total}: {label}")
+
+    def _on_stale_index_finished(self) -> None:
+        worker = self._stale_index_worker
+        self._stale_index_worker = None
+        worker.deleteLater()
+        if worker.refresh:
+            self._finish_tools_indexing()
+            if worker.error:
+                self._report_tools_failure("Index Stale failed", worker.error)
+            if not self._close_after_index_check:
+                self._start_project_columns_load(force=True, check_indexes=bool(worker.error))
+        if self._close_after_index_check:
+            self._close_after_index_check = False
+            self.close()
+            return
+        recheck = self._stale_index_recheck or worker.project_path != self.path_edit.text().strip()
+        self._stale_index_recheck = False
+        if self._tools_indexing() or (worker.refresh and worker.error):
+            return
+        if recheck:
+            self._check_stale_indexes()
+            return
+        stale = [state.label for state in worker.states if state.actionable]
+        blocked = [
+            f"{state.label} ({'blocked' if state.blocked else state.status})"
+            + (f": {state.detail}" if state.detail else "")
+            for state in worker.states if state.status != "ready" and not state.actionable
+        ]
+        sections = []
+        if stale:
+            sections.append("Needs indexing:\n" + "\n".join(stale))
+        if blocked:
+            sections.append("Not processed by Index Stale:\n" + "\n".join(blocked))
+        if worker.error:
+            sections.append(worker.error)
+        self.index_stale_btn.setToolTip("\n\n".join(sections) or "All indexes are current.")
+        self.index_stale_btn.setStyleSheet(theme.action_button_stylesheet(warning=bool(stale)))
+        self.index_stale_btn.setEnabled(bool(stale))
 
     def _report_tools_failure(self, title: str, detail: str) -> None:
         """Write indexing output to a log file and open it in the default viewer.
@@ -2019,6 +2148,8 @@ class ProjectVisualizer(WindowVisualizer):
 
         if error is not None:
             self._report_tools_failure("Thumbnail Palettes failed", error)
+            if self._shown_as_project:
+                self._check_stale_indexes(force=True)
             return
 
         self._start_project_columns_load(force=True)
@@ -2084,6 +2215,8 @@ class ProjectVisualizer(WindowVisualizer):
         if returncode != 0:
             detail = output_text or f"CLI exited with status {returncode}."
             self._report_tools_failure("Vocabulary rebuild failed", detail)
+            if self._shown_as_project:
+                self._check_stale_indexes(force=True)
             return
 
         self._start_project_columns_load(force=True)
@@ -2147,6 +2280,8 @@ class ProjectVisualizer(WindowVisualizer):
         if returncode != 0:
             detail = output_text or f"CLI exited with status {returncode}."
             self._report_tools_failure("Illustration indexing failed", detail)
+            if self._shown_as_project:
+                self._check_stale_indexes(force=True)
             return
 
         self._start_project_columns_load(force=True)
@@ -2272,6 +2407,8 @@ class ProjectVisualizer(WindowVisualizer):
 
         if error is not None:
             self._report_tools_failure("Indexing failed", error)
+            if self._shown_as_project:
+                self._check_stale_indexes(force=True)
             return
 
         self._start_project_columns_load(force=True)
@@ -2475,7 +2612,7 @@ class ProjectVisualizer(WindowVisualizer):
         for widget in self._project_column_widgets.values():
             widget._loading_bar.tick()
 
-    def _start_project_columns_load(self, *, force: bool = False) -> None:
+    def _start_project_columns_load(self, *, force: bool = False, check_indexes: bool = True) -> None:
         """(Re)start the background worker that fills in every column.
 
         Marks every column "loading" immediately (synchronous, GUI-thread —
@@ -2487,6 +2624,8 @@ class ProjectVisualizer(WindowVisualizer):
             return
         if not force and self._project_load_state != "not_started":
             return
+        if check_indexes:
+            self._check_stale_indexes(force=force)
 
         from services.corpus_stats import ProjectColumn
 
@@ -2532,7 +2671,7 @@ class ProjectVisualizer(WindowVisualizer):
         self,
         generation,
         tier,
-        _message,
+        message,
     ) -> None:
         if generation != self._project_load_generation:
             return
@@ -2545,6 +2684,7 @@ class ProjectVisualizer(WindowVisualizer):
                 id=col_id, title=widget.column.title, count=None,
                 datavis={"kind": "empty"}, state="unavailable",
                 reason=f"{tier}_tier_error",
+                message=message,
             ))
         if all(w.column.state != "loading" for w in self._project_column_widgets.values()):
             self._column_loading_timer.stop()

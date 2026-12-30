@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from tool.project_access import project_operation
+
 
 def load_mapping(project_path: str) -> dict:
     """Load the serialization mapping from <project>/preferences/data/mapping.yaml.
@@ -209,7 +211,7 @@ def serialize_annotation_item(item: dict, mapping: dict) -> str:
     """Serialize one annotation item to a single line of text.
 
     Each field value is stringified according to its type:
-    - str  → used as-is (stripped)
+    - str  → stripped; internal line breaks become spaces
     - list → joined with ", "
     - None / missing → skipped when skip_empty is True, otherwise ""
 
@@ -251,6 +253,7 @@ def serialize_annotation_item(item: dict, mapping: dict) -> str:
             if not value_str and skip_empty:
                 continue
 
+        value_str = " ".join(value_str.splitlines())
         if include_labels:
             parts.append(f"{field}: {value_str}")
         else:
@@ -656,6 +659,49 @@ def build_manifest(
 # Frame-embedding paths
 # ---------------------------------------------------------------------------
 
+@project_operation
+def annotation_index_states(project_path, media_type, *, registry=None, filename=None):
+    """Annotation-driven freshness from committed metadata, without scanning media files."""
+    import sqlite3
+    from contextlib import closing
+    from data.metadata import load_json_metadata
+    from data.resource_locations import project_file
+    from data.resource_storage import registry_lock
+
+    path = project_file(project_path, registry)
+    with registry_lock(project_path, path), closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        owner = db.execute("SELECT value FROM meta WHERE key='project'").fetchone()
+        if owner != (str(Path(project_path).resolve()),):
+            raise ValueError("Annotation registry project mismatch")
+        active = {record["media_id"]: record["filename"] for record in load_json_metadata(project_path, media_type)
+                  if record.get("media_id") and record.get("filename")}
+        rows = db.execute("""
+            WITH edits AS (
+                SELECT json_extract(details, '$.media_id') AS media_id,
+                    json_extract(details, '$.filename') AS filename,
+                    MAX(CASE WHEN json_type(details, '$.changed.".annotations.json"') IS NOT NULL
+                        THEN json_extract(details, '$.expected_revision') + 1 ELSE 0 END) AS source_rev,
+                    MAX(CASE WHEN json_type(details, '$.proposed.".annotations.txt"') IS NOT NULL
+                              AND json_type(details, '$.proposed.".annotations.npy"') IS NOT NULL
+                              AND json_type(details, '$.proposed.".annotations.manifest.json"') IS NOT NULL
+                        THEN json_extract(details, '$.expected_revision') + 1 ELSE 0 END) AS index_rev
+                FROM publication_operations
+                WHERE kind='annotation-collection' AND state IN ('committed','finished')
+                    AND json_extract(details, '$.media_type')=?
+                    AND (? IS NULL OR json_extract(details, '$.filename')=?)
+                GROUP BY 1, 2
+            )
+            SELECT a.media_id, a.filename, a.artifacts, coalesce(source_rev, 0), coalesce(index_rev, 0)
+            FROM annotation_layouts AS a LEFT JOIN edits USING (media_id, filename)
+            WHERE a.media_type=? AND (? IS NULL OR a.filename=?)
+            ORDER BY a.filename
+        """, (media_type, filename, filename, media_type, filename, filename)).fetchall()
+    required = {".annotations.txt", ".annotations.npy", ".annotations.manifest.json"}
+    return {name: ("missing" if not required <= json.loads(artifacts).keys()
+                   else "dirty" if source_rev > index_rev else "current")
+            for identity, name, artifacts, source_rev, index_rev in rows if active.get(identity) == name}
+
+
 def rebuild_annotation_index(project_path, filename, media_type, model_name, *, registry, approved=False,
                              expected_revision=None, expected_hashes=None, force=False, limit=None,
                              operation_id=None, interrupt=None):
@@ -693,7 +739,8 @@ def rebuild_annotation_index(project_path, filename, media_type, model_name, *, 
         raise ValueError("Registered annotation embeddings require the complete source row set")
     mapping_path = Path(project_path) / "preferences/data/mapping.yaml"
     manifest = load_manifest(project_path, filename, media_type, registry=registry)
-    if not force and manifest is not None and all(suffix in commitment["artifacts"] for suffix in (".annotations.txt", ".annotations.npy")):
+    if (not force and manifest is not None
+            and annotation_index_states(project_path, media_type, registry=registry, filename=filename).get(filename) == "current"):
         if (manifest["json"]["hash"] == hash_file(source) and manifest["mapping"]["hash"] == (hash_file(mapping_path) if mapping_path.exists() else None)
                 and manifest["npy"]["embed_model"] == model_name):
             resolve_annotation(project_path, filename, media_type, ".annotations.txt", registry=registry)
@@ -712,6 +759,7 @@ def rebuild_annotation_index(project_path, filename, media_type, model_name, *, 
     prepared = {".annotations.txt": ("\n".join(lines) + "\n").encode(), ".annotations.npy": output.getvalue()}
     manifest = build_manifest(project_path, filename, media_type, embed_model=model_name, registry=registry, prepared=prepared)
     manifest["mapping"]["hash"] = mapping_hash
+    manifest["source_collection_revision"] = expected_revision
     write_manifest(project_path, filename, media_type, manifest, registry=registry, approved=approved,
                    expected_revision=expected_revision, expected_hashes=expected_hashes, artifacts=prepared,
                    operation_id=operation_id, interrupt=interrupt)

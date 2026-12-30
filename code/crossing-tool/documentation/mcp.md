@@ -6,6 +6,28 @@
 
 ## Tool reference
 
+### Bot proposals for engraving
+
+An agent can call `propose_engraving_sources` with up to 100 explicit entries,
+each containing a registered `instance_id` and a short `reason`. First inspect
+the actual cut-out and exact frame using `get_silhouette_reference_packet`;
+scores and labels alone do not establish a representative source. The tool
+validates active registered silhouettes and writes a proposal JSON under
+`outputs/review/engraving-proposals/`. It does not mark or approve anything.
+
+In Illustration, choose **Review bot proposals**, open that file, inspect the
+cut-outs and stored frame images, uncheck unsuitable entries, then choose
+**Apply**. Checked items are marked through the existing human selection
+operation; unchecked items do not remove existing marks. The visualizer
+reports partial failures. If a source changed after the proposal, review is
+refused and a fresh proposal is required. The stored frame preview is not
+guaranteed to be the exact extraction frame; inspect the shot when needed.
+Applying marks does not generate engravings.
+
+```json
+{ "candidates": [{ "instance_id": "tmdb_123@f000001-f000030#0001", "reason": "The frame and cut-out show a recognizable, sufficiently clear subject." }] }
+```
+
 **Access policy**
 - All tools may read freely from `data/`, `media/`, and `preferences/`.
 - Generation tools write only to `outputs/` subdirectories.
@@ -22,6 +44,13 @@ Omitting it preserves legacy defaults; tools never adopt a registry, infer a lay
 upgrade a schema, or rebuild indexes automatically. Missing or changed committed
 artifacts and incompatible cached annotation contexts are reported explicitly.
 Indexed silhouette tools use their indexed committed resource references instead.
+
+Silhouette discovery and reference packets require a ready active Illustration
+index. An inaccessible index returns its diagnostic and a null physical count,
+not an empty catalogue. Archive statistics retain independent metadata and
+shotlist counts when the registry is blocked, but report annotation counts as
+null with the registry diagnostic. On an enrolled project those annotation
+counts use the canonical registry by default.
 
 This does not authorize production media-first activation. Registered annotation,
 frame, review, and lifecycle mutations remain controlled CLI/service operations or

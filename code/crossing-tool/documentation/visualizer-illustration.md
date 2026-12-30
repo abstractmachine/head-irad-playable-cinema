@@ -130,6 +130,16 @@ are unchanged. Unmarking does not delete or deactivate the silhouette.
 In **Engravings**, use **Select** / **Deselect** for Selected / Unselected state;
 it uses the same persisted field and is independent of publication and human review.
 
+**Review bot proposals** opens a proposal created by the MCP tool
+`propose_engraving_sources`. Select each row to view its cut-out and, when
+available, its stored frame image. Uncheck unsuitable entries and choose
+**Apply** to mark the remaining sources using the same canonical operation as
+**Mark**. Unchecked entries do not remove any existing marks. The stored frame
+preview may not be the exact extraction frame: cancel and inspect the shot in
+Shotlist when necessary, then reopen the proposal. A changed source invalidates
+its proposal; ask the agent to propose it again. Applying the review does not
+generate or publish an engraving.
+
 **Engrave** generates the current silhouette with local Qwen and explicitly
 links a successful derived result. Its state becomes **Linked** once generated;
 **Derived** opens the linked engraving(s). **Generate Marked** uses local Qwen for the active

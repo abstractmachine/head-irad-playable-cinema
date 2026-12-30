@@ -65,13 +65,12 @@ def _resolve_film(
     *,
     expected_filename: str = "",
 ) -> dict[str, Any]:
-    from data.media_id import compute_media_id
     from data.metadata import get_metadata
 
     matches = [
         entry
         for entry in get_metadata(str(project_path), media_type=media_type)
-        if compute_media_id(entry, media_type) == media_id
+        if entry.get("media_id") == media_id
     ]
     if expected_filename:
         matches = [
@@ -106,6 +105,8 @@ def _record_png_path(
 ) -> Path:
     record_path = Path(record["path"]).resolve()
     png_name = str(record.get("png") or "")
+    if record.get("instance_id") and record.get("output_png"):
+        png_name = Path(record["output_png"]).name
     if not png_name:
         raise SilhouetteReferenceError(
             "SILHOUETTE_MISSING",
@@ -139,7 +140,7 @@ def _record_png_path(
     return png_path
 
 
-def _candidate_summary(project_path: str | Path, record: dict[str, Any]) -> dict[str, Any]:
+def _candidate_summary(project_path: str | Path, record: dict[str, Any], silhouette_path: Path) -> dict[str, Any]:
     path = Path(record["path"])
     return {
         "candidate_id": _project_relative(project_path, path),
@@ -153,9 +154,7 @@ def _candidate_summary(project_path: str | Path, record: dict[str, Any]) -> dict
         "bbox": record.get("bbox"),
         "score": record.get("confidence"),
         "mask_area": record.get("mask_area"),
-        "silhouette_path": _project_relative(
-            project_path, Path(record["path"]).parent / str(record.get("png") or ""),
-        ),
+        "silhouette_path": _project_relative(project_path, silhouette_path),
     }
 
 
@@ -246,12 +245,10 @@ def _resolve_shot(
     )
 
 
-def _video_path(project_path: str | Path, filename: str) -> Path:
-    from generators.mosaic import _find_video_path
-
-    video_path = _find_video_path(str(project_path), Path(filename).stem)
-    root = (Path(project_path) / "media" / "videos").resolve()
-    if video_path is None or not video_path.is_file():
+def _video_path(project_path: str | Path, filename: str, media_type: str) -> Path:
+    root = (Path(project_path) / "media" / "videos" / media_type).resolve()
+    video_path = root / filename
+    if not video_path.is_file():
         raise SilhouetteReferenceError(
             "SOURCE_VIDEO_MISSING",
             "FILM_RESOLUTION",
@@ -421,7 +418,7 @@ def retrieve_silhouette_reference_packet(
         )
 
     filename = str(film.get("filename") or "")
-    video_path = _video_path(project_path, filename)
+    video_path = _video_path(project_path, filename, media_type)
     from generators.mosaic import extract_frame_pil
     from services.frame_match import _get_video_fps
 
@@ -514,7 +511,7 @@ def retrieve_silhouette_reference_packet(
             "Canonical context produced fewer than two distinct in-shot frames."
         )
 
-    candidate = _candidate_summary(project_path, record)
+    candidate = _candidate_summary(project_path, record, silhouette_path)
     candidate.update({
         "scope": f"{media_type}-{media_id}",
         "film_title": film.get("title"),

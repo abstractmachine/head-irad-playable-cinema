@@ -365,16 +365,25 @@ def load_thumbnail_palette(
     project_path: str,
     media_id: str,
     media_type: str,
+    *,
+    strict: bool = False,
 ) -> dict | None:
     """Load one cached thumbnail palette, or return ``None`` if unavailable."""
     path = get_thumbnail_palette_path(project_path, media_id, media_type)
-    if not path.exists():
-        return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data if data.get("source") == "thumbnail" else None
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         return None
+    except (OSError, json.JSONDecodeError):
+        if strict:
+            raise
+        return None
+    if strict and (
+        not isinstance(data, dict) or data.get("source") != "thumbnail"
+        or not isinstance(data.get("source_image", {}), dict)
+    ):
+        raise ValueError(f"Invalid thumbnail palette: {path}")
+    return data if data.get("source") == "thumbnail" else None
 
 
 def save_thumbnail_palette(

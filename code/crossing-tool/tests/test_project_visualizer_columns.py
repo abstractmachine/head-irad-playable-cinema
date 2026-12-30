@@ -1075,15 +1075,19 @@ def test_project_tools_section_contains_scoped_actions_and_index_all(tmp_path,
         assert window.index_illustrations_btn.text() == "Index Illustrations"
         assert window.index_illustrations_btn.isEnabled()
         assert window.index_statistics_btn.text() == "Index Statistics"
+        assert window.index_stale_btn.text() == "Index Stale"
+        assert not window.index_stale_btn.isEnabled()
         assert window.index_all_btn.text() == "Index All"
         assert window.index_all_btn.isEnabled()
         buttons_layout = window._tools_buttons_widget.layout()
-        assert buttons_layout.count() == 5
+        assert buttons_layout.count() == 6
         assert buttons_layout.itemAtPosition(0, 0).widget() is window.thumbnail_palettes_btn
         assert buttons_layout.itemAtPosition(0, 1).widget() is window.rebuild_vocabulary_btn
         assert buttons_layout.itemAtPosition(1, 0).widget() is window.index_illustrations_btn
         assert buttons_layout.itemAtPosition(1, 1).widget() is window.index_statistics_btn
-        assert buttons_layout.itemAtPosition(2, 0).widget() is window.index_all_btn
+        assert buttons_layout.itemAtPosition(2, 0).widget() is window.index_stale_btn
+        assert buttons_layout.itemAtPosition(2, 1).widget() is window.index_all_btn
+        assert buttons_layout.columnMinimumWidth(0) == buttons_layout.columnMinimumWidth(1)
         assert buttons_layout.columnStretch(0) == buttons_layout.columnStretch(1) == 1
         assert not window._thumbnail_palette_poll_timer.isActive()
         assert not window._vocabulary_poll_timer.isActive()
@@ -4341,6 +4345,8 @@ def test_project_visualizer_cached_failure_settles_tier_and_preserves_live_resul
             assert widgets[col_id].column.count is None
             assert widgets[col_id].column.state == "unavailable"
             assert widgets[col_id].column.reason == "cached_tier_error"
+            assert widgets[col_id]._count_label.text() == "ACCESS ERROR"
+            assert widgets[col_id]._count_label.toolTip() == "ValueError: cached failed"
         assert window._project_load_state == "loaded"
         assert not window._column_loading_timer.isActive()
         assert all(

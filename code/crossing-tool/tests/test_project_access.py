@@ -343,6 +343,82 @@ def canonical_project(canonical_control):
     return canonical_control
 
 
+@pytest.mark.parametrize("publication_pending", [False, True])
+def test_explicit_registry_recovery_rolls_back_sqlite_without_resuming_publication(
+    tmp_path, monkeypatch, capsys, publication_pending,
+):
+    import cli
+    from data.resource_storage import RegistryRollbackRequired, ResourceStore, registry_lock
+    from tool import prefs
+
+    access.enroll(tmp_path, approved=True)
+    registry = access.canonical_registry(tmp_path)
+    with ResourceStore(tmp_path, registry, approved=True).transaction() as db:
+        db.execute("CREATE TABLE rollback_fixture(payload)")
+        db.executemany("INSERT INTO rollback_fixture VALUES(zeroblob(4096))", [()] * 120)
+        if publication_pending:
+            db.execute("INSERT INTO publication_operations VALUES('pending',NULL,'annotation-collection','','installing','{}')")
+
+    subprocess.run([sys.executable, "-c", """
+import os
+import sqlite3
+import sys
+db = sqlite3.connect(sys.argv[1])
+db.execute('PRAGMA cache_size=5')
+db.execute('UPDATE rollback_fixture SET payload=randomblob(4096)')
+os._exit(0)
+""", str(registry)], check=True, timeout=10)
+    journal = registry.with_name(registry.name + "-journal")
+    assert journal.is_file()
+    with pytest.raises(RegistryRollbackRequired, match="crossing tool recover-registry"):
+        access.canonical_registry(tmp_path)
+    from mcp_server import mcp_server as server
+    from services.corpus_stats import get_live_project_columns
+
+    monkeypatch.setenv("CROSSING_PROJECT", str(tmp_path))
+    for media in ("movie", "gameplay"):
+        for action in (server.list_silhouette_candidates, server.summarize_silhouette_catalog,
+                       server.rank_silhouette_candidates):
+            error = json.loads(action("hat", media_type=media))["error"]
+            assert error["code"] == "ILLUSTRATION_INDEX_NOT_READY"
+            assert error["details"]["physical_record_count"] is None
+            assert "recover-registry" in error["message"]
+        stats = json.loads(server.get_archive_stats(media))
+        assert stats["silhouette_physical_index_records"] is None
+        assert stats["annotated_shots"] is None
+        assert "recover-registry" in stats["silhouette_index_error"]
+        packet = server.get_silhouette_reference_packet(
+            "tmdb_1", "tmdb_1@f000010-f000020", 12, "hat", "objects", media_type=media,
+        )
+        assert len(packet) == 1
+        error = json.loads(packet[0])["error"]
+        assert error["code"] == "ILLUSTRATION_INDEX_NOT_READY"
+        assert "recover-registry" in error["message"]
+    columns = {column.id: column for column in get_live_project_columns(str(tmp_path))}
+    assert columns["silhouettes"].count is None
+    assert "recover-registry" in columns["silhouettes"].message
+    with pytest.raises(ValueError, match="approval required"):
+        access.recover_registry(tmp_path)
+    assert journal.is_file()
+
+    parser = cli.build_parser(read_preferences=False)
+    args = parser.parse_args(["tool", "recover-registry", "--approved-resource-edit"])
+    monkeypatch.setattr(prefs, "get", lambda key, default=None: str(tmp_path) if key == "path" else default)
+    if publication_pending:
+        with pytest.raises(SystemExit, match="Explicit publication recovery required"):
+            args.func(args)
+    else:
+        args.func(args)
+        assert "SQLite registry rollback completed." in capsys.readouterr().out
+        args.func(args)
+        assert "No SQLite registry rollback needed." in capsys.readouterr().out
+    assert not journal.exists()
+    with registry_lock(tmp_path, registry, exclusive=True), ResourceStore(tmp_path, registry, approved=True).transaction() as db:
+        assert db.execute("SELECT COUNT(*) FROM rollback_fixture WHERE payload=zeroblob(4096)").fetchone()[0] == 120
+        if publication_pending:
+            assert db.execute("SELECT state FROM publication_operations WHERE operation_id='pending'").fetchone()[0] == "installing"
+
+
 def _forbid_migration_imports(monkeypatch):
     original = builtins.__import__
     forbidden = {

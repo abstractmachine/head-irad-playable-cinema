@@ -611,6 +611,114 @@ constructive hatching; B05 loses unwanted blue but not its patterned graphic
 treatment. No winning condition is selected. No reconstruction, production
 default changes, resource linking, index rebuild, E7/E8 work or automatic commit.
 
+### Bounded unlinked pilot — durable selection and restart (2026-12-23)
+
+Implemented explicit local batch manifests under `outputs/`, freezing ordered
+canonical identities, mode, configuration, input/prompt provenance and selected
+model/implementation hashes. Resume authenticates recorded immutable artifacts,
+skips completed needs-review/rejected runs and retries only failed/incomplete
+items with new ordinals. Prepared retention uses existing registry recovery;
+owned interrupted reservations are abandoned, never recycled. Removed the
+existence-only cache branch after fresh reservation: it did not provide safe
+completed unlinked reuse. Atomic attempt/stage/error/timing records now survive
+partial failure and cover early startup. No second resource registry or changed
+publication semantics. See [pilot/restart commands](commands.md#bounded-local-pilots-and-restart).
+
+Cheap explicit preflight reports host CUDA, local model/config and free storage
+without loading weights. Execution separately hashes selected components once
+per invocation. Existing Discord delivery is recorded and failure surfaced,
+including requested startup-failure notification; transport errors redact
+webhook-sensitive details. Review JSON connects source/frame, canonical result,
+run identity, automatic findings and pending human decisions.
+
+Verification: **22 focused batch/readiness tests passed**, plus **86 existing
+engraving tests and 23 subtests**. The broader related run passed 424 tests and
+23 subtests with two unrelated failures (retired extraction identity expectation,
+Mosaic worker-start expectation), reproduced from unchanged HEAD test cases.
+Syntax/whitespace checks passed. Temporary projects and fake models cover
+interruption/recovery, retry, partial/early failures, changed artifacts/prompts/
+model/config, publication preservation, preflight and notification failures.
+
+Actual host CUDA was available on the RTX PRO 4500 Blackwell; approximately
+36 GB free (98% filesystem usage). A fixed four-item, default two-stage **unlinked**
+pilot completed in **1709.54 seconds**, zero execution failures/retries and
+**four automatic rejections**. Repair took 254–273 seconds/item and engraving
+158–160 seconds/item; peak allocated VRAM 21.78 GiB. One boot failed silhouette
+agreement; the lantern, clock and second boot exceeded disconnected-ink counts.
+An actual resume authenticated **reused=4, converted=0** in 19.62 seconds without
+inference or new attempts. Discord completion delivery verified.
+
+Manifest, execution/resume logs, contextual review sheet, verification and report:
+`outputs/engravings/pilots/pilot-20261223/`. All eight prior/new selected runs
+authenticate; 1552 E4–E8 file hashes and four selected publication rows remain
+unchanged. All human decisions remain pending. No links, selections, Book
+references, defaults, indexes or E4–E8 artifacts changed. No larger campaign or
+automatic commit; artistic production readiness is **not** established.
+
+### E9 — Flowing-line recipe in the maintained local workflow
+
+**Implemented; two-object check complete; artistic review pending. Nothing linked.**
+The accepted boot-lace experiment differed from the maintained path in five ways:
+a style reference as Picture 2, a separate engraving canvas, a source-frame crop,
+engrave-stage templates and object-specific wording. These are now optional
+`--config` keys; defaults are unchanged. Added exact `--instance-id` batches,
+`--preparation-run`, `reprocess --run-number` and per-item review sheets. See
+[recipe workflow](commands.md#recipe-workflow-film-evidence-to-flowing-line-engraving).
+
+The CLI reproduced the accepted boot raw and finished images pixel for pixel. A
+wear instruction recovered part of the fraying but invented marks on the toe tip.
+A saddle kept its form and tooling; general wording that named cracks caused
+invented cracks, and was corrected at preparation stage only. Report:
+`outputs/engravings/pilots/workflow-check-20261223/report.md` in the project.
+
+Operator decision: boot run 8 is the reference; hidden structure is completed, not
+omitted. Added a canvas margin for completion, refitting before engraving,
+`--instance-file`, `--max-hours`, `--min-free-gib`, safe stops and an HTML review
+index with completed areas marked. Real three-object checks (boot, saddle, horse)
+finished without failures. The boot has a full sole, heel and modest fraying. Open:
+the saddle's tooling is still smoothed away in engraving; the horse gained a ground
+shadow, addressed by animal-only wording in `flowing-line-v5.json` that has **not**
+been tested with real inference; enclosed openings stay opaque; one seed.
+The long batch is run by the operator and has not been started. Status:
+`outputs/engravings/batches/overnight-v5/status.md` in the project.
+
+### E10 — Corrections from the 51-object review
+
+**Implemented; one real diagnostic (horse); the 51-object rerun is the operator's and has not been started.**
+The v5 batch finished 51 of 59. Black masses and most ground shadows appeared in the
+engraving step; some darkness and small shadows came from the preparation. Two
+lanterns took the shape of the style reference. Added optional `shadow_lift`, `ink_levels`, `clip_to_object`,
+canvas-edge and backdrop cleanup, and `flowing-line-v6.json`. The horse lost its
+ground shadow, tint and solid blacks, but its average darkness did not fall. Gun and
+machine wording is untested. An accordion engraved from its old preparation, with the
+operator's chosen target as reference, stayed too dark and gained an invented strip;
+a new evenly lit preparation is the next thing to test
+(`outputs/engravings/batches/accordion-target-20261224/report.md`). That new
+preparation was tried and stayed glossy. A non-generative matte preview and
+`repair.preparation_images` now exist; its one engraving awaits operator review
+(`outputs/engravings/batches/accordion-matte-20261224/report.md`). Report: `outputs/engravings/batches/overnight-v6/report.md`.
+
+### E11 — Staged local engraving workflow
+
+Extract now retains bounded same-shot and adjacent-shot frame evidence and the
+review page displays it. Only configured same-shot views can enter model
+reconstruction; the actual ordered model inputs are recorded. Segment retains
+a reference-guided mask proposal for review without applying it. This proposal
+is not a solved general shadow-removal method: the boot test retains shadow,
+and reference shape drift can erase real parts. The ordinary mask is unchanged.
+
+**Implemented and CPU-tested; no staged run has used the real model yet.**
+Extract, Reconstruct, Clean Reconstruction, Reference, Engrave, Clean Engraving, Segment
+and Create Transparency run separately or as a range, each into a new unlinked run
+(`services/engraving_local_workflow.py`). `batch --staged` resumes after the last
+finished stage. `engraving review` shows all stages of a run and records decisions.
+Replaying the non-model stages on 54 retained runs gave identical References and
+visibly identical results. Accordion local run 13 stays the comparison control.
+
+Open quality work: projected shadows in a reconstruction, shadows touching the object,
+enclosed openings, and reflections in the Reference are still found by eye and corrected
+by hand. See the [staged workflow](commands.md#staged-workflow-inspect-and-rerun-each-stage).
+
 ### E7 — Constructive engraving and historical visual conditioning
 
 **Phase 1 complete; final E7-S/E7-H references await artistic approval. No GPU execution.**

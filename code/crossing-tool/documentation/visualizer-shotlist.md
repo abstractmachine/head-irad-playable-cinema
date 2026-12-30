@@ -52,6 +52,18 @@ A fixed-width right-side panel built from collapsible sections:
 | `text` | On-screen text |
 
 Fields shown in bold have a value. Fields shown in muted text are empty.
+Double-click a field value to edit it in place. The editor keeps the cell's
+monospaced wrapping and yellow background, and accepts multiline paste.
+Press Enter to commit the field edit or Escape to cancel. A field commit (or
+Ctrl+S in JSON mode) authorizes only that annotation update; it does not
+authorize background annotation or removal. Other fields are preserved. If the
+loaded annotations were changed elsewhere, reopen the film before retrying.
+
+The Annotation panel shows whether the film's text and embedding index needs
+updating. You can save several edits and then choose **Index Film** or **Index
+Dirty Films**. The latter updates dirty and missing indexes for the current
+media type. Both run in the background, using the configured embedding model;
+neither rebuilds vocabulary, statistics, Illustration, or frame embeddings.
 
 **Playback** — Play/Pause, Continue, Loop, and Gremlins controls.
 

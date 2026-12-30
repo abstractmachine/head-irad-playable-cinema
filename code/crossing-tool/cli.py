@@ -2769,6 +2769,16 @@ def cmd_tool(args):
         cmd_model(args)
     elif sub == "default":
         cmd_tool_default(args)
+    elif sub == "recover-registry":
+        from sqlite3 import Error as SQLiteError
+        from tool.project_access import recover_registry
+
+        _require_path()
+        try:
+            recovered = recover_registry(prefs.get("path"), approved=args.approved_resource_edit)
+        except (ValueError, OSError, SQLiteError) as exc:
+            sys.exit(f"Registry recovery stopped: {exc}")
+        print("SQLite registry rollback completed." if recovered else "No SQLite registry rollback needed.")
 
 
 def cmd_tool_default(args):
@@ -4594,6 +4604,8 @@ def _update_one_film(
         from data.resource_storage import ResourceStore
         ResourceStore(project_path, registry, approved=approved)
         commitment = annotation_commitment(project_path, filename, media_type, registry)
+        if commitment is None:
+            raise ValueError(f"No committed annotations for {filename}")
         result = rebuild_annotation_index(project_path, filename, media_type, model_name, registry=registry, approved=approved,
                                           expected_revision=commitment["revision"], expected_hashes=commitment["artifacts"], force=force, limit=limit)
         print(f"{filename}: {result['status']} revision={result['commitment']['revision']}")
@@ -4888,6 +4900,7 @@ def _audit_one_film(
 def _index_update(args):
     """Reconcile .txt, .npy, and manifest for one film or all films."""
     from data.shotlist import resolve_filename
+    from tool.project_access import canonical_registry
 
     project_path = prefs.get("path")
     media_type = normalize_media_type(getattr(args, "media", "movie"))
@@ -4907,14 +4920,33 @@ def _index_update(args):
     limit = getattr(args, "limit", None)
     notify_each = getattr(args, "notify_items", False)
     notify = getattr(args, "notify", False) or notify_each
-    registry = getattr(args, "resource_registry", None)
+    registry = getattr(args, "resource_registry", None) or canonical_registry(project_path)
+    dirty_only = getattr(args, "dirty", False)
+    show_state = getattr(args, "state", False)
+    if dirty_only or show_state:
+        from data.index import annotation_index_states
+        if registry is None:
+            sys.exit("Annotation index state requires a canonical registry")
+        try:
+            filename = resolve_filename(project_path, tmdb, query_str, media_type) if tmdb or query_str else None
+            states = annotation_index_states(project_path, media_type, registry=registry, filename=filename)
+        except (ValueError, OSError) as exc:
+            sys.exit(str(exc))
+        if show_state:
+            print(json.dumps(states, indent=2, ensure_ascii=False))
+            return
     context = {"registry": registry, "approved": getattr(args, "approved_resource_edit", False)} if registry is not None else {}
     if registry is not None:
         from data.resource_storage import ResourceStore
         ResourceStore(project_path, registry, approved=context["approved"])
 
-    if do_all:
-        if registry is not None:
+    if do_all or dirty_only:
+        if dirty_only:
+            filenames = [name for name, state in states.items() if state != "current"]
+            if not filenames:
+                print("No dirty or missing film annotation indexes.")
+                return
+        elif registry is not None:
             from data.resource_locations import annotation_collections
             filenames = [record["filename"] for record, collection in annotation_collections(project_path, media_type, registry=registry)]
         else:
@@ -4924,11 +4956,15 @@ def _index_update(args):
             sys.exit(1)
         counts = {"ok": 0, "skip": 0, "error": 0}
         for fn in filenames:
-            result = _update_one_film(
-                project_path, fn, media_type, model_name,
-                force=force, verbose=verbose, limit=limit,
-                **context,
-            )
+            try:
+                result = _update_one_film(
+                    project_path, fn, media_type, model_name,
+                    force=force, verbose=verbose, limit=limit,
+                    **context,
+                )
+            except (ValueError, OSError) as exc:
+                print(f"✗ {fn}: {exc}", file=sys.stderr)
+                result = "error"
             counts[result] = counts.get(result, 0) + 1
             if notify_each:
                 from services.notify import discord_notify
@@ -4950,17 +4986,19 @@ def _index_update(args):
         if notify:
             from services.notify import discord_notify
             discord_notify(f"index process complete ({media_type})\n{summary}", project_path)
+        if counts["error"]:
+            sys.exit(1)
     else:
         try:
             filename = resolve_filename(project_path, tmdb, query_str, media_type)
-        except ValueError as exc:
+            result = _update_one_film(
+                project_path, filename, media_type, model_name,
+                force=force, verbose=verbose, limit=limit,
+                **context,
+            )
+        except (ValueError, OSError) as exc:
             print(f"✗ {exc}", file=sys.stderr)
             sys.exit(1)
-        result = _update_one_film(
-            project_path, filename, media_type, model_name,
-            force=force, verbose=verbose, limit=limit,
-            **context,
-        )
         if notify:
             from services.notify import discord_notify
             stem = Path(filename).stem
@@ -7105,7 +7143,12 @@ def cmd_engraving(args):
     elif sub == "inspect":
         _engraving_inspect(args)
     elif sub == "review":
-        _engraving_review(args)
+        if args.source:
+            _engraving_review(args)
+        else:
+            _engraving_stage_review(args)
+    elif sub in _engraving_stage_names():
+        _engraving_stage(args)
     elif sub == "remove":
         _engraving_remove(args)
     elif sub == "doctor":
@@ -7287,10 +7330,21 @@ def _engraving_batch(args):
         sys.exit(1)
 
 
-def _local_engraving_config(args):
-    """Resolve the local converter config from --config plus CLI overrides."""
-    from services.engraving_local_config import EngravingConfigError, resolve_config
+def _engraving_stage_names():
+    from services.engraving_local_workflow import NAMES
 
+    return NAMES
+
+
+def _project_input_path(value):
+    """Return *value*, also accepting a project-relative path: the launcher changes directory."""
+    if value and not Path(value).is_absolute() and not Path(value).is_file():
+        return Path(prefs.get("path")) / value
+    return value
+
+
+def _local_engraving_overrides(args):
+    """Return only the settings given explicitly on the command line."""
     overrides: dict = {}
     evidence = getattr(args, "evidence", None)
     if evidence is not None:
@@ -7309,10 +7363,76 @@ def _local_engraving_config(args):
     seed = getattr(args, "seed", None)
     if seed is not None:
         overrides.setdefault("run", {})["seed"] = seed
+    lift = getattr(args, "shadow_lift", None)
+    if lift:
+        overrides.setdefault("engrave", {})["shadow_lift"] = {"floor": int(lift[0]), "gamma": lift[1]}
+    context = getattr(args, 'context_frame', None)
+    if context is not None:
+        overrides.setdefault('evidence', {}).update(context_frame_numbers=context, max_context_frames=len(context))
+    return overrides
+
+
+def _local_engraving_config(args):
+    """Resolve the local converter config from --config plus CLI overrides."""
+    from services.engraving_local_config import EngravingConfigError, resolve_config
 
     try:
-        return resolve_config(getattr(args, "config", None), overrides)
+        return resolve_config(_project_input_path(getattr(args, "config", None)), _local_engraving_overrides(args))
     except EngravingConfigError as exc:
+        print(f"✗ {exc}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _engraving_stage(args):
+    """Run one stage, or a range of stages, into a new unlinked run."""
+    _require_path()
+    from services.engraving_local_evidence import EvidenceError
+    from services.engraving_local_model import ModelNotAvailableError
+    from services.engraving_local_pipeline import EngravingRunError
+    from services.engraving_local_workflow import OUTPUT, STAGES, run_stages
+
+    config = _local_engraving_config(args) if args.config or args.engraving_subcommand == "extract" else None
+    try:
+        run = run_stages(
+            prefs.get("path"), args.instance_id, first=args.engraving_subcommand, last=args.through,
+            from_run=getattr(args, "from_run", None), config=config,
+            overrides=None if config else _local_engraving_overrides(args),
+            image=_project_input_path(getattr(args, "image", None)), note=getattr(args, "note", None),
+            registry=args.resource_registry, approved=args.approved_resource_edit,
+            progress=(lambda message: print(message, flush=True)) if args.verbose else None,
+        )
+    except (EngravingRunError, EvidenceError, ModelNotAvailableError, ValueError, OSError) as exc:
+        print(f"✗ {exc}", file=sys.stderr)
+        sys.exit(1)
+    number = run["generation_run"]["number"]
+    print(f"✓ Kept as local run {number} (unlinked): {STAGES[run['completed_through']]} done, status {run['status']}")
+    for stage in run["requested_stages"]:
+        print(f"  {STAGES[stage]}: {run['outputs'][stage]}")
+    for failure in (run.get("validation") or {}).get("automatic_failures", []):
+        print(f"  ✗ automatic check: {failure}")
+    print(f"  Inspect: crossing engraving review --instance-id '{args.instance_id}' --run-number {number}")
+    remaining = list(OUTPUT)[list(OUTPUT).index(run["completed_through"]) + 1:]
+    if remaining:
+        print(f"  Next:    crossing engraving {remaining[0]} --instance-id '{args.instance_id}' --from-run {number}")
+
+
+def _engraving_stage_review(args):
+    """Render stage-by-stage review pages and optionally record a decision."""
+    _require_path()
+    from services import engraving_local_review as review
+    from services.engraving_local_workflow import load_run
+
+    project = prefs.get("path")
+    try:
+        if args.manifest:
+            print(f"✓ Review index: {review.render_review(_project_input_path(args.manifest))[-1]}")
+            return
+        loaded = load_run(project, args.instance_id, args.run_number, registry=args.resource_registry)
+        if args.state:
+            print(f"✓ Recorded {args.state} for local run {args.run_number} (no link changed): "
+                  f"{review.record_decision(project, loaded, args.instance_id, args.state, args.note)}")
+        print(f"✓ Review page: {review.render_run_review(project, loaded, args.instance_id)}")
+    except (ValueError, KeyError, OSError) as exc:
         print(f"✗ {exc}", file=sys.stderr)
         sys.exit(1)
 
@@ -7396,6 +7516,12 @@ def _engraving_local_generate(args):
     _require_path()
     project_path = prefs.get("path")
     config = _local_engraving_config(args)
+    if getattr(args, "preparation_run", None) is not None:
+        from services.resource_resolution import resolve_source_silhouette
+        from tool.project_access import canonical_registry
+        registry = getattr(args, "resource_registry", None) or canonical_registry(project_path)
+        source = resolve_source_silhouette(project_path, args.source, registry=registry)
+        config["repair"].setdefault("reuse_runs", {})[source["instance_id"]] = args.preparation_run
 
     from services.engraving_local_evidence import EvidenceError
     from services.engraving_local_model import ModelNotAvailableError
@@ -7432,7 +7558,7 @@ def _engraving_reprocess(args):
     try:
         run = reprocess_one(
             prefs.get("path"), args.source, instance_id=args.instance_id, mode=args.mode,
-            config=_local_engraving_config(args),
+            config=_local_engraving_config(args), run_number=args.run_number,
             progress=(lambda message: print(message, flush=True)) if args.verbose else None,
             **_registered_generation_context(args),
         )
@@ -7445,21 +7571,109 @@ def _engraving_reprocess(args):
 
 
 def _engraving_local_batch(args):
+    """Report startup failures and notification delivery as well as normal completion."""
+    from uuid import uuid4
+    from services.engraving_local_batch import notify_batch
+
+    _require_path()
+    project = prefs.get("path")
+    manifest = getattr(args, "resume", None) or getattr(args, "manifest", None)
+    if not manifest:
+        manifest = str(Path(project) / "outputs/engravings/batches" / uuid4().hex / "manifest.json")
+    args.manifest = manifest
+    summary = None
+
+    def review_sheets():
+        from services.engraving_local_review import render_review
+        path = Path(manifest) if Path(manifest).is_absolute() else Path(project) / manifest
+        if not path.is_file():
+            return None
+        try:
+            rendered = render_review(path)
+        except (OSError, ValueError) as exc:
+            print(f"✗ Review sheets not rendered: {exc}", file=sys.stderr)
+            return None
+        print(f"  Review index: {rendered[-1]}")
+        return rendered[-1]
+    try:
+        summary = _run_engraving_local_batch(args)
+    except BaseException:
+        review_sheets()
+        if getattr(args, "notify", False):
+            notify_batch(project, f"Local engraving batch failed/interrupted before completion. Manifest: {manifest}",
+                         manifest)
+        raise
+    if summary is None:
+        return
+    index = review_sheets()
+    delivered = True
+    if getattr(args, "notify", False):
+        delivered = notify_batch(
+            project,
+            f"Local engraving batch {summary['state']}: total={summary['total']} "
+            f"generated_this_session={summary['converted']} reused={summary['reused']} "
+            f"needs_review={summary['needs_review']} rejected={summary['rejected']} "
+            f"failed={summary['failed']} interrupted={summary['interrupted']} "
+            f"not_started={summary['pending']}. "
+            + (f"Safe stop: {summary['stop_reason']}. " if summary["stop_reason"] else "") +
+            f"Elapsed active time={summary['total_seconds']:.1f}s. "
+            f"Manifest: {summary['manifest']}. Review: {index or summary['review']}",
+            manifest,
+        )
+    unexpected_stop = summary["stop_reason"] not in (None, "time limit reached")
+    if summary["failed"] or summary["interrupted"] or unexpected_stop or not delivered:
+        sys.exit(1)
+
+
+def _run_engraving_local_batch(args):
     """Convert many silhouettes with one shared local model instance."""
     _require_path()
     project_path = prefs.get("path")
-    config = _local_engraving_config(args)
+    resume = getattr(args, "resume", None)
+    overrides = ("config", "evidence", "backend", "steps", "no_repair", "no_engrave", "seed")
+    config = (None if resume and not any(getattr(args, name, None) is not None
+                                        and getattr(args, name) is not False for name in overrides)
+              else _local_engraving_config(args))
 
     from services.engraving_batch import scan_best_silhouettes
     from services.engraving_local_model import ModelNotAvailableError
     from services.engraving_local_pipeline import convert_batch
+    explicit = getattr(args, "instance_id", None)
+    if getattr(args, "instance_file", None):
+        from services.engraving_local_batch import read_selection
+        explicit = read_selection(project_path, args.instance_file)
+    if getattr(args, "preflight", False):
+        from services.engraving_local_batch import preflight, selection_report
+        config = config or _local_engraving_config(args)
+        report = preflight(project_path, config)
+        if explicit:
+            from tool.project_access import canonical_registry
+            registry = getattr(args, "resource_registry", None) or canonical_registry(project_path)
+            report["selection"] = selection_report(project_path, registry, explicit, config)
+            report["ok"] = report["ok"] and not report["selection"]["errors"]
+        print(json.dumps(report, indent=2))
+        if not report["ok"]:
+            raise ValueError("Local engraving preflight failed")
+        return
+    if explicit and (getattr(args, "limit", None) or getattr(args, "label", None)):
+        raise ValueError("--instance-id/--instance-file is an exact selection; do not combine it with --label or --limit")
+    if resume and (explicit or getattr(args, "limit", None) or getattr(args, "label", None)
+                   or getattr(args, "force", False) or getattr(args, "media", "movie") != "movie"):
+        raise ValueError("Resume uses frozen selection; do not specify discovery filters, limit or force")
 
     from services.engraving_local_config import canonical_mode
     from services.illustration_index import ALL_MEDIA, MEDIA_TYPES
     media = getattr(args, "media", "movie")
     scopes = MEDIA_TYPES if media in ("both", ALL_MEDIA) else (normalize_media_type(media),)
+    def explicit_sources():
+        from services.resource_resolution import resolve_source_silhouette
+        from tool.project_access import canonical_registry
+        registry = getattr(args, "resource_registry", None) or canonical_registry(project_path)
+        return [resolve_source_silhouette(project_path, registry=registry, instance_id=identity)["metadata"]
+                for identity in explicit]
+
     try:
-        targets = [entry["path"] for scope in scopes for entry in scan_best_silhouettes(
+        targets = [] if resume else explicit_sources() if explicit else [entry["path"] for scope in scopes for entry in scan_best_silhouettes(
             project_path, media_type=scope, label=getattr(args, "label", None),
             pending_mode=None if getattr(args, "force", False) else canonical_mode(config),
             **({"registry": args.resource_registry} if getattr(args, "resource_registry", None) else {}),
@@ -7471,11 +7685,12 @@ def _engraving_local_batch(args):
     if limit:
         targets = targets[:limit]
 
-    if not targets:
+    if not targets and not resume:
         print("No marked silhouettes need a new engraving in this mode.")
         return
 
-    print(f"Local engraving batch: {len(targets)} silhouette(s)  backend={config['model']['transformer_backend']}")
+    print(f"Local engraving batch: {'resuming frozen selection' if resume else str(len(targets)) + ' silhouette(s)'}")
+    print(f"  Manifest: {args.manifest}", flush=True)
 
     verbose = getattr(args, "verbose", False)
 
@@ -7497,6 +7712,11 @@ def _engraving_local_batch(args):
             force=getattr(args, "force", False),
             on_result=_progress,
             progress=(lambda message: print(message, flush=True)) if verbose else None,
+            manifest_path=args.manifest,
+            resume=bool(resume),
+            max_hours=getattr(args, "max_hours", None),
+            min_free_gib=getattr(args, "min_free_gib", None),
+            staged=getattr(args, "staged", False),
             **_registered_generation_context(args),
         )
     except ModelNotAvailableError as exc:
@@ -7504,28 +7724,21 @@ def _engraving_local_batch(args):
         sys.exit(1)
 
     print(
-        f"✓ Local engraving batch complete: "
+        f"✓ Local engraving batch {summary['state']}: "
         f"converted={summary['converted']}  "
         f"reused={summary['reused']}  "
         f"needs_review={summary['needs_review']}  "
         f"rejected={summary['rejected']}  "
         f"failed={summary['failed']}  "
+        f"not_started={summary['pending']}  "
         f"total={summary['total']}"
     )
+    if summary["stop_reason"]:
+        print(f"  Safe stop: {summary['stop_reason']}. Continue with --resume {summary['manifest']}")
 
-    if getattr(args, "notify", False):
-        from services.notify import discord_notify
-        discord_notify(
-            f"✓ Local engraving batch complete:\n"
-            f"converted={summary['converted']}  "
-            f"needs_review={summary['needs_review']}  "
-            f"rejected={summary['rejected']}  "
-            f"failed={summary['failed']}",
-            project_path,
-        )
-
-    if summary["failed"]:
-        sys.exit(1)
+    print(f"  Review: {summary['review']}")
+    print(f"  Elapsed active time: {summary['total_seconds']:.1f}s")
+    return summary
 
 
 def _engraving_selection(args):
@@ -8780,12 +8993,41 @@ def _validate_import_args(args):
         return "the following arguments are required: source (or use --pick)"
 
 
+def _validate_engraving_review_args(args):
+    if not args.source:
+        if args.approved_resource_edit or args.expected_publication_revision is not None:
+            return "--approved-resource-edit and --expected-link-revision apply only to --source"
+        if args.instance_id and args.run_number is None:
+            return "--instance-id needs --run-number"
+        if args.manifest and (args.state or args.note or args.run_number is not None):
+            return "--manifest only renders review pages; record decisions with --instance-id and --run-number"
+        if args.note and not args.state:
+            return "--note belongs to a decision; add --state"
+        return None
+    if args.run_number is not None or args.note:
+        return "--run-number and --note apply only to --instance-id"
+    if not args.state:
+        return "--source needs --state"
+    if not args.approved_resource_edit:
+        return "Controlled resource writes require --approved-resource-edit"
+    if args.expected_publication_revision is None:
+        return "Human review requires the loaded publication revision"
+
+
 def _validate_engraving_provider_args(args):
     if args.provider == "local":
+        if getattr(args, "limit", None) is not None and args.limit < 1:
+            return "--limit must be a positive integer"
+        for name in ("max_hours", "min_free_gib"):
+            if getattr(args, name, None) is not None and not 0 < getattr(args, name) < float("inf"):
+                return f"--{name.replace('_', '-')} must be a positive number"
         unsupported = ("mode", "model", "size", "notify_items")
     else:
         unsupported = ("evidence", "config", "backend", "seed", "steps",
-                       "no_repair", "no_engrave", "output", "limit")
+                       "no_repair", "no_engrave", "output", "limit", "manifest", "resume", "preflight",
+                       "preparation_run", "max_hours", "min_free_gib", "instance_file", "staged")
+        if args.engraving_subcommand == "batch" and args.instance_id:
+            return "--instance-id is supported only by --provider local"
         if args.engraving_subcommand == "generate" and args.verbose:
             return "--verbose is supported only for local single-item generation"
         if getattr(args, "media", None) == "both":
@@ -11409,6 +11651,10 @@ def build_parser(*, read_preferences=True):
     p_tool_path = tool_sub.add_parser("path", help="Get or set the active project folder")
     p_tool_path.add_argument("folder", nargs="?")
 
+    p_tool_recover = tool_sub.add_parser("recover-registry", help="Recover an interrupted SQLite registry transaction")
+    p_tool_recover.add_argument("--approved-resource-edit", action="store_true", required=True,
+                                help="Approve SQLite rollback under the exclusive registry lock")
+
     p_tool_name = tool_sub.add_parser("name", help="Get or set the project name")
     p_tool_name.add_argument("project_name", nargs="?")
 
@@ -11772,7 +12018,7 @@ def build_parser(*, read_preferences=True):
             "--force",
             action="store_true",
             default=False,
-            help="Replace an existing completed run instead of reusing it",
+            help="Include already linked sources in new generation; never overwrite immutable runs",
         )
 
     p_eng_lgen = engraving_sub.add_parser(
@@ -11794,9 +12040,55 @@ def build_parser(*, read_preferences=True):
         help="Additionally copy the final RGBA engraving to this path",
     )
     _add_local_run_args(p_eng_lgen)
+    p_eng_lgen.add_argument("--preparation-run", type=int, default=None, metavar="N",
+                            help="Reuse the reviewed preparation of this object's retained local run N; no repair pass")
     p_eng_lgen.add_argument("--verbose", "-v", action="store_true",
                            help="Report evidence, model loading, stages and inference step progress")
     p_eng_lgen.set_defaults(func=cmd_engraving)
+
+    # ── staged local engraving ───────────────────────────────────────────
+    from services.engraving_local_workflow import NAMES as stage_names, STAGES as stage_titles, SUPPLIED_STAGES
+    stage_help = {
+        "extract": "Stage 1: gather the film cut-out and frame",
+        "reconstruct": "Stage 2: complete the object (local model)",
+        "clean-reconstruction": "Stage 3: remove a grey backdrop and edge lines",
+        "reference": "Stage 4: make the grey image that will be engraved",
+        "engrave": "Stage 5: draw the Reference as a line engraving (local model)",
+        "clean-engraving": "Stage 6: remove marks outside the object",
+        "segment": "Stage 7: make the foreground mask",
+        "transparency": "Stage 8: apply the mask to make the transparent PNG",
+    }
+    stage_parsers = []
+    for position, stage_name in enumerate(stage_names):
+        stage_parser = engraving_sub.add_parser(stage_name, help=stage_help[stage_name], description=(
+            f"{stage_help[stage_name]}. Keeps a new unlinked local run holding this stage and copies of the earlier ones."))
+        stage_parsers.append(stage_parser)
+        stage_parser.add_argument("--instance-id", required=True, help="Canonical silhouette identity")
+        if position:
+            stage_parser.add_argument("--from-run", type=int, required=True, metavar="N",
+                                      help="Start from this object's local run N, or a failed attempt's finished stages")
+        stage_parser.add_argument("--through", choices=stage_names[position:], default=stage_name, metavar="STAGE",
+                                  help=f"Continue through this stage (default: only {stage_titles[stage_name]})")
+        _add_local_common(stage_parser)
+        stage_parser.add_argument("--seed", type=int, default=None, metavar="N", help="Seed for model stages")
+        stage_parser.add_argument("--steps", type=int, default=None, metavar="N", help="Inference steps for model stages")
+        if not position:
+            stage_parser.add_argument("--evidence", choices=["contextual", "silhouette"], default=None,
+                                      help="Use the film frame as well as the cut-out (default), or the cut-out only")
+        if stage_name == "reference":
+            stage_parser.add_argument("--shadow-lift", nargs=2, type=float, default=None, metavar=("FLOOR", "GAMMA"),
+                                      help="Lighten dark tones: black becomes FLOOR (0-254); lower GAMMA lightens more")
+        if stage_name == 'reconstruct':
+            stage_parser.add_argument('--context-frame', action='append', type=int, default=None, metavar='FRAME',
+                                      help='Use this reviewed same-shot frame crop; repeat at most twice')
+        if stage_name in SUPPLIED_STAGES:
+            stage_parser.add_argument("--image", default=None, metavar="PNG",
+                                      help="Use this hand-edited image as the result of the stage")
+            stage_parser.add_argument("--note", default=None, help="With --image: how the image was made")
+            stage_parser.add_validation(lambda args: "--image and --note must be used together"
+                                        if bool(args.image) != bool(args.note) else None)
+        stage_parser.add_argument("--verbose", "-v", action="store_true", help="Report stages and inference steps")
+        stage_parser.set_defaults(func=cmd_engraving)
 
     p_eng_reprocess = engraving_sub.add_parser(
         "reprocess", help="Reapply alpha finishing to a retained local raw engraving without inference",
@@ -11804,6 +12096,9 @@ def build_parser(*, read_preferences=True):
     reprocess_source = p_eng_reprocess.add_mutually_exclusive_group(required=True)
     reprocess_source.add_argument("--source", metavar="ENGRAVING_JSON", help="Exact linked engraving JSON")
     reprocess_source.add_argument("--instance-id", help="Canonical source silhouette identity")
+    p_eng_reprocess.add_argument("--run-number", type=int, default=None, metavar="N",
+                                 help="With --instance-id: reprocess this exact retained local run, linked or not; "
+                                      "the result stays unlinked")
     p_eng_reprocess.add_argument("--mode", choices=["isolated", "frame"], default=None,
                                  help="Mode for --instance-id (default: frame); --source uses its stored mode")
     p_eng_reprocess.add_argument("--config", metavar="JSON", help="Current alpha/validation config overlay")
@@ -11833,6 +12128,15 @@ def build_parser(*, read_preferences=True):
         metavar="LABEL",
         help="Restrict to a specific silhouette label (e.g. horse)",
     )
+    exact_selection = p_eng_lbatch.add_mutually_exclusive_group()
+    exact_selection.add_argument(
+        "--instance-file", default=None, metavar="FILE",
+        help="Local only: ordered exact selection, one instance ID per line; text after the ID is ignored",
+    )
+    exact_selection.add_argument(
+        "--instance-id", action="append", default=None, metavar="ID",
+        help="Local only: select this exact silhouette, marked or not; repeat for a fixed set",
+    )
     p_eng_lbatch.add_argument(
         "--limit",
         dest="limit",
@@ -11849,11 +12153,25 @@ def build_parser(*, read_preferences=True):
     )
     p_eng_lbatch.add_argument(
         "--notify",
+        "--notification",
         action="store_true",
         default=False,
         help="Send a Discord notification on batch completion",
     )
     _add_local_run_args(p_eng_lbatch)
+    batch_manifest = p_eng_lbatch.add_mutually_exclusive_group()
+    batch_manifest.add_argument("--manifest", metavar="JSON",
+                                help="Local only: create a fixed-selection batch manifest under project outputs/")
+    batch_manifest.add_argument("--resume", metavar="JSON",
+                                help="Local only: authenticate and resume this manifest without rediscovery")
+    p_eng_lbatch.add_argument("--staged", action="store_true",
+                              help="Local only: run the staged workflow, keep every stage and resume after the last finished one")
+    p_eng_lbatch.add_argument("--max-hours", type=float, default=None, metavar="H",
+                              help="Local only: start no new item after H hours of this invocation; finish the current one")
+    p_eng_lbatch.add_argument("--min-free-gib", type=float, default=None, metavar="G",
+                              help="Local only: start no new item when project free storage is below G GiB")
+    p_eng_lbatch.add_argument("--preflight", action="store_true",
+                             help="Local only: report CUDA, config/model availability and free storage; no inference")
     p_eng_lbatch.set_defaults(func=cmd_engraving)
 
     for generation_parser in (p_eng_lgen, p_eng_lbatch):
@@ -11943,21 +12261,25 @@ def build_parser(*, read_preferences=True):
 
     p_eng_review = engraving_sub.add_parser(
         "review",
-        help="Record a human review decision on a linked derived engraving",
+        help="Stage 9: show a run's stages and record a decision, or review a linked engraving",
     )
-    p_eng_review.add_argument(
+    review_target = p_eng_review.add_mutually_exclusive_group(required=True)
+    review_target.add_argument(
         "--source",
         dest="source",
-        required=True,
         metavar="ENGRAVING_JSON",
-        help="Path to an engraving.json (or its directory)",
+        help="Linked engraving: path to its engraving.json (or its directory)",
     )
+    review_target.add_argument("--instance-id", help="Retained local run: canonical silhouette identity")
+    review_target.add_argument("--manifest", metavar="JSON", help="Rebuild the review pages of this local batch")
+    p_eng_review.add_argument("--run-number", type=int, default=None, metavar="N", help="With --instance-id: local run N")
+    p_eng_review.add_argument("--note", default=None, help="With --instance-id and --state: reason for the decision")
     p_eng_review.add_argument(
         "--state",
         dest="state",
-        required=True,
+        default=None,
         choices=["needs_review", "accepted", "rejected"],
-        help="Review decision to record",
+        help="Review decision to record (required with --source)",
     )
     p_eng_review.set_defaults(func=cmd_engraving)
     p_eng_review.add_argument("--expected-link-revision", "--expected-publication-revision",
@@ -12167,16 +12489,16 @@ def build_parser(*, read_preferences=True):
 
     p_eng_review.add_argument("--approved-resource-edit", action="store_true",
                               help="Approve controlled registered human review")
-    p_eng_review.require_any("approved_resource_edit",
-                            message="Controlled resource writes require --approved-resource-edit")
-    for engraving_parser in (p_eng_lgen, p_eng_lbatch, p_eng_reprocess, p_eng_publish):
+    p_eng_review.add_validation(_validate_engraving_review_args)
+    for engraving_parser in (p_eng_lgen, p_eng_lbatch, p_eng_reprocess, p_eng_publish, *stage_parsers):
         engraving_parser.set_defaults(approved_resource_edit=True)
         engraving_parser.add_argument("--resource-registry", default=None, metavar="PATH",
                                       help="Committed resource registry (default: canonical project context)")
 
     p_annotate_validate.add_argument("--approved-resource-edit", action="store_true", help="Approve controlled registered annotation corrections")
-    p_index_update.add_argument("--resource-registry", default=None, metavar="PATH", help="Explicit committed annotation registry")
-    p_index_update.add_argument("--approved-resource-edit", action="store_true", help="Approve grouped annotation text/embedding publication")
+    for index_parser in (p_index_update, p_index_annot_embed):
+        index_parser.add_argument("--resource-registry", default=None, metavar="PATH", help="Explicit committed annotation registry")
+        index_parser.add_argument("--approved-resource-edit", action="store_true", help="Approve grouped annotation text/embedding publication")
     for annotation_parser in (p_annotate_shot, p_annotate_scene):
         annotation_parser.add_argument("--resource-registry", default=None, metavar="PATH", help="Explicit committed annotation registry")
         annotation_parser.add_argument("--approved-resource-edit", action="store_true", help="Approve controlled registered annotation publication")
@@ -12235,11 +12557,17 @@ def build_parser(*, read_preferences=True):
         if args.thumbnail and args.shot is not None else None)
     p_sync_fm.require_any("frame", "vector_json", message="Provide --frame <path> or --vector-json <path>")
     p_index_embed.require_any("query", "tmdb", message="Provide a title query or --tmdb <id>")
-    for target_parser in (p_index_update, p_index_annot_embed, p_index_frame_embed, p_frame_embed_audit, p_index_motif_audit):
+    for index_parser in (p_index_update, p_index_annot_embed):
+        state_mode = index_parser.add_mutually_exclusive_group()
+        state_mode.add_argument("--state", action="store_true", help="Report annotation-driven film index freshness, without indexing")
+        state_mode.add_argument("--dirty", action="store_true", help="Index only dirty or missing films with committed annotations")
+        index_parser.add_validation(lambda args: "--dirty cannot be combined with a title, --all or --force"
+                                    if args.dirty and (args.query or args.movie or args.tmdb or args.all or args.force) else None)
+        index_parser.require_any("query", "movie", "tmdb", "all", "dirty", "state",
+                                 message="Provide a title, --all, --dirty or --state")
+    for target_parser in (p_index_frame_embed, p_frame_embed_audit, p_index_motif_audit):
         target_parser.require_any("query", "movie", "tmdb", "all",
                                   message="Provide a title query, --tmdb <id>, or --all")
-    p_eng_review.require_any("expected_publication_revision",
-                             message="Human review requires the loaded publication revision")
     p_media_normalize.add_validation(
         lambda args: "Provide either --all or a media type and query"
         if not args.all and (not args.target or not " ".join(args.query).strip()) else None)
@@ -12255,6 +12583,7 @@ def build_parser(*, read_preferences=True):
 
 def main():
     from contextlib import ExitStack
+    from data.resource_storage import PublicationRecoveryRequired, RegistryRollbackRequired
     from tool.project_access import MaintenanceError, operation
 
     try:
@@ -12278,7 +12607,7 @@ def main():
                 if project:
                     leases.enter_context(operation(project))
             _main_with_project_access(leases)
-    except MaintenanceError as error:
+    except (MaintenanceError, RegistryRollbackRequired, PublicationRecoveryRequired) as error:
         raise SystemExit(f"Project access refused: {error}") from error
 
 

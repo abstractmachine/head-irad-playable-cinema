@@ -72,16 +72,10 @@ def _post_chunk(webhook_url: str, chunk: str) -> bool:
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status in (200, 204)
     except urllib.error.HTTPError as exc:
-        body = ""
-        try:
-            body = exc.read().decode("utf-8", errors="replace")
-        except Exception:
-            pass
-        detail = f" — {body}" if body else ""
-        print(f"⚠ Discord notification failed: HTTP {exc.code} {exc.reason}{detail}")
+        print(f"⚠ Discord notification failed: HTTP {exc.code}")
         return False
     except Exception as exc:
-        print(f"⚠ Discord notification failed: {exc}")
+        print(f"⚠ Discord notification failed: {type(exc).__name__}")
         return False
 
 

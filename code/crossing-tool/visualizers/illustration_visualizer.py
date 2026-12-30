@@ -71,6 +71,9 @@ from PyQt5.QtWidgets import (
     QAbstractItemView,
     QApplication,
     QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFileDialog,
     QGridLayout,
     QHeaderView,
     QHBoxLayout,
@@ -778,6 +781,13 @@ class IllustrationPane(QWidget):
         self._best_btn.clicked.connect(self._on_best_btn_clicked)
         tools_sec.add_widget(self._best_btn)
 
+        self._proposal_btn = QPushButton("Review bot proposals")
+        self._proposal_btn.setToolTip("Review a bot's proposed sources before marking them for engraving")
+        self._proposal_btn.setFixedHeight(theme.BTN_H)
+        self._proposal_btn.setStyleSheet(_abtn)
+        self._proposal_btn.clicked.connect(self._review_engraving_proposals)
+        tools_sec.add_widget(self._proposal_btn)
+
         self._shotlist_btn = HoverIconButton("Shotlist", _open_icon, _open_icon_hover)
         self._shotlist_btn.setIconSize(_icon_sz)
         self._shotlist_btn.setFocusPolicy(Qt.NoFocus)
@@ -1123,7 +1133,9 @@ class IllustrationPane(QWidget):
     def _source_annotation_for_record(self, rec: dict) -> tuple[Optional[dict], str]:
         """Load the actual source-shot annotation without modifying its sidecar."""
         import json
+        from sqlite3 import Error as SQLiteError
         from data.annotate import get_annotation_json_path
+        from tool.project_access import MaintenanceError
 
         filename = str(rec.get("filename") or "")
         media_type = str(rec.get("media_type") or "")
@@ -1139,7 +1151,7 @@ class IllustrationPane(QWidget):
             entries = json.loads(annotation_path.read_text(encoding="utf-8"))
         except OSError:
             return None, "Unavailable"
-        except ValueError as exc:
+        except (ValueError, SQLiteError, MaintenanceError) as exc:
             return None, str(exc)
         if not isinstance(entries, list):
             return None, "Unavailable"
@@ -1395,6 +1407,100 @@ class IllustrationPane(QWidget):
         self._browser.refresh_highlights()
         self._update_best_btn()
         self._update_eng_buttons(refresh_batch=self._browser is self._browser_sil)
+
+    def _review_engraving_proposals(self) -> None:
+        """Let a human uncheck proposed sources before setting existing marks."""
+        from services.engraving_proposals import resolve_proposal
+        from services.silhouette_curation import set_human_best
+
+        directory = Path(self._project_path) / 'outputs' / 'review' / 'engraving-proposals'
+        path, _ = QFileDialog.getOpenFileName(self, 'Open bot proposal', str(directory), 'Proposal JSON (*.json)')
+        if not path:
+            return
+        try:
+            rows = resolve_proposal(self._project_path, path)
+        except (ValueError, KeyError, OSError, RuntimeError) as exc:
+            QMessageBox.warning(self, 'Proposal unavailable', str(exc))
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Review bot proposals')
+        dialog.resize(1100, 650)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel('Inspect each source. Uncheck unsuitable proposals; Apply marks only checked items. '
+                                'Existing marks are not removed.'))
+        table = QTableWidget(len(rows), 4, dialog)
+        table.setHorizontalHeaderLabels(['Mark', 'Object', 'Film / frame', 'Bot reason'])
+        table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SingleSelection)
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
+        for index, row in enumerate(rows):
+            check = QTableWidgetItem()
+            check.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
+            check.setCheckState(Qt.Checked)
+            table.setItem(index, 0, check)
+            for col, text in enumerate((row.get('label') or '',
+                                        f"{row.get('filename') or ''} / {row.get('frame')}",
+                                        row.get('reason') or ''), 1):
+                table.setItem(index, col, QTableWidgetItem(str(text)))
+        layout.addWidget(table)
+        layout.addWidget(QLabel('Selected cut-out and stored frame image (when available). '
+                                'Cancel and use Shotlist to inspect exact or additional frames when needed.'))
+        previews = QHBoxLayout()
+        preview = QLabel('Select a row to inspect its cut-out')
+        frame_preview = QLabel('No stored frame image')
+        for widget in (preview, frame_preview):
+            widget.setAlignment(Qt.AlignCenter)
+            widget.setMinimumHeight(220)
+            previews.addWidget(widget)
+        layout.addLayout(previews)
+        def show_cutout():
+            index = table.currentRow()
+            if index < 0:
+                return
+            pixmap = QPixmap(str(rows[index]['output_png']))
+            preview.setPixmap(pixmap.scaled(430, 220, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            preview.setToolTip(rows[index]['instance_id'])
+            recorded = rows[index]['record'].get('source_frame')
+            frame_path = Path(self._project_path) / recorded if recorded else None
+            if frame_path and frame_path.is_file():
+                frame = QPixmap(str(frame_path))
+                frame_preview.setPixmap(frame.scaled(430, 220, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                frame_preview.setToolTip('Stored frame image; verify the exact frame before applying.')
+            else:
+                frame_preview.clear()
+                frame_preview.setText('No stored frame image; inspect the shot separately')
+        table.currentCellChanged.connect(lambda *_: show_cutout())
+        table.selectRow(0)
+        buttons = QDialogButtonBox(QDialogButtonBox.Apply | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Apply).clicked.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec_() != QDialog.Accepted:
+            return
+        marked, errors = 0, []
+        for index, row in enumerate(rows):
+            if table.item(index, 0).checkState() != Qt.Checked:
+                continue
+            try:
+                set_human_best(row['path'], project_path=self._project_path, human_best=True,
+                               registry=row['resource_registry'], expected_revision=row['location_revision'],
+                               approved=True)
+                marked += 1
+            except (ValueError, KeyError, OSError, RuntimeError) as exc:
+                errors.append(f"{row['instance_id']}: {exc}")
+        from services.illustration_index import load_index
+        self._browser_sil._index_status = load_index(self._project_path, 'silhouettes', self._browser_sil._media_type)
+        self._browser_sil.refresh_selection()
+        self._browser_sil.refresh_highlights()
+        self._update_best_btn()
+        self._update_eng_buttons(refresh_batch=True)
+        message = f'{marked} checked sources marked for engraving.'
+        if errors:
+            message += '\nSome sources could not be marked:\n' + '\n'.join(errors)
+            QMessageBox.warning(self, 'Proposal review', message)
+        else:
+            QMessageBox.information(self, 'Proposal review', message)
 
     def _unmark_best(self) -> None:
         from services.silhouette_curation import unmark_best

@@ -789,6 +789,20 @@ def get_archive_stats(
 
     base = Path(project_path)
     from data.annotate import get_annotation_json_path
+    from data.resource_storage import PublicationRecoveryRequired, RegistryRollbackRequired
+    from tool.project_access import canonical_registry
+
+    annotation_error = None
+    from data.resource_storage import registry_lock
+
+    try:
+        if registry is None:
+            registry = canonical_registry(project_path)
+        else:
+            with registry_lock(project_path, registry):
+                pass
+    except (RegistryRollbackRequired, PublicationRecoveryRequired) as exc:
+        annotation_error = str(exc)
 
     entries = _get_metadata(project_path, media_type=media_type)
     film_count = len(entries)
@@ -817,11 +831,14 @@ def get_archive_stats(
                 pass
 
         stem = Path(filename).stem
-        ann_path = get_annotation_json_path(project_path, filename, media_type, registry=registry)
-        if registry is not None:
-            from data.resource_locations import resolve_annotation
-            ann_path = resolve_annotation(project_path, filename, media_type, registry=registry, required=False)
-        if ann_path.exists():
+        ann_path = None
+        if annotation_error is None:
+            if registry is not None:
+                from data.resource_locations import resolve_annotation
+                ann_path = resolve_annotation(project_path, filename, media_type, registry=registry, required=False)
+            else:
+                ann_path = get_annotation_json_path(project_path, filename, media_type)
+        if ann_path is not None and ann_path.exists():
             films_with_annotations += 1
             try:
                 data = json.loads(ann_path.read_text(encoding="utf-8"))
@@ -842,24 +859,24 @@ def get_archive_stats(
         if subtitle_exists(project_path, media_type, filename):
             films_with_subtitles += 1
 
+    silhouette_index_error = None
     try:
-        from services.illustration_index import load_index
         from services.silhouette_discovery import (
             ActiveSilhouetteIndexError,
             active_candidate_page,
         )
 
-        silhouette_index = load_index(project_path, "silhouettes", media_type)
         active_silhouettes = active_candidate_page(
             project_path, media_type=media_type, limit=1,
         )
         silhouette_entries = active_silhouettes["total"]
         silhouette_index_status = active_silhouettes["status"]
-        silhouette_physical_index_records = silhouette_index.get("count")
+        silhouette_physical_index_records = active_silhouettes["physical_record_count"]
     except ActiveSilhouetteIndexError as exc:
         silhouette_entries = None
         silhouette_index_status = exc.details.get("index_status") or "unknown"
         silhouette_physical_index_records = exc.details.get("physical_record_count")
+        silhouette_index_error = exc.message
 
     # Vocabulary stats from index meta
     vocab_stats: dict = {}
@@ -880,16 +897,18 @@ def get_archive_stats(
         "media_type":              media_type,
         "film_count":              film_count,
         "films_with_shotlist":     films_with_shotlist,
-        "films_with_annotations":  films_with_annotations,
-        "films_with_motifs":       films_with_motifs,
+        "films_with_annotations":  films_with_annotations if annotation_error is None else None,
+        "films_with_motifs":       films_with_motifs if annotation_error is None else None,
         "films_with_palettes":     films_with_palettes,
         "films_with_subtitles":    films_with_subtitles,
         "total_shots":             shot_count,
-        "annotated_shots":         annotated_shots,
+        "annotated_shots":         annotated_shots if annotation_error is None else None,
+        "annotation_access_error": annotation_error,
         "silhouette_entries":      silhouette_entries,
         "silhouette_population":   "active_illustration_index",
         "silhouette_index_status": silhouette_index_status,
         "silhouette_physical_index_records": silhouette_physical_index_records,
+        "silhouette_index_error": silhouette_index_error,
         "vocabulary":              vocab_stats,
     }
 

@@ -201,6 +201,9 @@ def publish_registered_engraving_run(project, registry, instance_id, provider, n
         run_path, payload, artifacts = read_generation_run(project, row)
         if payload.get("review_state") == "rejected":
             raise ValueError("Automatically rejected generation is not publishable")
+        output = artifacts.get("result.png") or artifacts.get("08-engraving.png")
+        if output is None:
+            raise ValueError("This run stopped before its final engraving and cannot be linked")
         pending = database.execute("SELECT * FROM publication_operations WHERE kind NOT IN ('dirty-propagation','annotation-collection') AND state NOT IN ('finished','rolled_back')").fetchall()
         for operation in pending:
             details = json.loads(operation["details"])
@@ -226,7 +229,6 @@ def publish_registered_engraving_run(project, registry, instance_id, provider, n
             if current["record"].get("reviewed_at") and current["record"].get("published_run") != metadata["published_run"]:
                 metadata["prior_review"] = {key: current["record"][key] for key in ("review_state", "reviewed_at", "published_run") if key in current["record"]}
                 metadata.pop("reviewed_at", None)
-        output = artifacts["result.png"]
         binding = locations.registered_instance(project, registry, instance_id)
         findings = validate_metadata(project, binding, metadata, "engravings", row["mode"])
         if findings["state"] not in ("valid", "historical"):
@@ -669,6 +671,11 @@ def recover_publication(project, registry, operation_id, *, approved=False, acti
         return {"operation_id": operation_id, "state": "rolled_back" if action == "rollback" else "finished"}
 
 
+def _annotation_frame_rows(payload):
+    shots = (entry["shot"] for entry in json.loads(payload))
+    return [(shot["shot_id"], (shot.get("best_frame") or {}).get("frame")) for shot in shots]
+
+
 def _validate_collection_payload(project, media, paths, payloads, changed, *, media_type):
     import hashlib
     import io
@@ -821,6 +828,7 @@ def publish_annotation_collection(project, registry, filename, media_type, chang
                 for suffix in set(proposed) - set(before):
                     if paths[suffix].exists():
                         raise ValueError("Uncommitted annotation destination already exists")
+                previous_annotations = payloads.get(".annotations.json")
                 payloads.update(proposed)
                 if ".annotations.json" not in payloads:
                     raise ValueError("Annotation collection requires annotation JSON")
@@ -844,6 +852,9 @@ def publish_annotation_collection(project, registry, filename, media_type, chang
                            "media_id": media["media_id"], "layout": "media-first-v1", "expected_revision": expected_revision,
                            "before": before, "proposed": hashes, "changed": {suffix: hashes[suffix] for suffix in changed},
                            "artifacts": {**before, **hashes}}
+                if ".annotations.json" in changed:
+                    details["frame_rows_changed"] = (previous_annotations is None or
+                        _annotation_frame_rows(previous_annotations) != _annotation_frame_rows(changed[".annotations.json"]))
                 database.execute("INSERT INTO publication_operations VALUES(?,?,?,?,?,?)",
                                  (operation_id, None, "annotation-collection", "", "prepared", json.dumps(details)))
         if interrupt and existing is None:

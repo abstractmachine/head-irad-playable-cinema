@@ -1783,6 +1783,29 @@ def get_silhouette_reference_packet(
 # ===========================================================================
 
 @_project_tool()
+def propose_engraving_sources(candidates: list[dict[str, str]]) -> str:
+    """Propose 1–100 exact active silhouette instances for human review.
+
+    Each entry must have ``instance_id`` and ``reason``. Inspect the actual
+    source frame and cut-out (for example with get_silhouette_reference_packet)
+    before proposing; catalog scores alone do not prove identity, sharpness or
+    suitability. This writes a review proposal under outputs/ and does not mark,
+    generate, approve, publish, or change silhouettes. A human can open it in
+    Illustration's Review proposals dialog and uncheck unsuitable candidates.
+    """
+    result = _ctx()
+    if isinstance(result, str):
+        return result
+    project, _ = result
+    try:
+        from services.engraving_proposals import create_proposal
+        path, payload = create_proposal(project, candidates)
+        return _ok(proposal=str(path), count=len(payload['candidates']), status='proposed',
+                   next_step='Open Review proposals in Illustration; review and uncheck unsuitable sources.')
+    except (ValueError, KeyError, OSError, RuntimeError) as exc:
+        return _err(str(exc))
+
+@_project_tool()
 def generate_flipbook(
     film: str,
     media_type: str = "movie",

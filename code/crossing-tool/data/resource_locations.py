@@ -387,7 +387,9 @@ def resolve_annotation(project, filename, media_type, suffix=".annotations.json"
                         if details["filename"] != filename or details["media_type"] != media_type:
                             continue
                         revision = details["expected_revision"] + 1
-                        if ".annotations.json" in details["changed"]:
+                        if ".annotations.json" in details["changed"] and not (
+                            suffix.startswith(".frames.") and details.get("frame_rows_changed") is False
+                        ):
                             source_revision = max(source_revision, revision)
                         if suffix in details["proposed"]:
                             artifact_revision = max(artifact_revision, revision)
